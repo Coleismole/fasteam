@@ -1,0 +1,126 @@
+{
+    "client":  "11.36.18.21 (package 1797911173)",
+    "note":  "Loaded files were observed in one signed-in idle session. This is not proof of a minimum set.",
+    "files":  [
+                  {
+                      "file":  "steamclient64.dll",
+                      "MB":  28.1,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "tier0_s64.dll",
+                      "MB":  0.76,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "vstdlib_s64.dll",
+                      "MB":  0.49,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "crashhandler64.dll",
+                      "MB":  0.49,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "SDL3.dll",
+                      "MB":  2.96,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libusb-1.0.dll",
+                      "MB":  0.31,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "video64.dll",
+                      "MB":  7.52,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libavfilter-11.dll",
+                      "MB":  1.03,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libavcodec-62.dll",
+                      "MB":  7.18,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libavformat-62.dll",
+                      "MB":  2.22,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libswresample-6.dll",
+                      "MB":  0.79,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libavutil-60.dll",
+                      "MB":  2.26,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "libswscale-9.dll",
+                      "MB":  2.2,
+                      "use":  "loaded by the core"
+                  },
+                  {
+                      "file":  "GameOverlayRenderer64.dll",
+                      "MB":  1.4,
+                      "use":  "overlay"
+                  },
+                  {
+                      "file":  "gameoverlayui64.exe",
+                      "MB":  0.4,
+                      "use":  "overlay"
+                  },
+                  {
+                      "file":  "bin\\gameoverlayui.dll",
+                      "MB":  7.75,
+                      "use":  "overlay"
+                  },
+                  {
+                      "file":  "bin\\SteamService.exe",
+                      "MB":  3.94,
+                      "use":  "Steam service"
+                  },
+                  {
+                      "file":  "bin\\steamservice.dll",
+                      "MB":  4.74,
+                      "use":  "Steam service"
+                  },
+                  {
+                      "file":  "steamclient.dll",
+                      "MB":  22.16,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  },
+                  {
+                      "file":  "tier0_s.dll",
+                      "MB":  0.35,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  },
+                  {
+                      "file":  "vstdlib_s.dll",
+                      "MB":  0.4,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  },
+                  {
+                      "file":  "GameOverlayRenderer.dll",
+                      "MB":  1.21,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  },
+                  {
+                      "file":  "bin\\x86launcher.exe",
+                      "MB":  0.38,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  },
+                  {
+                      "file":  "bin\\x64launcher.exe",
+                      "MB":  0.4,
+                      "use":  "expected for 32-bit games or helpers; not exercised"
+                  }
+              ]
+}

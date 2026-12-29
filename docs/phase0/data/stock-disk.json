@@ -1,0 +1,105 @@
+{
+    "measuredUtc":  "2026-12-29T21:06:01Z",
+    "steamclient64Version":  "11.36.18.21",
+    "totalMB":  3077.4,
+    "groups":  {
+                   "program":  1226.1999999999996,
+                   "cache":  977.09999999999991,
+                   "userData":  419.1,
+                   "webCacheLocalAppData":  455
+               },
+    "ofWhichCefMB":  685,
+    "unreadableItems":  0,
+    "directories":  [
+                        {
+                            "dir":  "bin",
+                            "group":  "program",
+                            "MB":  752.9
+                        },
+                        {
+                            "dir":  "appcache",
+                            "group":  "cache",
+                            "MB":  450
+                        },
+                        {
+                            "dir":  "userdata",
+                            "group":  "userData",
+                            "MB":  419
+                        },
+                        {
+                            "dir":  "package",
+                            "group":  "cache",
+                            "MB":  259.2
+                        },
+                        {
+                            "dir":  "depotcache",
+                            "group":  "cache",
+                            "MB":  216.3
+                        },
+                        {
+                            "dir":  "steamui",
+                            "group":  "program",
+                            "MB":  139.3
+                        },
+                        {
+                            "dir":  "logs",
+                            "group":  "cache",
+                            "MB":  50
+                        },
+                        {
+                            "dir":  "clientui",
+                            "group":  "program",
+                            "MB":  32.7
+                        },
+                        {
+                            "dir":  "win64",
+                            "group":  "program",
+                            "MB":  24.1
+                        },
+                        {
+                            "dir":  "resource",
+                            "group":  "program",
+                            "MB":  18.1
+                        },
+                        {
+                            "dir":  "steam",
+                            "group":  "program",
+                            "MB":  16.8
+                        },
+                        {
+                            "dir":  "public",
+                            "group":  "program",
+                            "MB":  13.3
+                        },
+                        {
+                            "dir":  "controller_base",
+                            "group":  "program",
+                            "MB":  9.4
+                        },
+                        {
+                            "dir":  "graphics",
+                            "group":  "program",
+                            "MB":  8.4
+                        },
+                        {
+                            "dir":  "tenfoot",
+                            "group":  "program",
+                            "MB":  6.5
+                        },
+                        {
+                            "dir":  "friends",
+                            "group":  "program",
+                            "MB":  2.8
+                        },
+                        {
+                            "dir":  "dumps",
+                            "group":  "cache",
+                            "MB":  1.6
+                        },
+                        {
+                            "dir":  "config",
+                            "group":  "userData",
+                            "MB":  0.1
+                        }
+                    ]
+}

@@ -1,0 +1,320 @@
+{
+ "label": "hosted-core-signed-in-idle-clean",
+ "correction": {
+  "text": "Stock Steam was started by the user about 15 s before the window ended, after the last sample. The totals and process list at the end therefore include it. All 20 samples contain only the hosted core. Use the values below. CPU and context switches are for the hosted core over the whole window, including those last seconds.",
+  "privateWsMB": 40.6,
+  "commitMB": 97.7,
+  "cpuPctOneCore": 0.317,
+  "ctxSwitchesPerSec": 91,
+  "mainThreadId": 25248
+ },
+ "note": "Our loop at 1/s. No builds or other heavy work running. No game launched in this session.",
+ "settleSeconds": 300,
+ "startedUtc": "2026-12-29T22:20:14Z",
+ "windowSeconds": 305.8,
+ "totalPrivateWsMB": 777.4,
+ "peakSamplePrivateWsMB": 40.8,
+ "peakSampleCommitMB": 98,
+ "totalCommitMB": 1517.3,
+ "totalCpuPctOneCore": 0.317,
+ "totalCtxSwitchesPerSec": 91,
+ "exitedDuringWindow": 0,
+ "startedDuringWindow": 10,
+ "threadsNotCounted": 7,
+ "busiestThreads": [
+  {
+   "pid": 23324,
+   "tid": 16080,
+   "perSec": 23.8
+  },
+  {
+   "pid": 23324,
+   "tid": 22724,
+   "perSec": 20.4
+  },
+  {
+   "pid": 23324,
+   "tid": 26568,
+   "perSec": 5.1
+  },
+  {
+   "pid": 23324,
+   "tid": 27492,
+   "perSec": 4.3
+  },
+  {
+   "pid": 23324,
+   "tid": 28532,
+   "perSec": 4.2
+  },
+  {
+   "pid": 23324,
+   "tid": 2916,
+   "perSec": 4.1
+  },
+  {
+   "pid": 23324,
+   "tid": 13244,
+   "perSec": 4
+  },
+  {
+   "pid": 23324,
+   "tid": 24240,
+   "perSec": 4
+  },
+  {
+   "pid": 23324,
+   "tid": 15828,
+   "perSec": 4
+  },
+  {
+   "pid": 23324,
+   "tid": 26740,
+   "perSec": 4
+  },
+  {
+   "pid": 23324,
+   "tid": 14096,
+   "perSec": 4
+  },
+  {
+   "pid": 23324,
+   "tid": 13600,
+   "perSec": 4
+  }
+ ],
+ "processes": [
+  {
+   "pid": 23324,
+   "name": "corespike",
+   "privateWsMB": 41.7,
+   "workingSetMB": 85.8,
+   "commitMB": 99.6,
+   "threads": 28,
+   "cpuPctOneCore": 0.317,
+   "ctxSwitchesPerSec": 91
+  },
+  {
+   "pid": 17724,
+   "name": "steam",
+   "privateWsMB": 64.9,
+   "workingSetMB": 127.1,
+   "commitMB": 132.8,
+   "threads": 44,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 21924,
+   "name": "steamwebhelper",
+   "privateWsMB": 64.9,
+   "workingSetMB": 196.2,
+   "commitMB": 118.3,
+   "threads": 54,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 8128,
+   "name": "SteamService",
+   "privateWsMB": 5.5,
+   "workingSetMB": 19.1,
+   "commitMB": 8.7,
+   "threads": 7,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 21080,
+   "name": "steamwebhelper",
+   "privateWsMB": 3.5,
+   "workingSetMB": 16.5,
+   "commitMB": 27.8,
+   "threads": 9,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 11068,
+   "name": "steamwebhelper",
+   "privateWsMB": 108.2,
+   "workingSetMB": 217.8,
+   "commitMB": 385.8,
+   "threads": 47,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 1036,
+   "name": "steamwebhelper",
+   "privateWsMB": 10.5,
+   "workingSetMB": 36.4,
+   "commitMB": 60.4,
+   "threads": 22,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 14572,
+   "name": "steamwebhelper",
+   "privateWsMB": 5.3,
+   "workingSetMB": 23.1,
+   "commitMB": 31.4,
+   "threads": 8,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 27416,
+   "name": "steamwebhelper",
+   "privateWsMB": 288.6,
+   "workingSetMB": 362.6,
+   "commitMB": 348.3,
+   "threads": 26,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 3304,
+   "name": "steamwebhelper",
+   "privateWsMB": 57.3,
+   "workingSetMB": 122.8,
+   "commitMB": 116.1,
+   "threads": 25,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 9036,
+   "name": "steamwebhelper",
+   "privateWsMB": 127,
+   "workingSetMB": 242.8,
+   "commitMB": 188.1,
+   "threads": 32,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  }
+ ],
+ "samples": [
+  {
+   "t": 0.1,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.9
+  },
+  {
+   "t": 15.3,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.9
+  },
+  {
+   "t": 30.4,
+   "processes": 1,
+   "privateWsMB": 40.8,
+   "commitMB": 98
+  },
+  {
+   "t": 45.5,
+   "processes": 1,
+   "privateWsMB": 40.8,
+   "commitMB": 98
+  },
+  {
+   "t": 60.6,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.9
+  },
+  {
+   "t": 75.7,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.9
+  },
+  {
+   "t": 90.9,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.9
+  },
+  {
+   "t": 106,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.8
+  },
+  {
+   "t": 121.1,
+   "processes": 1,
+   "privateWsMB": 40.7,
+   "commitMB": 97.8
+  },
+  {
+   "t": 136.2,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 151.4,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 166.5,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 181.6,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 196.8,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 211.9,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 227,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 242.1,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 257.2,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 272.4,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  },
+  {
+   "t": 287.5,
+   "processes": 1,
+   "privateWsMB": 40.6,
+   "commitMB": 97.7
+  }
+ ]
+}

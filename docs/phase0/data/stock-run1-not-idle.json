@@ -1,0 +1,246 @@
+{
+ "label": "stock-run1-not-idle",
+ "startedUtc": "2026-12-29T21:04:28Z",
+ "windowSeconds": 316.7,
+ "totalPrivateWsMB": 727,
+ "totalCommitMB": 1347,
+ "totalCpuPctOneCore": 16.391,
+ "totalCtxSwitchesPerSec": 2669.4,
+ "exitedDuringWindow": 1,
+ "startedDuringWindow": 3,
+ "processes": [
+  {
+   "pid": 18728,
+   "name": "steam",
+   "privateWsMB": 80.4,
+   "workingSetMB": 163.4,
+   "commitMB": 154.9,
+   "threads": 51,
+   "cpuPctOneCore": 2.402,
+   "ctxSwitchesPerSec": 427.9
+  },
+  {
+   "pid": 3020,
+   "name": "steamwebhelper",
+   "privateWsMB": 58.5,
+   "workingSetMB": 245.2,
+   "commitMB": 117.4,
+   "threads": 45,
+   "cpuPctOneCore": 2.417,
+   "ctxSwitchesPerSec": 806.6
+  },
+  {
+   "pid": 4408,
+   "name": "steamwebhelper",
+   "privateWsMB": 3.5,
+   "workingSetMB": 16.8,
+   "commitMB": 29.7,
+   "threads": 6,
+   "cpuPctOneCore": 0,
+   "ctxSwitchesPerSec": 0.6
+  },
+  {
+   "pid": 16428,
+   "name": "SteamService",
+   "privateWsMB": 5.1,
+   "workingSetMB": 19,
+   "commitMB": 8.5,
+   "threads": 4,
+   "cpuPctOneCore": 0.055,
+   "ctxSwitchesPerSec": 6.8
+  },
+  {
+   "pid": 24112,
+   "name": "steamwebhelper",
+   "privateWsMB": 143.9,
+   "workingSetMB": 214.5,
+   "commitMB": 339,
+   "threads": 45,
+   "cpuPctOneCore": 2.457,
+   "ctxSwitchesPerSec": 487.7
+  },
+  {
+   "pid": 17268,
+   "name": "steamwebhelper",
+   "privateWsMB": 391.6,
+   "workingSetMB": 467,
+   "commitMB": 457.6,
+   "threads": 25,
+   "cpuPctOneCore": 8.921,
+   "ctxSwitchesPerSec": 915.4
+  },
+  {
+   "pid": 9632,
+   "name": "steamwebhelper",
+   "privateWsMB": 7.8,
+   "workingSetMB": 35.5,
+   "commitMB": 49.6,
+   "threads": 18,
+   "cpuPctOneCore": 0.124,
+   "ctxSwitchesPerSec": 21.4
+  },
+  {
+   "pid": 22512,
+   "name": "steamwebhelper",
+   "privateWsMB": 5.6,
+   "workingSetMB": 25.5,
+   "commitMB": 37.5,
+   "threads": 10,
+   "cpuPctOneCore": 0.015,
+   "ctxSwitchesPerSec": 3
+  },
+  {
+   "pid": 26140,
+   "name": "steamwebhelper",
+   "privateWsMB": 12.4,
+   "workingSetMB": 53.6,
+   "commitMB": 60.2,
+   "threads": 23,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 8532,
+   "name": "steamwebhelper",
+   "privateWsMB": 5.2,
+   "workingSetMB": 27,
+   "commitMB": 37.1,
+   "threads": 11,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  },
+  {
+   "pid": 20476,
+   "name": "gameoverlayui64",
+   "privateWsMB": 13,
+   "workingSetMB": 35.8,
+   "commitMB": 55.5,
+   "threads": 7,
+   "cpuPctOneCore": null,
+   "ctxSwitchesPerSec": null
+  }
+ ],
+ "samples": [
+  {
+   "t": 0.1,
+   "processes": 9,
+   "privateWsMB": 500.3,
+   "commitMB": 1068.9
+  },
+  {
+   "t": 15.3,
+   "processes": 9,
+   "privateWsMB": 500.3,
+   "commitMB": 1071
+  },
+  {
+   "t": 30.4,
+   "processes": 9,
+   "privateWsMB": 500.3,
+   "commitMB": 1070.9
+  },
+  {
+   "t": 45.5,
+   "processes": 9,
+   "privateWsMB": 531,
+   "commitMB": 1103.4
+  },
+  {
+   "t": 60.7,
+   "processes": 10,
+   "privateWsMB": 687,
+   "commitMB": 1316.1
+  },
+  {
+   "t": 75.9,
+   "processes": 10,
+   "privateWsMB": 730.6,
+   "commitMB": 1369.8
+  },
+  {
+   "t": 91,
+   "processes": 10,
+   "privateWsMB": 637.5,
+   "commitMB": 1301.4
+  },
+  {
+   "t": 106.2,
+   "processes": 10,
+   "privateWsMB": 634.3,
+   "commitMB": 1299.5
+  },
+  {
+   "t": 121.4,
+   "processes": 10,
+   "privateWsMB": 637.1,
+   "commitMB": 1301.9
+  },
+  {
+   "t": 136.7,
+   "processes": 10,
+   "privateWsMB": 640.5,
+   "commitMB": 1309.2
+  },
+  {
+   "t": 152.1,
+   "processes": 10,
+   "privateWsMB": 642.3,
+   "commitMB": 1311.1
+  },
+  {
+   "t": 167.4,
+   "processes": 10,
+   "privateWsMB": 661.4,
+   "commitMB": 1340.1
+  },
+  {
+   "t": 182.7,
+   "processes": 10,
+   "privateWsMB": 661.1,
+   "commitMB": 1345.5
+  },
+  {
+   "t": 197.9,
+   "processes": 10,
+   "privateWsMB": 666.5,
+   "commitMB": 1374
+  },
+  {
+   "t": 220.4,
+   "processes": 11,
+   "privateWsMB": 730.9,
+   "commitMB": 1418.2
+  },
+  {
+   "t": 235.7,
+   "processes": 9,
+   "privateWsMB": 703.7,
+   "commitMB": 1392.2
+  },
+  {
+   "t": 250.9,
+   "processes": 9,
+   "privateWsMB": 608.4,
+   "commitMB": 1253.3
+  },
+  {
+   "t": 266.1,
+   "processes": 10,
+   "privateWsMB": 635.3,
+   "commitMB": 1285.7
+  },
+  {
+   "t": 281.5,
+   "processes": 10,
+   "privateWsMB": 683.4,
+   "commitMB": 1408.4
+  },
+  {
+   "t": 296.7,
+   "processes": 11,
+   "privateWsMB": 699.6,
+   "commitMB": 1457.6
+  }
+ ],
+ "note": "NOT an idle baseline: a game was started through Steam during the window. Only the first three samples (t=0-30 s) were idle in the tray."
+}

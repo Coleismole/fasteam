@@ -1,0 +1,49 @@
+{
+    "label":  "hosted-core-while-game-running",
+    "startedUtc":  "2026-12-29T21:41:24Z",
+    "windowSeconds":  23.3,
+    "totalPrivateWsMB":  43.3,
+    "totalCommitMB":  107.9,
+    "totalCpuPctOneCore":  1.334,
+    "totalCtxSwitchesPerSec":  149.8,
+    "exitedDuringWindow":  0,
+    "startedDuringWindow":  0,
+    "processes":  [
+                      {
+                          "pid":  25452,
+                          "name":  "corespike",
+                          "privateWsMB":  43.3,
+                          "workingSetMB":  87.8,
+                          "commitMB":  107.9,
+                          "threads":  28,
+                          "cpuPctOneCore":  1.334,
+                          "ctxSwitchesPerSec":  149.8
+                      }
+                  ],
+    "samples":  [
+                    {
+                        "t":  0.1,
+                        "processes":  1,
+                        "privateWsMB":  43.3,
+                        "commitMB":  107.9
+                    },
+                    {
+                        "t":  5.3,
+                        "processes":  1,
+                        "privateWsMB":  43.3,
+                        "commitMB":  107.9
+                    },
+                    {
+                        "t":  10.4,
+                        "processes":  1,
+                        "privateWsMB":  43.3,
+                        "commitMB":  107.9
+                    },
+                    {
+                        "t":  15.5,
+                        "processes":  1,
+                        "privateWsMB":  43.3,
+                        "commitMB":  107.9
+                    }
+                ]
+}

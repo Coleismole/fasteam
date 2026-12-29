@@ -1,0 +1,63 @@
+{
+    "label":  "ui-toolkits-window-open-2000-rows",
+    "startedUtc":  "2026-12-29T21:39:48Z",
+    "windowSeconds":  33,
+    "totalPrivateWsMB":  122,
+    "totalCommitMB":  158.9,
+    "totalCpuPctOneCore":  0.094,
+    "totalCtxSwitchesPerSec":  9.6,
+    "exitedDuringWindow":  0,
+    "startedDuringWindow":  0,
+    "processes":  [
+                      {
+                          "pid":  4884,
+                          "name":  "ui-slint",
+                          "privateWsMB":  5.1,
+                          "workingSetMB":  29.6,
+                          "commitMB":  5.8,
+                          "threads":  10,
+                          "cpuPctOneCore":  0.047,
+                          "ctxSwitchesPerSec":  0.1
+                      },
+                      {
+                          "pid":  20904,
+                          "name":  "ui-iced",
+                          "privateWsMB":  23.6,
+                          "workingSetMB":  39.2,
+                          "commitMB":  24.6,
+                          "threads":  14,
+                          "cpuPctOneCore":  0,
+                          "ctxSwitchesPerSec":  0
+                      },
+                      {
+                          "pid":  20236,
+                          "name":  "ui-egui",
+                          "privateWsMB":  93.3,
+                          "workingSetMB":  135.5,
+                          "commitMB":  128.5,
+                          "threads":  13,
+                          "cpuPctOneCore":  0.047,
+                          "ctxSwitchesPerSec":  9.5
+                      }
+                  ],
+    "samples":  [
+                    {
+                        "t":  0.1,
+                        "processes":  3,
+                        "privateWsMB":  122,
+                        "commitMB":  158.9
+                    },
+                    {
+                        "t":  10.3,
+                        "processes":  3,
+                        "privateWsMB":  122,
+                        "commitMB":  158.9
+                    },
+                    {
+                        "t":  20.4,
+                        "processes":  3,
+                        "privateWsMB":  122,
+                        "commitMB":  158.9
+                    }
+                ]
+}

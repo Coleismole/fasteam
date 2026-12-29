@@ -1,0 +1,59 @@
+{
+    "label":  "hosted-core-in-game-with-overlay",
+    "startedUtc":  "2026-12-29T21:53:13Z",
+    "windowSeconds":  23.4,
+    "totalPrivateWsMB":  55.9,
+    "totalCommitMB":  156.6,
+    "totalCpuPctOneCore":  1.596,
+    "totalCtxSwitchesPerSec":  219.6,
+    "exitedDuringWindow":  0,
+    "startedDuringWindow":  0,
+    "processes":  [
+                      {
+                          "pid":  19620,
+                          "name":  "corespike",
+                          "privateWsMB":  42.7,
+                          "workingSetMB":  86.1,
+                          "commitMB":  99.2,
+                          "threads":  30,
+                          "cpuPctOneCore":  1.064,
+                          "ctxSwitchesPerSec":  149.6
+                      },
+                      {
+                          "pid":  24724,
+                          "name":  "gameoverlayui64",
+                          "privateWsMB":  13.2,
+                          "workingSetMB":  35.7,
+                          "commitMB":  57.4,
+                          "threads":  10,
+                          "cpuPctOneCore":  0.532,
+                          "ctxSwitchesPerSec":  70
+                      }
+                  ],
+    "samples":  [
+                    {
+                        "t":  0.1,
+                        "processes":  2,
+                        "privateWsMB":  55.7,
+                        "commitMB":  152.5
+                    },
+                    {
+                        "t":  5.3,
+                        "processes":  2,
+                        "privateWsMB":  55.7,
+                        "commitMB":  152.5
+                    },
+                    {
+                        "t":  10.4,
+                        "processes":  2,
+                        "privateWsMB":  56,
+                        "commitMB":  156.6
+                    },
+                    {
+                        "t":  15.5,
+                        "processes":  2,
+                        "privateWsMB":  56,
+                        "commitMB":  156.6
+                    }
+                ]
+}

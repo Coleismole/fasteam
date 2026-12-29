@@ -1,0 +1,18 @@
+[package]
+name = "ui-egui"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]
+

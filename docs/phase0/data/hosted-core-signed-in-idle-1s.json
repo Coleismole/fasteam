@@ -1,0 +1,73 @@
+{
+    "label":  "hosted-core-signed-in-idle-tick1000",
+    "startedUtc":  "2026-12-29T21:36:35Z",
+    "windowSeconds":  124.8,
+    "totalPrivateWsMB":  42.7,
+    "totalCommitMB":  107.1,
+    "totalCpuPctOneCore":  0.426,
+    "totalCtxSwitchesPerSec":  93.9,
+    "exitedDuringWindow":  0,
+    "startedDuringWindow":  0,
+    "processes":  [
+                      {
+                          "pid":  25452,
+                          "name":  "corespike",
+                          "privateWsMB":  42.7,
+                          "workingSetMB":  86.5,
+                          "commitMB":  107.1,
+                          "threads":  26,
+                          "cpuPctOneCore":  0.426,
+                          "ctxSwitchesPerSec":  93.9
+                      }
+                  ],
+    "samples":  [
+                    {
+                        "t":  0.1,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  15.3,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  30.4,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  45.9,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  61.2,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  76.5,
+                        "processes":  1,
+                        "privateWsMB":  43.5,
+                        "commitMB":  108
+                    },
+                    {
+                        "t":  91.7,
+                        "processes":  1,
+                        "privateWsMB":  42.7,
+                        "commitMB":  107.1
+                    },
+                    {
+                        "t":  106.8,
+                        "processes":  1,
+                        "privateWsMB":  42.7,
+                        "commitMB":  107.1
+                    }
+                ]
+}

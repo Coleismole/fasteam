@@ -1,0 +1,78 @@
+Redacted console output of the spike, 2026-12-29. Steam client 11.36.18.21 (package 1797911173).
+Copied by hand from the terminal. Removed: QR codes, game name, app id and path, process ids of the
+game, network address, library counts, controller details. "<...>" marks a removal.
+
+--- attach to a running stock Steam (read-only)
+loaded steamclient64.dll and got IClientEngine; engine slots = 84
+connected to the running Steam in 49.3576ms
+IClientUser: class IClientUserMap slots 261 named 252 missing []
+IClientAppManager: class IClientAppManagerMap slots 116 named 111 missing []
+IClientApps: class IClientAppsMap slots 16 named 16 missing []
+IClientUtils: class IClientUtilsMap slots 118 named 118 missing []
+BConnected = true
+BLoggedOn = true
+GetLogonState = 4
+subscribed apps = <N>, by type = <T>
+installed apps = <M>          (equals the number of app manifests on disk)
+pipe released: true
+
+--- host, first run, stock Steam closed, QR sign-in
+[27.2ms] core loaded
+[406.7ms] global user created
+ready, not signed in; discovery: pid is ours = true, account published = false
+<QR codes>
+QR approved; handing the sign-in to Valve's core
+LogOn returned 1 (1 = started)
+[213.7s] logon state 0 -> 1
+[214.0s] logon state 1 -> 3
+[214.0s] connected to Steam servers
+[214.0s] logon state 3 -> 4
+[214.0s] LOGGED ON
+BConnected = true
+BLoggedOn = true
+subscribed apps = <N>, by type = <T>          (N, T and M identical to the attach run)
+installed apps = <M>
+discovery: pid is ours = true, account published = true
+[779.5s] LaunchApp submitted: true
+Game process added : AppID <game>
+Overlay DLL in game: no
+
+--- host, later run, sign-in resumed from our own DPAPI-encrypted token, no QR
+[20.9ms] core loaded
+[252.3ms] global user created
+handing the sign-in to Valve's core (resume)
+LogOn returned 1 (1 = started)
+[631.0ms] logon state 0 -> 1
+[883.6ms] logon state 1 -> 3
+[934.6ms] logon state 3 -> 4
+[934.7ms] LOGGED ON
+[6.2s] LaunchApp submitted: true
+Game process added : AppID <game>
+Overlay DLL in game: no
+
+--- same run, after placing a copy of GameOverlayRenderer64.dll beside the spike executable
+[42.5s] LaunchApp submitted: true             (sent before the previous run was cleared: no game started)
+Game process removed: AppID <game>
+[64.4s] LaunchApp submitted: true
+Game process added : AppID <game>
+Overlay DLL in game: yes, loaded from the spike's folder
+GameOverlay: started '<steam>\gameoverlayui64.exe' (pid <...>) for game process <...>
+
+--- achievement check, read from Steam's local stats file for the game
+achievements in schema: 35
+unlocked: 1 | pending upload flag: 0          (unlock time falls inside this session)
+
+--- shutdown
+Game process removed: AppID <game>
+logon state 4 -> 5
+callback 103: eresult Some(1)
+logon state 5 -> 0
+pipe released: true; core shut down: true
+
+--- stock Steam started afterwards, attach again
+BLoggedOn = true
+subscribed apps = <N>, by type = <T>          (identical)
+installed apps = <M>
+
+How the DRM wrapper was confirmed: the game's executable has a ".bind" section, which Steam's DRM
+wrapper adds. The file was read, not changed.

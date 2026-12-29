@@ -1,0 +1,235 @@
+{
+    "label":  "stock-tray-idle-run2",
+    "startedUtc":  "2026-12-29T21:15:50Z",
+    "windowSeconds":  306.2,
+    "totalPrivateWsMB":  458.6,
+    "totalCommitMB":  1227.8,
+    "totalCpuPctOneCore":  0.914,
+    "totalCtxSwitchesPerSec":  348.7,
+    "exitedDuringWindow":  0,
+    "startedDuringWindow":  0,
+    "processes":  [
+                      {
+                          "pid":  18728,
+                          "name":  "steam",
+                          "privateWsMB":  37.7,
+                          "workingSetMB":  120.8,
+                          "commitMB":  152.5,
+                          "threads":  49,
+                          "cpuPctOneCore":  0.51,
+                          "ctxSwitchesPerSec":  190.3
+                      },
+                      {
+                          "pid":  3020,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  35.9,
+                          "workingSetMB":  172.4,
+                          "commitMB":  114.8,
+                          "threads":  44,
+                          "cpuPctOneCore":  0.286,
+                          "ctxSwitchesPerSec":  79.5
+                      },
+                      {
+                          "pid":  4408,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  1,
+                          "workingSetMB":  14.3,
+                          "commitMB":  29.7,
+                          "threads":  6,
+                          "cpuPctOneCore":  0,
+                          "ctxSwitchesPerSec":  0
+                      },
+                      {
+                          "pid":  16428,
+                          "name":  "SteamService",
+                          "privateWsMB":  2.1,
+                          "workingSetMB":  15.9,
+                          "commitMB":  8.5,
+                          "threads":  4,
+                          "cpuPctOneCore":  0.026,
+                          "ctxSwitchesPerSec":  6.2
+                      },
+                      {
+                          "pid":  24112,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  95.4,
+                          "workingSetMB":  166,
+                          "commitMB":  336.3,
+                          "threads":  42,
+                          "cpuPctOneCore":  0.046,
+                          "ctxSwitchesPerSec":  67.7
+                      },
+                      {
+                          "pid":  17268,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  263.1,
+                          "workingSetMB":  332.3,
+                          "commitMB":  401.8,
+                          "threads":  24,
+                          "cpuPctOneCore":  0.01,
+                          "ctxSwitchesPerSec":  0.4
+                      },
+                      {
+                          "pid":  9632,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  4.2,
+                          "workingSetMB":  31.9,
+                          "commitMB":  49.6,
+                          "threads":  19,
+                          "cpuPctOneCore":  0.031,
+                          "ctxSwitchesPerSec":  3.2
+                      },
+                      {
+                          "pid":  22512,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  2,
+                          "workingSetMB":  21.9,
+                          "commitMB":  37.5,
+                          "threads":  10,
+                          "cpuPctOneCore":  0,
+                          "ctxSwitchesPerSec":  0.6
+                      },
+                      {
+                          "pid":  26140,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  12.3,
+                          "workingSetMB":  53.3,
+                          "commitMB":  60.3,
+                          "threads":  21,
+                          "cpuPctOneCore":  0,
+                          "ctxSwitchesPerSec":  0.2
+                      },
+                      {
+                          "pid":  8532,
+                          "name":  "steamwebhelper",
+                          "privateWsMB":  4.9,
+                          "workingSetMB":  26.9,
+                          "commitMB":  36.8,
+                          "threads":  8,
+                          "cpuPctOneCore":  0.005,
+                          "ctxSwitchesPerSec":  0.6
+                      }
+                  ],
+    "samples":  [
+                    {
+                        "t":  0.1,
+                        "processes":  10,
+                        "privateWsMB":  457.3,
+                        "commitMB":  1228.6
+                    },
+                    {
+                        "t":  15.3,
+                        "processes":  10,
+                        "privateWsMB":  457.2,
+                        "commitMB":  1228.5
+                    },
+                    {
+                        "t":  30.5,
+                        "processes":  10,
+                        "privateWsMB":  457,
+                        "commitMB":  1228.1
+                    },
+                    {
+                        "t":  45.6,
+                        "processes":  10,
+                        "privateWsMB":  457,
+                        "commitMB":  1228.1
+                    },
+                    {
+                        "t":  60.7,
+                        "processes":  10,
+                        "privateWsMB":  457,
+                        "commitMB":  1228.1
+                    },
+                    {
+                        "t":  75.9,
+                        "processes":  10,
+                        "privateWsMB":  457.1,
+                        "commitMB":  1230.2
+                    },
+                    {
+                        "t":  91,
+                        "processes":  10,
+                        "privateWsMB":  457,
+                        "commitMB":  1229.8
+                    },
+                    {
+                        "t":  106.2,
+                        "processes":  10,
+                        "privateWsMB":  457,
+                        "commitMB":  1229.8
+                    },
+                    {
+                        "t":  121.4,
+                        "processes":  10,
+                        "privateWsMB":  458.3,
+                        "commitMB":  1230.5
+                    },
+                    {
+                        "t":  136.5,
+                        "processes":  10,
+                        "privateWsMB":  458.3,
+                        "commitMB":  1230.3
+                    },
+                    {
+                        "t":  151.6,
+                        "processes":  10,
+                        "privateWsMB":  458.8,
+                        "commitMB":  1230.5
+                    },
+                    {
+                        "t":  166.8,
+                        "processes":  10,
+                        "privateWsMB":  458.8,
+                        "commitMB":  1228.4
+                    },
+                    {
+                        "t":  181.9,
+                        "processes":  10,
+                        "privateWsMB":  458.8,
+                        "commitMB":  1228.5
+                    },
+                    {
+                        "t":  197.1,
+                        "processes":  10,
+                        "privateWsMB":  458.8,
+                        "commitMB":  1228.5
+                    },
+                    {
+                        "t":  212.2,
+                        "processes":  10,
+                        "privateWsMB":  458.7,
+                        "commitMB":  1228.4
+                    },
+                    {
+                        "t":  227.4,
+                        "processes":  10,
+                        "privateWsMB":  458.6,
+                        "commitMB":  1228.1
+                    },
+                    {
+                        "t":  242.5,
+                        "processes":  10,
+                        "privateWsMB":  458.6,
+                        "commitMB":  1228.1
+                    },
+                    {
+                        "t":  257.7,
+                        "processes":  10,
+                        "privateWsMB":  458.6,
+                        "commitMB":  1228.2
+                    },
+                    {
+                        "t":  272.8,
+                        "processes":  10,
+                        "privateWsMB":  458.7,
+                        "commitMB":  1228.2
+                    },
+                    {
+                        "t":  288,
+                        "processes":  10,
+                        "privateWsMB":  458.6,
+                        "commitMB":  1227.8
+                    }
+                ]
+}
