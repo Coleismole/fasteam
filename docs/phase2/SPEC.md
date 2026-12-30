@@ -319,7 +319,7 @@ Everything of Phase 1, plus exactly these. Methods are found by name; interface 
 | | `GetAppLastPlayedTime(u32) -> u32` | [F], L-5 |
 | `IClientApps` (17, `IClientAppsMap`) | `GetAppData(u32, *const c_char key, *mut u8, i32 size) -> i32` | [P] |
 | `IClientAppManager` (43, `IClientAppManagerMap`) | `GetAppInstallState(u32) -> u32` | [P], L-5 |
-| | `GetInstalledApps(*mut u32, u32 capacity) -> u32` | [F], L-6 |
+| | `GetInstalledApps(*mut u32, u32 capacity) -> u32` | [P], L-6 |
 
 - App data keys: `common/name`, `common/type` **[P]**; `common/library_assets_full/library_capsule/image/english`, `common/store_asset_mtime` **[F, L-5]**.
 - With `attended` only: `BHasCachedCredentials(*const c_char) -> u8` and `GetNumInstalledApps() -> u32`.
