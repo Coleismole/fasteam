@@ -149,15 +149,14 @@ fn quit_at_any_moment_of_parking() {
     for delay in (0..200).step_by(8) {
         let mock = Mock::new(",refuse=5,open_ms=60");
         let host = mock.start(&["--tray"]);
+        // Before this line is logged, a --quit rightly finds nothing to end.
+        wait_for("host", LONG, || {
+            mock.host_log_has("host.start").then_some(())
+        });
         std::thread::sleep(Duration::from_millis(delay));
         let quit = mock.start(&["--quit"]);
         assert_eq!(quit.exit_code(LONG), Some(0), "delay {delay}");
-        // A --quit before the host took its mutex rightly finds nothing.
-        let too_early = !mock.host_log_has("host.start");
         std::thread::sleep(Duration::from_millis(400));
-        if too_early {
-            mock.quit();
-        }
         assert!(mock.window().is_none(), "left over at delay {delay}");
         assert!(host.exit_code(LONG).is_some());
     }

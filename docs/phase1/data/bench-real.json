@@ -1,0 +1,33 @@
+{
+  "tool_version": "0.1.0",
+  "commit": "local",
+  "windows_build": "10.0.26300",
+  "core": "real",
+  "trust": "tested",
+  "scenarios": {
+    "tray": {
+      "private_mb": 30.945, "commit_mb": 87.055, "cpu_pct_cycles": 0.2264, "cpu_pct_times": 0.1302, "wakes_threads": 1.953, "switches_all": 75.456, "wakes_loop": 0.910,
+      "windows": [
+        { "seconds": 300.00, "private_mb": 30.945, "commit_mb": 87.055, "cpu_pct_cycles": 0.2264, "cpu_pct_times": 0.1302, "wakes_threads": 1.953, "switches_all": 75.456, "wakes_loop": 0.910 }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": 0.5, "wakes_threads": null, "switches_all": null, "wakes_loop": 1 },
+      "failed": []
+    },
+    "ui-open": {
+      "private_mb": 33.879, "commit_mb": 90.438, "cpu_pct_cycles": 0.6184, "cpu_pct_times": 0.4948, "wakes_threads": 1.983, "switches_all": 207.607, "wakes_loop": 0.917,
+      "windows": [
+        { "seconds": 60.00, "private_mb": 33.879, "commit_mb": 90.438, "cpu_pct_cycles": 0.6184, "cpu_pct_times": 0.4948, "wakes_threads": 1.983, "switches_all": 207.607, "wakes_loop": 0.917 }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": null, "wakes_threads": null, "switches_all": null, "wakes_loop": null },
+      "failed": []
+    },
+    "ui-closed": {
+      "private_mb": 30.734, "commit_mb": 86.570, "cpu_pct_cycles": 0.2167, "cpu_pct_times": 0.1562, "wakes_threads": 1.833, "switches_all": 75.347, "wakes_loop": 0.917,
+      "windows": [
+        { "seconds": 60.00, "private_mb": 30.734, "commit_mb": 86.570, "cpu_pct_cycles": 0.2167, "cpu_pct_times": 0.1562, "wakes_threads": 1.833, "switches_all": 75.347, "wakes_loop": 0.917 }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": null, "wakes_threads": null, "switches_all": null, "wakes_loop": null },
+      "failed": []
+    }
+  }
+}

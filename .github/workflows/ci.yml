@@ -41,7 +41,16 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Before the tests, because the host tests need fasteam-ui.exe beside fasteam.exe.
       - run: cargo build --locked --workspace
-      - run: cargo test --locked --workspace
+      # Job logs need a GitHub account, annotations do not. So show there what failed.
+      - name: Test
+        run: |
+          cmd /c "cargo test --locked --workspace 2>&1" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $lines = @($output | Select-String -Pattern 'panicked at|FAILED|error: test failed' -Context 0, 4 | ForEach-Object { $_.Line; $_.Context.PostContext })
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 40) -join '%0A')"
+          }
+          exit $code
       - run: ./tools/check-repo.ps1
 
   # One job, so the bytes that were tested are the bytes in the zip.
