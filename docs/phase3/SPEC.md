@@ -227,7 +227,7 @@ On the PC of the owner every installed app passes the first step, and every file
 `allowed` = the app of the running job, plus 228980, the shared redistributables that the core adds to installs. Empty without a running job.
 
 1. `hold()` at every change to `In` while no job runs, and at the end or pause of each job. Not before the first `In`: the switch starts off, and the scheduler queues nothing by itself while signed out [B].
-2. In **every** step after the first `In`, also in the loops of 7.6 and while the connection is lost, ask `downloading()`. If it is not 0 and not allowed: `hold()`, then rule 4. If no job runs, also `hold()` after a step with `Transfers { on: true }` or an `AppState` that gains 0x100. At most one `hold` per step.
+2. In **every** step after the first `In`, also in the loops of 7.6 and while the connection is lost, ask `downloading()`. If it is not 0 and not allowed: `hold()`, then rule 4. If no job runs, also `hold()` after a step with `Transfers { on: true }` or an `AppState` that gains 0x100. At most one `hold` per step. While the same app goes on, at most one per 50 ms: steps can follow each other without a pause.
 3. *Why ask although there are events:* on an untested build the numbers of the events may have changed. It is one call on a tick that happens anyway, so it adds no wakeup. T-2 measures the CPU.
 4. Another app pushed itself in front of our job: wait until `downloading()` is 0, at most 10 s, then `Go` for our job again. At the third time within 10 minutes, or after those 10 s, the job fails with `Foreign`.
 5. `held` is set in `Downloads` for the rest of the run once `downloading()` named an app that is neither allowed nor the last job's. A late event of our own job must not set it.
@@ -274,7 +274,8 @@ A `VecDeque` of at most 32 jobs in memory. Only the first one is given to the co
 ### 7.3 What the window gets
 - After every greeting: the full `Downloads` and `Folders`. Closing the window, or `CoreAuth` leaving `In`, sets `Watch::Nothing`. A lost connection does not. The window sends its `Watch` again when it becomes `In`.
 - `Watch::Downloads`: `Downloads` at each change, and once per second while a job runs. `Folders` once, and after each job.
-- `Watch::App`: `App` and `Folders` at once, and `App` again after an `AppState` for that app, at most once per second.
+- `Watch::App`: `App` and `Folders` at once, and `App` again after an `AppState` for that app, at most once per second. If the running job is for that app, also `Downloads` once per second, so that its progress moves on the game page.
+- After every accepted `Change`: `Downloads`, whatever is watched, so that a game page never offers a button for a job that is already in the list.
 - Unwatched: only `Downloads` when a job begins, ends or stops, and `RowState`. Progress is then not read at all.
 - `RowState` after `AppState`, at most one per app and tick. The window ignores it for an app without a row. Install and uninstall need no new reading of the library.
 - Without a window nothing is posted, except when `QUERY_DOWNLOADS` changes. The tooltip then adds "downloading" or "downloads paused". No name.
