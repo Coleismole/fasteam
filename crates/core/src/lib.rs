@@ -1,0 +1,288 @@
+//! Hosts the Steam core, real or mock.
+//!
+//! This crate does no logging. Errors carry fixed names and numbers only, never a path, an account
+//! id or anything else that belongs to the user.
+
+mod active_process;
+mod builds;
+mod mock;
+mod pe;
+mod real;
+mod stock;
+#[cfg(test)]
+mod testing;
+
+use active_process::ActiveProcess;
+use fasteam_ipc::{Logon, ParkReason, Trust};
+use std::marker::PhantomData;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use stock::Stock;
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_ABANDONED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+
+pub use active_process::KeyWatch;
+pub use mock::MockSpec;
+pub use stock::ProcessWatch;
+
+pub enum Mode {
+    Real,
+    Mock(MockSpec),
+}
+
+impl Mode {
+    /// `None` for the real product, `Some("mock-<id>")` for a mock.
+    pub fn instance(&self) -> Option<String> {
+        match self {
+            Mode::Real => None,
+            Mode::Mock(spec) => Some(format!("mock-{}", spec.id)),
+        }
+    }
+}
+
+/// Why we will not drive this build of the Steam core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub enum Refusal {
+    NotX64 = 1,
+    NoExport = 2,
+    EngineClass = 3,
+    EngineSlots = 4,
+    Anchor = 5,
+    IfaceClass = 6,
+    MethodMissing = 7,
+    NoUser = 8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreError {
+    NoInstall,
+    StockRunning,
+    Busy,
+    Refused(Refusal),
+    Os { op: &'static str, code: u32 },
+}
+
+impl CoreError {
+    /// `Os` becomes `Failed`, the others go by name.
+    pub fn park(self) -> ParkReason {
+        match self {
+            CoreError::NoInstall => ParkReason::NoInstall,
+            CoreError::StockRunning => ParkReason::StockSteam,
+            CoreError::Busy => ParkReason::Busy,
+            CoreError::Refused(_) => ParkReason::Refused,
+            CoreError::Os { .. } => ParkReason::Failed,
+        }
+    }
+
+    /// Refusal number, or the low 16 bits of the OS code, else 0.
+    pub fn detail(self) -> u16 {
+        match self {
+            CoreError::Refused(refusal) => refusal as u16,
+            CoreError::Os { code, .. } => code as u16,
+            _ => 0,
+        }
+    }
+}
+
+/// `dirty`: Valve's DLL is mapped in this process, so this process must not try again.
+pub struct OpenError {
+    pub error: CoreError,
+    pub dirty: bool,
+}
+
+pub enum CoreEvent {
+    Connected,
+    ConnectFailed(i32),
+    Disconnected(i32),
+    /// Sent when the state changes. A new core starts at `Logon::Out`.
+    Logon(Logon),
+}
+
+pub struct CloseReport {
+    pub pipe_released: bool,
+    pub shut_down: bool,
+    pub user_restored: bool,
+}
+
+/// Created, used and closed on one thread. Implementations must be `!Send`.
+pub trait Core {
+    fn trust(&self) -> Trust;
+    /// One RunFrame plus all queued callbacks. Payloads never leave this call.
+    fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError>;
+    fn games_running(&mut self) -> Result<u32, CoreError>;
+    fn begin_log_off(&mut self) -> Result<(), CoreError>;
+    /// Release user and pipe, shut down, repair the registry, release the install mutex.
+    fn close(self: Box<Self>) -> CloseReport;
+}
+
+/// Where Steam is and how it is recognised. No `Debug`: it holds a path.
+#[derive(Clone)]
+pub struct Site {
+    /// Steam's folder. `None` for a mock.
+    dir: Option<PathBuf>,
+    /// Name of the mutex that allows one core per install.
+    lock: String,
+    key: ActiveProcess,
+    stock: Stock,
+}
+
+impl Site {
+    /// `NoInstall` if SteamPath or steamclient64.dll is missing.
+    pub fn new(mode: &Mode) -> Result<Site, CoreError> {
+        match mode {
+            Mode::Real => real::site(),
+            Mode::Mock(spec) => mock::site(spec),
+        }
+    }
+
+    /// Clears the pid of a stock Steam that is no longer alive. True if something was cleared.
+    pub fn repair_stale(&self) -> bool {
+        self.key.repair_stale(&self.stock)
+    }
+}
+
+pub fn open(site: &Site, mode: &Mode) -> Result<Box<dyn Core>, OpenError> {
+    match (&site.dir, mode) {
+        (Some(dir), Mode::Real) => real::open(site, dir),
+        (None, Mode::Mock(spec)) => mock::open(site, spec),
+        // A mock must never get hold of the real registry key.
+        _ => Err(OpenError {
+            error: CoreError::Os {
+                op: "site_mode",
+                code: ERROR_INVALID_PARAMETER,
+            },
+            dirty: false,
+        }),
+    }
+}
+
+/// UTF-16 with a terminating zero.
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn last_error(op: &'static str) -> CoreError {
+    // SAFETY: no arguments, always allowed.
+    let code = unsafe { GetLastError() };
+    CoreError::Os { op, code }
+}
+
+/// Mutex that allows one core per install, across sessions. Windows ties it to the thread.
+struct InstallLock {
+    handle: OwnedHandle,
+    name: String,
+    _one_thread: PhantomData<*const ()>,
+}
+
+/// Windows lets the owning thread take a mutex again, so our own process needs this list too.
+static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+impl InstallLock {
+    fn take(name: &str) -> Result<Self, CoreError> {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.iter().any(|h| h == name) {
+            return Err(CoreError::Busy);
+        }
+        // SAFETY: the name is zero-terminated and outlives the call.
+        let raw = unsafe { CreateMutexW(std::ptr::null(), 0, wide(name).as_ptr()) };
+        if raw.is_null() {
+            // Another user's core on the same install: we may not even open its mutex.
+            return Err(match last_error("install_mutex") {
+                CoreError::Os { code, .. } if code == ERROR_ACCESS_DENIED => CoreError::Busy,
+                error => error,
+            });
+        }
+        // SAFETY: a valid handle that nobody else owns.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: the handle is open.
+        match unsafe { WaitForSingleObject(raw, 0) } {
+            // Abandoned: the previous owner died. The mutex is ours.
+            WAIT_OBJECT_0 | WAIT_ABANDONED => {
+                held.push(name.to_owned());
+                Ok(Self {
+                    handle,
+                    name: name.to_owned(),
+                    _one_thread: PhantomData,
+                })
+            }
+            WAIT_TIMEOUT => Err(CoreError::Busy),
+            _ => Err(last_error("install_mutex")),
+        }
+    }
+}
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|h| *h != self.name);
+        // SAFETY: open handle; this type cannot leave the thread that owns the mutex.
+        unsafe { ReleaseMutex(self.handle.as_raw_handle()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_map_to_park_reasons_and_details() {
+        let os = CoreError::Os {
+            op: "x",
+            code: 0xABCD_0005,
+        };
+        let refused = CoreError::Refused(Refusal::Anchor);
+        for (error, park, detail) in [
+            (CoreError::NoInstall, ParkReason::NoInstall, 0),
+            (CoreError::StockRunning, ParkReason::StockSteam, 0),
+            (CoreError::Busy, ParkReason::Busy, 0),
+            (refused, ParkReason::Refused, 5),
+            (os, ParkReason::Failed, 5),
+        ] {
+            assert_eq!((error.park(), error.detail()), (park, detail));
+        }
+    }
+
+    #[test]
+    fn install_lock_is_exclusive_and_survives_a_dead_owner() {
+        let name = format!("Global\\fasteam-core-mock-lock{}", std::process::id());
+        let busy_elsewhere = || {
+            let name = name.clone();
+            std::thread::spawn(move || matches!(InstallLock::take(&name), Err(CoreError::Busy)))
+                .join()
+                .unwrap()
+        };
+        let lock = InstallLock::take(&name).ok().unwrap();
+        assert!(matches!(InstallLock::take(&name), Err(CoreError::Busy)));
+        assert!(busy_elsewhere());
+        drop(lock);
+        assert!(!busy_elsewhere());
+
+        // A thread that ends without releasing abandons the mutex. Keep the object alive meanwhile.
+        // SAFETY: valid name; the handle is closed by OwnedHandle.
+        let _keep = unsafe {
+            OwnedHandle::from_raw_handle(CreateMutexW(std::ptr::null(), 0, wide(&name).as_ptr()))
+        };
+        let raw = _keep.as_raw_handle() as usize;
+        // SAFETY: the handle stays open until the end of the test.
+        std::thread::spawn(move || unsafe { WaitForSingleObject(raw as _, 0) })
+            .join()
+            .unwrap();
+        assert!(InstallLock::take(&name).is_ok());
+    }
+
+    #[test]
+    fn site_and_mode_must_match() {
+        let id = testing::unique_id();
+        let mode = Mode::Mock(MockSpec::parse(&format!("id={id}")).unwrap());
+        let _cleanup = testing::KeyCleanup(id);
+        let site = Site::new(&mode).unwrap();
+        let error = open(&site, &Mode::Real).err().unwrap();
+        assert_eq!(error.error.park(), ParkReason::Failed);
+        assert!(!error.dirty);
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "fasteam-core"
+description = "Hosts the Steam core, real or mock"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fasteam-ipc.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# Executable memory for the made-up Steam image in the tests of real.rs.
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }

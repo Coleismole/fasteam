@@ -404,6 +404,8 @@ Each tick: `ProcessWatch::poll()` first. If true, start takeover and skip the st
 2. State `Stopping`. If logon is not `Out`: `begin_log_off`, step at 50 ms until `Out`, at most 5 s.
 3. `close()`, finished.
 
+If the core has not answered a Quit within 10 s (neither denied nor `Stopping`), main shows a balloon: the core is not responding, choose Quit again to force it, a running game may stop working. Only that second, explicit Quit ends the process, through the watchdog path. Main never kills an unanswered core by itself.
+
 **Takeover** (from `ProcessWatch`, or main's `KeyWatch::check()` through `TAKEOVER`)
 1. State `Stopping`. Log off as above, at most 2 s; skipped when signed out.
 2. While `games_running()` returns `Ok(n > 0)`: publish `games` and keep stepping at 1100 ms. `Err` counts as 0 here, since two live cores is worse.
@@ -510,12 +512,13 @@ RAM and commit: the **highest** sample. CPU and wakes: the **lowest** window, be
 ### 9.3 Budgets (`budgets.rs`; 1 MB = 1,048,576 bytes)
 | Scenario | Private | Commit | CPU | Our wakes/s |
 |---|---|---|---|---|
-| mock `tray` | 5 MB | 8 MB | 0.10% | 1.0, thread switches **and** loop counter |
+| mock `tray` | 5 MB | 8 MB | 0.10% | 1.0 loop counter; 5.0 thread switches |
 | mock `ui-open` | 20 MB | 28 MB | 0.20% | reported |
-| mock `ui-closed` | 6 MB | 9 MB | 0.10% | 1.0, both |
+| mock `ui-closed` | 6 MB | 9 MB | 0.10% | 1.0 loop counter; 5.0 thread switches |
 | real `tray` | 100 MB | 150 MB | under 0.5% | 1.0, loop counter only |
 | real `ui-open`, `ui-closed` | 100 MB | 150 MB | reported | reported |
 
+- *Why two wake limits (changed after integration):* the budget is about our own wakeups. The loop counter measures exactly those (0.90/s). Thread switches also count Windows interrupting a thread that is already awake: 1.00 to 1.50/s on the same files, with no extra wakeup, so a 1.0 limit on them failed at random. The 5.0 limit stays as a guard against a thread or timer that the loop counter does not see. Both are always reported.
 - *Why the real wake gate uses only the loop counter:* `fs-core` also blocks inside Valve's code, and those switches are not ours. They are reported.
 - A unit test asserts every mock budget plus Valve's 40.6 and 97.7 MB stays within 100 and 150 MB. That is a projection. CI output must never present it as a measurement of the product.
 - The mock limits are estimates from a 1.0 / 1.4 MB prototype and a 5.1 / 5.8 MB Slint window [P]. After the first green CI run owner 4 sets them once to measured + 20%. Later increases need a reviewed reason.

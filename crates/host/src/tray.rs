@@ -1,0 +1,195 @@
+//! Tray icon, its menu and its balloons.
+
+use std::mem::{size_of, zeroed};
+use std::ptr::null;
+
+use fasteam_ipc::{CoreState, ParkReason, Snapshot};
+use fasteam_log::log;
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW,
+    NOTIFYICON_VERSION_4,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics, LoadImageW,
+    PostMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenu, HICON, IMAGE_ICON,
+    MF_SEPARATOR, MF_STRING, SM_CXSMICON, SM_CYSMICON, TPM_RIGHTBUTTON, WM_APP, WM_NULL,
+};
+
+use crate::spawn::wide;
+use crate::PRODUCT;
+
+/// Posted by the shell for clicks on the icon.
+pub const WM_TRAY: u32 = WM_APP + 3;
+
+// Menu commands, sent as WM_COMMAND.
+pub const OPEN: usize = 1;
+pub const RESUME: usize = 2;
+pub const QUIT: usize = 3;
+
+const ICON_ID: u32 = 1;
+/// Number of the icon in `app.rc`.
+const ICON_RESOURCE: usize = 1;
+
+pub struct Tray {
+    hwnd: HWND,
+    icon: HICON,
+    mock: bool,
+    tip: &'static str,
+}
+
+impl Tray {
+    pub fn new(hwnd: HWND, mock: bool, snapshot: &Snapshot) -> Self {
+        // The small size for this display. The shell would scale any other size.
+        let icon = unsafe {
+            LoadImageW(
+                GetModuleHandleW(null()),
+                ICON_RESOURCE as *const u16,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                0,
+            )
+        };
+        let tray = Self {
+            hwnd,
+            icon,
+            mock,
+            tip: tip(snapshot),
+        };
+        tray.add();
+        tray
+    }
+
+    /// Also called when the taskbar was created again and has lost our icon.
+    pub fn add(&self) {
+        let mut data = self.data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
+        data.uCallbackMessage = WM_TRAY;
+        data.hIcon = self.icon;
+        self.set_tip(&mut data);
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let added = unsafe {
+            Shell_NotifyIconW(NIM_ADD, &data) != 0 && Shell_NotifyIconW(NIM_SETVERSION, &data) != 0
+        };
+        if !added {
+            log!(Warn, "tray.add_failed");
+        }
+    }
+
+    pub fn update(&mut self, snapshot: &Snapshot) {
+        let tip = tip(snapshot);
+        if tip == self.tip {
+            return;
+        }
+        self.tip = tip;
+        let mut data = self.data(NIF_TIP | NIF_SHOWTIP);
+        self.set_tip(&mut data);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+
+    pub fn balloon(&self, text: &str, warning: bool) {
+        let mut data = self.data(NIF_INFO);
+        copy(&mut data.szInfoTitle, PRODUCT);
+        copy(&mut data.szInfo, text);
+        data.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+    }
+
+    pub fn remove(&self) {
+        unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data(0)) };
+    }
+
+    fn data(&self, flags: u32) -> NOTIFYICONDATAW {
+        let mut data: NOTIFYICONDATAW = unsafe { zeroed() };
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = self.hwnd;
+        data.uID = ICON_ID;
+        data.uFlags = flags;
+        data
+    }
+
+    fn set_tip(&self, data: &mut NOTIFYICONDATAW) {
+        let test = if self.mock { " (TEST MODE)" } else { "" };
+        copy(&mut data.szTip, &format!("{PRODUCT}{test} - {}", self.tip));
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        unsafe { DestroyIcon(self.icon) };
+    }
+}
+
+/// Copies as much as fits, always with a terminating zero.
+fn copy(target: &mut [u16], text: &str) {
+    let room = target.len() - 1;
+    for (to, from) in target[..room].iter_mut().zip(text.encode_utf16()) {
+        *to = from;
+    }
+}
+
+fn tip(snapshot: &Snapshot) -> &'static str {
+    match (snapshot.state, snapshot.park) {
+        (CoreState::Starting, _) => "Starting",
+        (CoreState::Ready, _) => "Running, not signed in",
+        (CoreState::Stopping, _) if snapshot.games > 0 => "Waiting for a running game to close",
+        (CoreState::Stopping, _) => "Closing",
+        (CoreState::Parked, ParkReason::StockSteam) => "Paused because Steam was opened",
+        (CoreState::Parked, ParkReason::NoInstall) => "Steam is not installed",
+        (CoreState::Parked, ParkReason::Refused) => "This Steam version is not supported",
+        (CoreState::Parked, ParkReason::Busy) => "This Steam install is in use",
+        (CoreState::Parked, ParkReason::Failed | ParkReason::None) => "The core could not start",
+    }
+}
+
+/// Shows the menu and returns when it is closed. The choice arrives as WM_COMMAND.
+///
+/// Messages are handled meanwhile, so the caller must not hold a borrow of the app state.
+pub fn show_menu(hwnd: HWND, at: POINT, parked: bool) {
+    unsafe {
+        let menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, OPEN, wide("Open").as_ptr());
+        if parked {
+            AppendMenuW(menu, MF_STRING, RESUME, wide("Resume").as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        AppendMenuW(menu, MF_STRING, QUIT, wide("Quit").as_ptr());
+        SetMenuDefaultItem(menu, OPEN as u32, 0);
+        // Without these two calls the menu does not close on a click elsewhere.
+        SetForegroundWindow(hwnd);
+        TrackPopupMenu(menu, TPM_RIGHTBUTTON, at.x, at.y, 0, hwnd, null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_keeps_a_terminating_zero() {
+        let mut buffer = [9u16; 4];
+        buffer[3] = 0;
+        copy(&mut buffer, "abcdef");
+        assert_eq!(buffer, [97, 98, 99, 0]);
+    }
+
+    #[test]
+    fn longest_tip_fits() {
+        let max = 128 - 1 - PRODUCT.len() - " (TEST MODE) - ".len();
+        for state in (0..4).filter_map(CoreState::from_u8) {
+            for park in (0..6).filter_map(ParkReason::from_u8) {
+                let snapshot = Snapshot {
+                    state,
+                    park,
+                    games: 1,
+                    ..Snapshot::START
+                };
+                assert!(tip(&snapshot).len() <= max);
+            }
+        }
+    }
+}

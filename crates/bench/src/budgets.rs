@@ -1,0 +1,231 @@
+//! The limits of SPEC 9.3 and the comparison against them.
+//!
+//! Raising a number here needs a reviewed reason. A missed real budget is reported, not raised.
+
+/// 1 MB as used in every report.
+pub const MB: f64 = 1_048_576.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreKind {
+    Mock,
+    Real,
+}
+
+impl CoreKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            CoreKind::Mock => "mock",
+            CoreKind::Real => "real",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scenario {
+    Tray,
+    UiOpen,
+    UiClosed,
+}
+
+impl Scenario {
+    pub const ALL: [Scenario; 3] = [Scenario::Tray, Scenario::UiOpen, Scenario::UiClosed];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Scenario::Tray => "tray",
+            Scenario::UiOpen => "ui-open",
+            Scenario::UiClosed => "ui-closed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    Private,
+    Commit,
+    Cpu,
+    Wakes,
+}
+
+impl Metric {
+    pub const ALL: [Metric; 4] = [Metric::Private, Metric::Commit, Metric::Cpu, Metric::Wakes];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Metric::Private => "private",
+            Metric::Commit => "commit",
+            Metric::Cpu => "cpu",
+            Metric::Wakes => "wakes",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
+/// `None` means the value is reported but has no limit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Limits {
+    pub private_mb: f64,
+    pub commit_mb: f64,
+    pub cpu_pct: Option<f64>,
+    pub wakes_threads: Option<f64>,
+    pub wakes_loop: Option<f64>,
+}
+
+/// The values of one scenario that are compared with the limits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Totals {
+    pub private_mb: f64,
+    pub commit_mb: f64,
+    pub cpu_pct_cycles: f64,
+    pub cpu_pct_times: f64,
+    pub wakes_threads: f64,
+    pub wakes_loop: f64,
+}
+
+pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
+    match (core, scenario) {
+        (CoreKind::Mock, Scenario::Tray) => Limits {
+            private_mb: 5.0,
+            commit_mb: 8.0,
+            cpu_pct: Some(0.10),
+            wakes_threads: Some(1.0),
+            wakes_loop: Some(1.0),
+        },
+        (CoreKind::Mock, Scenario::UiOpen) => Limits {
+            private_mb: 20.0,
+            commit_mb: 28.0,
+            cpu_pct: Some(0.20),
+            wakes_threads: None,
+            wakes_loop: None,
+        },
+        (CoreKind::Mock, Scenario::UiClosed) => Limits {
+            private_mb: 6.0,
+            commit_mb: 9.0,
+            cpu_pct: Some(0.10),
+            wakes_threads: Some(1.0),
+            wakes_loop: Some(1.0),
+        },
+        // fs-core also blocks inside Valve's code. Those switches are not ours, so only the loop
+        // counter has a limit here.
+        (CoreKind::Real, Scenario::Tray) => Limits {
+            private_mb: 100.0,
+            commit_mb: 150.0,
+            cpu_pct: Some(0.5),
+            wakes_threads: None,
+            wakes_loop: Some(1.0),
+        },
+        (CoreKind::Real, Scenario::UiOpen | Scenario::UiClosed) => Limits {
+            private_mb: 100.0,
+            commit_mb: 150.0,
+            cpu_pct: None,
+            wakes_threads: None,
+            wakes_loop: None,
+        },
+    }
+}
+
+/// Which limits were missed.
+pub fn judge(core: CoreKind, limits: &Limits, t: &Totals) -> Vec<Metric> {
+    let over = |value: f64, limit: Option<f64>| limit.is_some_and(|l| value > l);
+    // The product goal is "under 0.5%", so exactly 0.5 is a miss for the real core.
+    let cpu_over = match core {
+        CoreKind::Mock => over(t.cpu_pct_cycles, limits.cpu_pct),
+        CoreKind::Real => limits.cpu_pct.is_some_and(|l| t.cpu_pct_cycles >= l),
+    };
+    let checks = [
+        (Metric::Private, t.private_mb > limits.private_mb),
+        (Metric::Commit, t.commit_mb > limits.commit_mb),
+        (Metric::Cpu, cpu_over),
+        (
+            Metric::Wakes,
+            over(t.wakes_threads, limits.wakes_threads) || over(t.wakes_loop, limits.wakes_loop),
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter_map(|(metric, missed)| missed.then_some(metric))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: Totals = Totals {
+        private_mb: 1.0,
+        commit_mb: 1.4,
+        cpu_pct_cycles: 0.01,
+        cpu_pct_times: 0.0,
+        wakes_threads: 0.9,
+        wakes_loop: 0.9,
+    };
+
+    /// A projection from Phase 0 numbers, not a measurement: our own budget plus what Valve's core
+    /// used signed in and idle must still fit the product limits.
+    #[test]
+    fn mock_budgets_leave_room_for_the_core() {
+        const VALVE_PRIVATE_MB: f64 = 40.6;
+        const VALVE_COMMIT_MB: f64 = 97.7;
+        for scenario in Scenario::ALL {
+            let mock = limits(CoreKind::Mock, scenario);
+            let real = limits(CoreKind::Real, scenario);
+            assert_eq!((real.private_mb, real.commit_mb), (100.0, 150.0));
+            assert!(mock.private_mb + VALVE_PRIVATE_MB <= real.private_mb);
+            assert!(mock.commit_mb + VALVE_COMMIT_MB <= real.commit_mb);
+        }
+    }
+
+    #[test]
+    fn each_metric_is_judged() {
+        let l = limits(CoreKind::Mock, Scenario::Tray);
+        let judge = |t: Totals| judge(CoreKind::Mock, &l, &t);
+        assert_eq!(judge(GOOD), []);
+        let private_mb = 5.1;
+        assert_eq!(judge(Totals { private_mb, ..GOOD }), [Metric::Private]);
+        let commit_mb = 8.1;
+        assert_eq!(judge(Totals { commit_mb, ..GOOD }), [Metric::Commit]);
+        let cpu_pct_cycles = 0.11;
+        assert_eq!(
+            judge(Totals {
+                cpu_pct_cycles,
+                ..GOOD
+            }),
+            [Metric::Cpu]
+        );
+        // Either wake counter is enough.
+        let wakes_threads = 1.05;
+        assert_eq!(
+            judge(Totals {
+                wakes_threads,
+                ..GOOD
+            }),
+            [Metric::Wakes]
+        );
+        let wakes_loop = 1.05;
+        assert_eq!(judge(Totals { wakes_loop, ..GOOD }), [Metric::Wakes]);
+    }
+
+    #[test]
+    fn real_core_rules() {
+        let tray = limits(CoreKind::Real, Scenario::Tray);
+        let at_limit = Totals {
+            cpu_pct_cycles: 0.5,
+            wakes_threads: 50.0,
+            ..GOOD
+        };
+        assert_eq!(judge(CoreKind::Real, &tray, &at_limit), [Metric::Cpu]);
+        let open = limits(CoreKind::Real, Scenario::UiOpen);
+        assert_eq!(judge(CoreKind::Real, &open, &at_limit), []);
+    }
+
+    #[test]
+    fn metric_names_are_reversible() {
+        for m in Metric::ALL {
+            assert_eq!(Metric::from_name(m.name()), Some(m));
+        }
+        assert_eq!(Metric::from_name("ram"), None);
+    }
+}

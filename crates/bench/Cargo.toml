@@ -1,0 +1,33 @@
+[package]
+name = "fasteam-bench"
+description = "Benchmark gate for fasteam, never shipped"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fasteam-ipc.workspace = true
+windows-sys = { workspace = true, features = [
+  "Wdk_System_SystemInformation",
+  "Wdk_System_SystemServices",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# Only for the window class of the test host.
+windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi"] }
+
+# Has its own main, because the test program also plays the measured host.
+[[test]]
+name = "gate"
+harness = false

@@ -1,0 +1,55 @@
+//! Messages between `fasteam.exe` and `fasteam-ui.exe`, and names shared with the bench.
+#![forbid(unsafe_code)]
+
+pub mod control;
+mod types;
+mod wire;
+
+pub use types::{ByeReason, CoreState, Denial, HostMsg, Logon, ParkReason, Snapshot, Trust, UiMsg};
+pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
+
+/// Version of the wire format.
+pub const PROTO: u16 = 1;
+
+/// Tells two builds apart, so a host never talks to a window from another build.
+pub const BUILD_ID: u64 = {
+    let hash = fnv1a(FNV_OFFSET, env!("CARGO_PKG_VERSION").as_bytes());
+    let hash = fnv1a(hash, b"|");
+    let build = match option_env!("FASTEAM_BUILD") {
+        Some(build) => build,
+        None => "local",
+    };
+    fnv1a(hash, build.as_bytes())
+};
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// FNV-1a 64. Pass the previous result as `hash` to continue over more bytes.
+const fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    let mut i = 0;
+    while i < bytes.len() {
+        hash = (hash ^ bytes[i] as u64).wrapping_mul(FNV_PRIME);
+        i += 1;
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fnv_matches_published_vectors() {
+        assert_eq!(fnv1a(FNV_OFFSET, b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a(FNV_OFFSET, b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a(FNV_OFFSET, b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn build_id_covers_version_and_build() {
+        let build = option_env!("FASTEAM_BUILD").unwrap_or("local");
+        let text = format!("{}|{build}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(BUILD_ID, fnv1a(FNV_OFFSET, text.as_bytes()));
+    }
+}

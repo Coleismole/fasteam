@@ -1,0 +1,278 @@
+//! The benchmark gate of SPEC 9. Exit codes: 0 pass, 1 over budget or a broken `pe` rule,
+//! 2 invalid measurement or wrong use.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+mod budgets;
+mod host;
+mod pe;
+mod sample;
+mod scenario;
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use budgets::{CoreKind, Metric};
+use scenario::{Options, Outcome, Report};
+
+const USAGE: &str = "\
+fasteam-bench run --dir <folder> --core mock|real [--mock-extra <k=v,..>]
+                  [--expect-fail private|commit|cpu|wakes] [--json <file>]
+fasteam-bench no-steam --dir <folder>
+fasteam-bench pe <exe>...";
+
+enum Command {
+    Run {
+        options: Options,
+        json: Option<PathBuf>,
+    },
+    NoSteam {
+        dir: PathBuf,
+    },
+    Pe(Vec<PathBuf>),
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match parse(&args) {
+        None => Err(USAGE.to_owned()),
+        Some(Command::Run { options, json }) => run(&options, json.as_deref()),
+        Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|()| {
+            println!("no-steam: parked and quit as expected");
+            true
+        }),
+        Some(Command::Pe(files)) => check_files(&files),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn parse(args: &[String]) -> Option<Command> {
+    let (command, rest) = args.split_first()?;
+    if command == "pe" {
+        let files = rest.iter().map(PathBuf::from).collect();
+        return (!rest.is_empty()).then_some(Command::Pe(files));
+    }
+    let (mut dir, mut core, mut mock_extra, mut expect_fail, mut json) =
+        (None, None, None, None, None);
+    let (pairs, odd) = rest.as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    for [option, value] in pairs {
+        match option.as_str() {
+            "--dir" => dir = Some(PathBuf::from(value)),
+            "--core" if value == "mock" => core = Some(CoreKind::Mock),
+            "--core" if value == "real" => core = Some(CoreKind::Real),
+            // It becomes part of a command line, so nothing that would need quoting.
+            "--mock-extra" if !value.contains([' ', '"', '\t']) => mock_extra = Some(value.clone()),
+            "--expect-fail" => expect_fail = Some(Metric::from_name(value)?),
+            "--json" => json = Some(PathBuf::from(value)),
+            _ => return None,
+        }
+    }
+    let dir = dir?;
+    match command.as_str() {
+        "run" => {
+            let core = core?;
+            // Both options belong to the mock only.
+            if core == CoreKind::Real && (mock_extra.is_some() || expect_fail.is_some()) {
+                return None;
+            }
+            let options = Options {
+                dir,
+                core,
+                mock_extra,
+                expect_fail,
+            };
+            Some(Command::Run { options, json })
+        }
+        "no-steam" if rest.len() == 2 => Some(Command::NoSteam { dir }),
+        _ => None,
+    }
+}
+
+fn run(options: &Options, json: Option<&Path>) -> Result<bool, String> {
+    let report = scenario::run(options)?;
+    print!("{}", to_table(options.core, &report));
+    if let Some(path) = json {
+        std::fs::write(path, to_json(options.core, &report))
+            .map_err(|e| format!("cannot write the JSON file: {e}"))?;
+    }
+    let failed: Vec<Metric> = report
+        .outcomes
+        .iter()
+        .flat_map(|o| o.failed.iter().copied())
+        .collect();
+    Ok(match options.expect_fail {
+        None => failed.is_empty(),
+        Some(metric) => {
+            let seen = failed.contains(&metric);
+            let verdict = if seen { "was caught" } else { "was NOT caught" };
+            println!("expected failure of {}: {verdict}", metric.name());
+            seen
+        }
+    })
+}
+
+fn check_files(files: &[PathBuf]) -> Result<bool, String> {
+    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is not set")?;
+    let system32 = PathBuf::from(root).join("System32");
+    let mut good = true;
+    for file in files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let bytes = std::fs::read(file).map_err(|e| format!("cannot read {name}: {e}"))?;
+        let broken = pe::check(&bytes, &|dll| system32.join(dll).is_file());
+        good &= broken.is_empty();
+        println!("{name}: {}", if broken.is_empty() { "ok" } else { "FAIL" });
+        for line in broken {
+            println!("  {line}");
+        }
+    }
+    Ok(good)
+}
+
+fn to_table(core: CoreKind, report: &Report) -> String {
+    let mut out = match core {
+        CoreKind::Mock => "Mock core: our own overhead only, without Valve's code\n".to_owned(),
+        CoreKind::Real => "Real core\n".to_owned(),
+    };
+    out += "scenario   private MB  commit MB  CPU %   wakes/s threads  wakes/s loop  failed\n";
+    for o in &report.outcomes {
+        let t = &o.totals;
+        out += &format!(
+            "{:<10} {:>10.2} {:>10.2} {:>6.3} {:>16.2} {:>13.2}  {}\n",
+            o.scenario.name(),
+            t.private_mb,
+            t.commit_mb,
+            t.cpu_pct_cycles,
+            t.wakes_threads,
+            t.wakes_loop,
+            failed_names(o).join(" "),
+        );
+    }
+    out
+}
+
+fn failed_names(o: &Outcome) -> Vec<&'static str> {
+    o.failed.iter().map(|m| m.name()).collect()
+}
+
+/// Every value is a number or one of our own fixed words, so nothing needs escaping. No paths,
+/// process ids or user names.
+fn to_json(core: CoreKind, report: &Report) -> String {
+    let totals = |t: &budgets::Totals| {
+        format!(
+            "\"private_mb\": {:.3}, \"commit_mb\": {:.3}, \"cpu_pct_cycles\": {:.4}, \
+             \"cpu_pct_times\": {:.4}, \"wakes_threads\": {:.3}, \"wakes_loop\": {:.3}",
+            t.private_mb,
+            t.commit_mb,
+            t.cpu_pct_cycles,
+            t.cpu_pct_times,
+            t.wakes_threads,
+            t.wakes_loop
+        )
+    };
+    let limit = |v: Option<f64>| v.map_or("null".to_owned(), |v| v.to_string());
+    let scenarios: Vec<String> = report
+        .outcomes
+        .iter()
+        .map(|o| {
+            let windows: Vec<String> = o
+                .windows
+                .iter()
+                .map(|w| {
+                    format!(
+                        "        {{ \"seconds\": {:.2}, {}, \"switches_all\": {:.2} }}",
+                        w.seconds,
+                        totals(&w.totals),
+                        w.switches_all
+                    )
+                })
+                .collect();
+            let l = &o.limits;
+            let failed: Vec<String> = failed_names(o).iter().map(|n| format!("\"{n}\"")).collect();
+            format!(
+                "    \"{}\": {{\n      {},\n      \"windows\": [\n{}\n      ],\n      \
+                 \"limits\": {{ \"private_mb\": {}, \"commit_mb\": {}, \"cpu_pct\": {}, \
+                 \"wakes_threads\": {}, \"wakes_loop\": {} }},\n      \"failed\": [{}]\n    }}",
+                o.scenario.name(),
+                totals(&o.totals),
+                windows.join(",\n"),
+                l.private_mb,
+                l.commit_mb,
+                limit(l.cpu_pct),
+                limit(l.wakes_threads),
+                limit(l.wakes_loop),
+                failed.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"tool_version\": \"{}\",\n  \"commit\": \"{}\",\n  \"windows_build\": \"{}\",\n  \
+         \"core\": \"{}\",\n  \"trust\": \"{}\",\n  \"scenarios\": {{\n{}\n  }}\n}}\n",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("FASTEAM_BUILD").unwrap_or("local"),
+        windows_build(),
+        core.name(),
+        report.trust.code(),
+        scenarios.join(",\n")
+    )
+}
+
+fn windows_build() -> String {
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+    // SAFETY: plain data with its size set, as the call requires.
+    unsafe {
+        let mut v: OSVERSIONINFOW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = size_of::<OSVERSIONINFOW>() as u32;
+        windows_sys::Wdk::System::SystemServices::RtlGetVersion(&mut v);
+        format!(
+            "{}.{}.{}",
+            v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accepted(line: &str) -> bool {
+        let args: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        parse(&args).is_some()
+    }
+
+    #[test]
+    fn command_line() {
+        for good in [
+            "run --dir x --core mock",
+            "run --core real --dir x --json out.json",
+            "run --dir x --core mock --mock-extra spin_pct=5 --expect-fail cpu",
+            "no-steam --dir x",
+            "pe a.exe b.exe",
+        ] {
+            assert!(accepted(good), "{good}");
+        }
+        for bad in [
+            "",
+            "run",
+            "run --dir x",
+            "run --dir x --core fake",
+            "run --dir x --core mock --expect-fail ram",
+            "run --dir x --core real --mock-extra games=1",
+            "run --dir x --core mock --json",
+            "no-steam",
+            "no-steam --dir x --core real",
+            "pe",
+            "help",
+        ] {
+            assert!(!accepted(bad), "{bad}");
+        }
+    }
+}

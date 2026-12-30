@@ -1,0 +1,144 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'phase-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Never set RUSTFLAGS here: it would override .cargo/config.toml and drop the static C runtime.
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: check-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      # Before the tests, because the host tests need fasteam-ui.exe beside fasteam.exe.
+      - run: cargo build --locked --workspace
+      - run: cargo test --locked --workspace
+      - run: ./tools/check-repo.ps1
+
+  # One job, so the bytes that were tested are the bytes in the zip.
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      FASTEAM_BUILD: ${{ github.sha }}
+      DIST: ${{ github.workspace }}\target\dist
+      # The unpacked zip. Every check after packaging uses these files.
+      APP: ${{ github.workspace }}\target\unpacked
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+          key: release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - run: cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-bench
+      - name: Sign, if there is a certificate
+        run: ./tools/sign.ps1 -Files target/release/fasteam.exe, target/release/fasteam-ui.exe
+      - name: Package
+        run: ./tools/package.ps1 -BinDir target/release -OutDir $env:DIST
+      - name: Unpack to a clean folder
+        run: |
+          $zip = @(Get-ChildItem -Path $env:DIST -Filter 'fasteam-*.zip')
+          if ($zip.Count -ne 1) { throw "expected one zip, found $($zip.Count)" }
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $env:APP
+      - name: Static rules
+        run: ./target/release/fasteam-bench.exe pe $env:APP\fasteam.exe $env:APP\fasteam-ui.exe
+      - name: Start on a PC without Steam
+        run: ./target/release/fasteam-bench.exe no-steam --dir $env:APP
+      - name: Benchmark with the mock core
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json
+      - name: Must fail, 64 MB more memory
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra ballast_mb=64 --expect-fail private
+      - name: Must fail, 5% of a core busy
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra spin_pct=5 --expect-fail cpu
+      - name: Must fail, 20 ticks per second
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra tick_ms=50 --expect-fail wakes
+      - name: Rehearse signing on copies
+        run: |
+          $copies = Join-Path $env:RUNNER_TEMP 'signing-rehearsal'
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=fasteam CI rehearsal' -CertStoreLocation Cert:\CurrentUser\My
+          try {
+            [void](New-Item -ItemType Directory -Path $copies)
+            Copy-Item -Path "$env:APP\*.exe" -Destination $copies
+            $files = @(Get-ChildItem -Path $copies -Filter '*.exe' | ForEach-Object { $_.FullName })
+            ./tools/sign.ps1 -Files $files -Thumbprint $certificate.Thumbprint -NoTimestamp
+            if ($LASTEXITCODE -ne 0) { throw 'sign.ps1 failed' }
+            foreach ($file in $files) {
+              $signer = (Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate
+              if ($signer.Thumbprint -ne $certificate.Thumbprint) { throw "wrong signer on $file" }
+            }
+            $run = Start-Process -FilePath "$copies\fasteam.exe" -ArgumentList '--version' -Wait -PassThru
+            if ($run.ExitCode -ne 0) { throw "the signed copy ended with $($run.ExitCode)" }
+          } finally {
+            Remove-Item -LiteralPath $copies -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey
+          }
+      # Also after a missed budget, because then the numbers matter most.
+      - name: Result table
+        if: always()
+        run: |
+          $file = "$env:DIST\bench-mock.json"
+          if (-not (Test-Path -LiteralPath $file)) { Write-Output 'No result.'; exit 0 }
+          $result = Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json
+          $lines = @(
+            '### Benchmark with the mock core'
+            ''
+            'This is our own overhead only. The mock contains none of Valve''s code, so these are **not** the numbers of the product with Steam loaded.'
+            ''
+            '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, threads | Wakes/s, loop | Missed |'
+            '|---|---|---|---|---|---|---|'
+          )
+          foreach ($entry in $result.scenarios.PSObject.Properties) {
+            $v = $entry.Value
+            $l = $v.limits
+            $cells = @($entry.Name)
+            foreach ($pair in @(@($v.private_mb, $l.private_mb), @($v.commit_mb, $l.commit_mb), @($v.cpu_pct_cycles, $l.cpu_pct), @($v.wakes_threads, $l.wakes_threads), @($v.wakes_loop, $l.wakes_loop))) {
+              $cells += if ($null -eq $pair[1]) { "$($pair[0])" } else { "$($pair[0]) (max $($pair[1]))" }
+            }
+            $cells += if ($v.failed.Count -gt 0) { $v.failed -join ', ' } else { 'none' }
+            $lines += "| $($cells -join ' | ') |"
+          }
+          [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($lines -join "`n") + "`n")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fasteam-${{ github.sha }}
+          path: |
+            ${{ env.DIST }}\*.zip
+            ${{ env.DIST }}\SHA256SUMS
+            ${{ env.DIST }}\bench-mock.json
+          if-no-files-found: error
