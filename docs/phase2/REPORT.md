@@ -1,16 +1,22 @@
 # Phase 2 report: sign-in, library and covers
 
-**In progress.** Live tests L-1 to L-3 are done, L-4 to L-10 are not. Contract: [SPEC.md](SPEC.md).
+**In progress.** Live tests L-1 to L-4 are done, L-5 to L-10 are not. Contract: [SPEC.md](SPEC.md).
 
 ## Live tests
 
-2026-12-30, Phase 0 PC, Steam client 1797911173, commit 857b243, signed out, stock Steam closed. One run each.
+2026-12-30, Phase 0 PC, Steam client 1797911173, stock Steam closed. L-1 to L-3 signed out with commit 857b243, L-4 with fd73356. One run each.
 
 | # | Result |
 |---|---|
 | L-1 | Passed. Signature check before loading: 205 ms. Check of all loaded Valve modules: 246 ms, all valid. Core ready after 0.6 s. Clean Quit. Stock Steam then signed in by itself and needed no repair |
 | L-2 | Passed, all budgets kept. Numbers below |
 | L-3 | Passed. Valve accepted our user agent. A new code came every 20 to 21 s (three seen). 15 calls, all HTTP 200 and result 1. Cancel worked, and nothing was stored |
+| L-4 | Passed. The core was signed in 0.8 s after the approval reached fasteam. `client` audience: yes. The saved sign-in is valid for 211 days. `BHasCachedCredentials`: yes before, yes after sign-in, yes after Quit. Log-off took 0.25 s. Stock Steam then signed in by itself with the same account |
+
+- **L-4 does not show whether the core keeps a copy of our token.** Stock Steam already had a saved sign-in for this account,
+  so the answer was yes from the start. The sign-out text and `REVOKE_ON_SIGN_OUT = false` stay as they are.
+- An earlier try of L-4 ended without a scan after 7 minutes. All polls were answered without an error, Cancel worked, and
+  nothing was stored.
 
 ## Measured with the real core, signed out
 
