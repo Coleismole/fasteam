@@ -13,6 +13,8 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Split-Path $PSScriptRoot -Parent)
 # cargo and git write UTF-8. Windows PowerShell would otherwise read it with the OEM code page.
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+# CI asks cargo for colours. Their control codes would end up in the names we compare.
+$env:CARGO_TERM_COLOR = 'never'
 $problems = New-Object Collections.Generic.List[string]
 $latin1 = [Text.Encoding]::GetEncoding(28591)
 $target = 'x86_64-pc-windows-msvc'

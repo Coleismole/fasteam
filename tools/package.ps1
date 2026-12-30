@@ -19,6 +19,8 @@ $sizeLimit = 25MB
 $utf8 = New-Object Text.UTF8Encoding $false
 # cargo writes UTF-8. Windows PowerShell would otherwise read it with the OEM code page.
 [Console]::OutputEncoding = $utf8
+# CI asks cargo for colours. Their control codes would end up in the licence list.
+$env:CARGO_TERM_COLOR = 'never'
 
 $readme = @'
 fasteam VERSION - development build
