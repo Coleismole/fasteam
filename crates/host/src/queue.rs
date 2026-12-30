@@ -359,12 +359,13 @@ impl Queue {
     /// Called after every step of the core. `time` has passed since the last call.
     pub fn tick(&mut self, look: Look, time: Duration, now: Instant) -> Todo {
         let waits = self.paused || self.game || !look.online;
+        let last = self.last.map(|(app, _)| app);
         let Some(job) = self.current_mut() else {
             return Todo::Nothing;
         };
         let todo = match job.is_uninstall() {
             true => job.tick_uninstall(look, time),
-            false => job.tick(look, waits, time, now),
+            false => job.tick(look, last, waits, time, now),
         };
         self.note_end(todo)
     }
@@ -479,10 +480,18 @@ impl Queue {
 }
 
 impl Job {
-    fn tick(&mut self, look: Look, waits: bool, time: Duration, now: Instant) -> Todo {
+    /// `last` is the app of the last order. While this job waits, that one may still be stopping.
+    fn tick(
+        &mut self,
+        look: Look,
+        last: Option<u32>,
+        waits: bool,
+        time: Duration,
+        now: Instant,
+    ) -> Todo {
         let own = look.downloading == self.app;
         // Of the core's own additions only the clocks take notice.
-        let ours = own || look.downloading == REDIST;
+        let ours = own || look.downloading == REDIST || Some(look.downloading) == last;
         let works = own || look.state & RUNNING != 0;
         if self.given && works {
             (self.active, self.fresh) = (true, true);
@@ -531,6 +540,7 @@ impl Job {
 
     fn wait_for_idle(&mut self, look: Look, ours: bool, time: Duration) -> Todo {
         if look.downloading == 0 {
+            self.waited = Duration::ZERO;
             return match look.free {
                 true => Todo::Order,
                 false => Todo::Nothing,
@@ -772,6 +782,19 @@ mod tests {
         // It does not go away.
         let end = play(&mut given(Act::Update), times(foreign, 100));
         assert_eq!(end, (Some(Why::Foreign), 11));
+    }
+
+    #[test]
+    fn the_job_before_may_take_its_time_to_stop() {
+        let mut queue = given(Act::Update);
+        play(&mut queue, times(look(WORKS, APP), 2));
+        queue.add(job(Act::Update, 11));
+        assert_eq!(queue.remove(APP), Ok(true));
+        assert_eq!(play(&mut queue, times(look(6, APP), 50)).0, None);
+        assert!(queue.tick(look(6, 0), SECOND, Instant::now()) == Todo::Order);
+        // But not for ever.
+        let end = play(&mut queue, times(look(6, APP), 100));
+        assert_eq!(end, (Some(Why::NotStarted), 60));
     }
 
     #[test]

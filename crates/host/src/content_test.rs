@@ -138,9 +138,23 @@ fn steps(test: ContentTest, short: bool) -> Vec<Do> {
         }
         ContentTest::Stop => [&half[..], &[Quit]].concat(),
         ContentTest::Takeover => [&half[..], &[WaitForSteam, Quit]].concat(),
-        // Decided when the state is known.
-        ContentTest::Clean => vec![Quit],
+        // The rest is decided when the state is known. A `Quit` in front would end it before that.
+        ContentTest::Clean => vec![Wait(Duration::ZERO), Quit],
     }
+}
+
+/// To get rid of the test app in this state.
+fn clean_steps(state: u32) -> Vec<Do> {
+    let mut steps = Vec::new();
+    if state > 1 {
+        // The core deletes only what is complete.
+        if state & INSTALLED == 0 || state & UPDATE_REQUIRED != 0 {
+            steps.extend([Do::Click(Act::Update), Do::End]);
+        }
+        steps.extend([Do::Click(Act::Uninstall), Do::End]);
+    }
+    steps.push(Do::Quit);
+    steps
 }
 
 pub struct Script {
@@ -409,16 +423,7 @@ impl CoreThread {
             }
             return Ok(());
         }
-        let state = core.app_state(app)?;
-        let mut steps = Vec::new();
-        if state > 1 {
-            if state & INSTALLED == 0 || state & UPDATE_REQUIRED != 0 {
-                steps.extend([Do::Click(Act::Update), Do::End]);
-            }
-            steps.extend([Do::Click(Act::Uninstall), Do::End, Do::LookForFile]);
-        }
-        steps.push(Do::Quit);
-        script.steps = steps.into();
+        script.steps = clean_steps(core.app_state(app)?).into();
         Ok(())
     }
 
@@ -696,11 +701,25 @@ mod tests {
                 ContentTest::Clean,
             ] {
                 assert_eq!(steps(test, short).last(), Some(&Do::Quit));
+                assert_ne!(steps(test, short).first(), Some(&Do::Quit), "never begins");
             }
         }
         for test in [ContentTest::Read, ContentTest::Hold] {
             let changes = |s: &Do| matches!(s, Do::Click(_) | Do::Limit(_) | Do::PutFile);
             assert!(!steps(test, false).iter().any(changes));
+        }
+    }
+
+    #[test]
+    fn cleaning_up() {
+        let update = [Do::Click(Act::Update), Do::End];
+        let uninstall = [Do::Click(Act::Uninstall), Do::End, Do::Quit];
+        for state in [0, 1] {
+            assert_eq!(clean_steps(state), [Do::Quit]);
+        }
+        assert_eq!(clean_steps(4), uninstall);
+        for state in [0x402, 6, 0x406] {
+            assert_eq!(clean_steps(state), [&update[..], &uninstall].concat());
         }
     }
 

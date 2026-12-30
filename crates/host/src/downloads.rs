@@ -673,6 +673,13 @@ impl CoreThread {
     /// The only place that changes something on the disk.
     fn order(&mut self, core: &mut dyn Core, act: Act, order: &Order) -> Result<Reply, CoreError> {
         self.set_risk(Risk::Content);
+        // The log below names the job. A live test has to know whether it was begun or continued.
+        #[cfg(feature = "attended")]
+        log!(
+            Info,
+            "probe.content.order",
+            goes_on = matches!(order, Order::Go(_))
+        );
         let start = Instant::now();
         let answer = core.order(order)?;
         let act = Code(act.code());

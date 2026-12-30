@@ -713,7 +713,7 @@ impl App {
     }
 
     fn change(&mut self, change: Change) {
-        // The core thread does all other checks and answers. This one is lost if nobody works.
+        // The core thread does all other checks. On an error the answer lies on the desk already.
         if let Err(why) = self.shared.change(change) {
             log!(
                 Warn,
