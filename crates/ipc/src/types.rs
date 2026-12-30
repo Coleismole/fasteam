@@ -1,3 +1,7 @@
+use std::fmt;
+
+use crate::Secret;
+
 /// A byte-sized enum with a fixed log code per variant.
 macro_rules! wire_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident = $value:literal => $code:literal),+ $(,)? }) => {
@@ -57,6 +61,7 @@ wire_enum!(Logon {
     Out = 0 => "out",
     Connecting = 1 => "connecting",
     In = 2 => "in",
+    Leaving = 3 => "leaving",
 });
 
 wire_enum!(
@@ -70,7 +75,82 @@ wire_enum!(
 wire_enum!(ByeReason {
     Quit = 0 => "quit",
     Restarting = 1 => "restarting",
+    // Only this window ends. The host opens a new one.
+    Refresh = 2 => "refresh",
 });
+
+wire_enum!(
+    /// Where the sign-in stands.
+    Stage {
+        Unknown = 0 => "unknown",
+        Out = 1 => "out",
+        Working = 2 => "working",
+        Qr = 3 => "qr",
+        Guard = 4 => "guard",
+        Connecting = 5 => "connecting",
+        In = 6 => "in",
+        // There is a saved sign-in, but only the user may try it again.
+        Held = 7 => "held",
+        Leaving = 8 => "leaving",
+    }
+);
+
+wire_enum!(
+    /// Why the last sign-in did not work.
+    Note {
+        None = 0 => "none",
+        BadPassword = 1 => "bad-password",
+        BadCode = 2 => "bad-code",
+        Expired = 3 => "expired",
+        Declined = 4 => "declined",
+        Limited = 5 => "limited",
+        ServiceDown = 6 => "service-down",
+        NoNetwork = 7 => "no-network",
+        Tls = 8 => "tls",
+        Agreement = 9 => "agreement",
+        UnsupportedGuard = 10 => "unsupported-guard",
+        BadAnswer = 11 => "bad-answer",
+        Disabled = 12 => "disabled",
+        SavedInvalid = 13 => "saved-invalid",
+        NotStored = 14 => "not-stored",
+        UsedElsewhere = 15 => "used-elsewhere",
+        Interrupted = 16 => "interrupted",
+        Rejected = 17 => "rejected",
+        NotSupported = 18 => "not-supported",
+        Other = 19 => "other",
+    }
+);
+
+wire_enum!(
+    /// Valve's numbers for the two kinds of codes.
+    CodeKind {
+        Email = 2 => "email",
+        App = 3 => "app",
+    }
+);
+
+wire_enum!(
+    /// Why there is no game list.
+    LibGap {
+        SignedOut = 0 => "signed-out",
+        Reading = 1 => "reading",
+        Unavailable = 2 => "unavailable",
+    }
+);
+
+wire_enum!(Kind {
+    Game = 0 => "game",
+    Demo = 1 => "demo",
+    Beta = 2 => "beta",
+    Application = 3 => "application",
+    Tool = 4 => "tool",
+});
+
+// Ways to confirm a sign-in, as bits of `AuthView::ways`.
+pub const WAY_EMAIL_CODE: u8 = 1;
+pub const WAY_APP_CODE: u8 = 2;
+pub const WAY_PHONE: u8 = 4;
+pub const WAY_EMAIL_LINK: u8 = 8;
 
 impl ParkReason {
     /// Reverse of `code`, for the `--parked` argument.
@@ -129,22 +209,122 @@ impl Snapshot {
     }
 }
 
+/// Everything the window shows about the sign-in.
+#[derive(Clone, PartialEq)]
+pub struct AuthView {
+    /// 0 if no attempt is meant.
+    pub attempt: u32,
+    pub stage: Stage,
+    pub note: Note,
+    /// EResult, HTTP status or OS error, 0 if none.
+    pub code: i32,
+    pub ways: u8,
+    /// The phone has opened the request.
+    pub seen: bool,
+    /// Days left of the saved sign-in, -1 unknown.
+    pub expires_days: i16,
+    /// Only in `Qr`.
+    pub url: String,
+    /// E-mail domain.
+    pub hint: String,
+    /// Only in `In`.
+    pub account: String,
+}
+
+/// The address, the hint and the account are nobody's business.
+impl fmt::Debug for AuthView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthView")
+            .field("stage", &self.stage)
+            .field("note", &self.note)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Host to window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq)]
 pub enum HostMsg {
-    Hello { proto: u16, build: u64, mock: bool },
+    Hello {
+        proto: u16,
+        build: u64,
+        mock: bool,
+    },
     State(Snapshot),
     Focus,
     Denied(Denial),
     Bye(ByeReason),
+    Auth(AuthView),
+    /// Drops a half-received load.
+    LibStart,
+    /// Packed rows, see `rows`. The host normally sends them as part of a `LibraryLoad`.
+    Rows(Vec<u8>),
+    LibEnd {
+        count: u32,
+        unknown: u32,
+        utc_offset_min: i16,
+    },
+    LibNone(LibGap),
 }
 
 /// Window to host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq)]
 pub enum UiMsg {
-    Hello { proto: u16, build: u64 },
+    Hello {
+        proto: u16,
+        build: u64,
+    },
     Resume,
     Quit,
+    StartQr,
+    StartPassword {
+        account: String,
+        password: Secret,
+    },
+    GuardCode {
+        attempt: u32,
+        kind: CodeKind,
+        code: Secret,
+    },
+    CancelSignIn {
+        attempt: u32,
+    },
+    SignOut,
+    UseSaved,
+}
+
+/// The variant name only: messages carry sign-in data and the list of games.
+impl fmt::Debug for HostMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            HostMsg::Hello { .. } => "Hello",
+            HostMsg::State(_) => "State",
+            HostMsg::Focus => "Focus",
+            HostMsg::Denied(_) => "Denied",
+            HostMsg::Bye(_) => "Bye",
+            HostMsg::Auth(_) => "Auth",
+            HostMsg::LibStart => "LibStart",
+            HostMsg::Rows(_) => "Rows",
+            HostMsg::LibEnd { .. } => "LibEnd",
+            HostMsg::LibNone(_) => "LibNone",
+        })
+    }
+}
+
+/// The variant name only, as for `HostMsg`.
+impl fmt::Debug for UiMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            UiMsg::Hello { .. } => "Hello",
+            UiMsg::Resume => "Resume",
+            UiMsg::Quit => "Quit",
+            UiMsg::StartQr => "StartQr",
+            UiMsg::StartPassword { .. } => "StartPassword",
+            UiMsg::GuardCode { .. } => "GuardCode",
+            UiMsg::CancelSignIn { .. } => "CancelSignIn",
+            UiMsg::SignOut => "SignOut",
+            UiMsg::UseSaved => "UseSaved",
+        })
+    }
 }
 
 #[cfg(test)]

@@ -26,24 +26,34 @@ $readme = @'
 fasteam VERSION - development build
 ===================================
 
-A lightweight desktop client for Steam on Windows. This is a test version without sign-in, library,
-downloads or launching. It is meant for developers only.
+A lightweight desktop client for Steam on Windows. This is a test version: it can sign in and show
+your library, but not download or start games. It is meant for developers only.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve
   Corporation.
 - It may conflict with the Steam Subscriber Agreement, which bars unauthorised software that controls
   Steam. Using it could cost you access to your account.
-- While fasteam runs, a Steam game started from its own shortcut may find our signed-out core instead
-  of the normal Steam program and fail to start. Quit fasteam before you play.
+- Quit fasteam before you play. Cloud saves have not been tested with it. While it runs, a game
+  started from its own shortcut may find our core instead of the normal Steam program and fail to
+  start.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
 
 USE
 - Keep both programs in the same folder and start fasteam.exe. Quit from the icon near the clock.
 - "fasteam.exe --quit" does the same from a command line.
-- To remove it, quit and delete this folder and the folder "fasteam" in %LOCALAPPDATA%, which holds
-  the logs.
+- To remove it, sign out, quit, and delete this folder and the folder "fasteam" in %LOCALAPPDATA%.
+
+YOUR DATA
+- The folder "fasteam" in %LOCALAPPDATA% holds your sign-in (encrypted for your Windows user, never
+  your password), cover pictures, and logs without names, ids or games. Signing out deletes the
+  sign-in and the covers.
+- fasteam sends sign-in requests to Valve's sign-in service, only after you ask for one, and asks
+  Valve's picture server for the covers of the games that you scroll past. The Steam core has its own
+  connection to Steam. Nothing is sent to anybody else.
+- Signing out does not yet remove the device from your account. Do that in Steam under Steam Guard;
+  the device is called "fasteam".
 
 Licences of the parts used are in THIRD-PARTY.txt.
 '@

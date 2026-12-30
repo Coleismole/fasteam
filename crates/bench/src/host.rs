@@ -11,21 +11,25 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use fasteam_ipc::{control, CoreState, Snapshot};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicProcessIdList,
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, OpenProcess, ResumeThread, TerminateProcess,
-    WaitForSingleObject, CREATE_SUSPENDED, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    CreateProcessW, GetExitCodeProcess, GetProcessId, OpenProcess, ProcessPowerThrottling,
+    ResumeThread, SetProcessInformation, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED,
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     STARTUPINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible,
-    PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, GWL_EXSTYLE, SMTO_ABORTIFHUNG,
-    WM_CLOSE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowW, GetClientRect, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, ShowWindowAsync,
+    GWL_EXSTYLE, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, WHEEL_DELTA, WM_CLOSE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NULL, WS_EX_TOOLWINDOW,
 };
 
 use crate::sample::Reading;
@@ -37,6 +41,15 @@ const START_LIMIT: Duration = Duration::from_secs(15);
 /// Longer than the 15 s that `--quit` itself waits.
 const QUIT_LIMIT: Duration = Duration::from_secs(20);
 const UI_CLOSE_LIMIT: Duration = Duration::from_secs(3);
+
+/// Height of a row in the list, and how far the window library scrolls per line of the wheel. Both
+/// in logical pixels.
+const ROW_HEIGHT: u32 = 96;
+const LINE_HEIGHT: u32 = 60;
+/// Less than the list shows at once, so that no row is jumped over.
+const LINES_PER_TURN: u32 = 5;
+/// Time to load the few covers that one turn brings into view.
+const TURN_PAUSE: Duration = Duration::from_millis(40);
 
 fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
@@ -277,6 +290,20 @@ impl Host {
         })
     }
 
+    pub fn pid(&self) -> u32 {
+        // SAFETY: the handle is open and owned by us.
+        unsafe { GetProcessId(self.process.as_raw_handle()) }
+    }
+
+    /// Waits until the current window was given the whole library.
+    pub fn wait_library(&self, limit: Duration) -> Result<(), String> {
+        let sent = wait_for(limit, || match self.ask(control::QUERY_LIBRARY) {
+            Ok(0) => None,
+            other => Some(other),
+        });
+        sent.ok_or("the library did not arrive in time")?.map(drop)
+    }
+
     pub fn wait_ready(&self, limit: Duration) -> Result<Snapshot, String> {
         let last = wait_for(limit, || match self.snapshot() {
             Ok(s) if s.state == CoreState::Starting => None,
@@ -319,6 +346,57 @@ impl Host {
         wait_for(START_LIMIT, || self.ui_window().transpose())
             .ok_or("the window did not appear")?
             .map(|_| ())
+    }
+
+    /// Id of the UI process that owns the window.
+    pub fn ui_pid(&self) -> Result<u32, String> {
+        Ok(self.ui_window()?.ok_or("there is no window")?.0)
+    }
+
+    /// Turns the mouse wheel over the list until `rows` rows have passed. The real mouse stays
+    /// where it is.
+    pub fn scroll_list(&self, rows: u32) -> Result<(), String> {
+        let (_, window) = self.ui_window()?.ok_or("there is no window to scroll")?;
+        let turns = (rows * ROW_HEIGHT).div_ceil(LINES_PER_TURN * LINE_HEIGHT);
+        let point = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as LPARAM;
+        for _ in 0..turns {
+            // SAFETY: the messages carry no pointers, the structures outlive their calls, and a
+            // stale window only makes the calls fail.
+            let alive = unsafe {
+                let mut area: RECT = zeroed();
+                GetClientRect(window, &mut area);
+                let (x, y) = (area.right / 2, area.bottom * 3 / 4);
+                let mut on_screen = POINT { x, y };
+                ClientToScreen(window, &mut on_screen);
+                PostMessageW(window, WM_MOUSEMOVE, 0, point(x, y));
+                let down = -(LINES_PER_TURN as i32 * WHEEL_DELTA as i32);
+                let wheel = (down as u16 as usize) << 16;
+                PostMessageW(
+                    window,
+                    WM_MOUSEWHEEL,
+                    wheel,
+                    point(on_screen.x, on_screen.y),
+                );
+                // Does not return before the window has time for us, so no messages pile up.
+                let mut answer = 0;
+                SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 5000, &mut answer)
+            };
+            if alive == 0 {
+                return Err("the window does not answer".into());
+            }
+            std::thread::sleep(TURN_PAUSE);
+        }
+        Ok(())
+    }
+
+    pub fn minimise_ui(&self) -> Result<(), String> {
+        let (_, window) = self.ui_window()?.ok_or("there is no window to minimise")?;
+        minimise(window)
+    }
+
+    /// Tells Windows not to give the host the faster timer that another part of it asks for.
+    pub fn ignore_timer_resolution(&self) -> Result<(), String> {
+        ignore_timer_resolution(self.process.as_raw_handle())
     }
 
     /// Closes the window as a user would and waits for the UI process to end.
@@ -368,6 +446,38 @@ impl Drop for Host {
     }
 }
 
+fn minimise(window: HWND) -> Result<(), String> {
+    // SAFETY: plain calls; a stale window only makes them fail.
+    unsafe {
+        ShowWindowAsync(window, SW_SHOWMINNOACTIVE);
+        wait_for(Duration::from_secs(5), || {
+            (IsIconic(window) != 0).then_some(())
+        })
+        .ok_or("the window did not minimise".into())
+    }
+}
+
+fn ignore_timer_resolution(process: HANDLE) -> Result<(), String> {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    };
+    // SAFETY: the structure outlives the call and its size is passed.
+    let ok = unsafe {
+        SetProcessInformation(
+            process,
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of_val(&state) as u32,
+        )
+    };
+    match ok {
+        0 => Err("cannot set the timer flag of the host".into()),
+        _ => Ok(()),
+    }
+}
+
 pub fn describe(s: &Snapshot) -> String {
     format!("{}/{} ({})", s.state.code(), s.park.code(), s.detail)
 }
@@ -413,6 +523,73 @@ mod tests {
         assert_eq!(w(6, 30).since(w(5, 10)), 20);
         assert_eq!(w(8, 30).since(w(5, 10)), 22);
         assert_eq!(w(0, 4).since(w(u32::MAX, u32::MAX - 5)), 10);
+    }
+
+    #[test]
+    fn a_window_of_another_thread_is_minimised() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let (send, receive) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let class = wide("STATIC");
+            // SAFETY: a system class; strings and structures outlive the calls that use them.
+            unsafe {
+                let window = CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    class.as_ptr(),
+                    null(),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    0,
+                    0,
+                    200,
+                    100,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                send.send(window as usize).unwrap();
+                let mut msg: MSG = zeroed();
+                while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 && msg.message != WM_APP {
+                    DispatchMessageW(&msg);
+                }
+                DestroyWindow(window);
+            }
+        });
+        let window = receive.recv().unwrap() as HWND;
+        // SAFETY: plain calls on a window that still exists.
+        let before = unsafe { IsIconic(window) };
+        let done = minimise(window);
+        unsafe { PostMessageW(window, WM_APP, 0, 0) };
+        owner.join().unwrap();
+        assert_eq!((before, done), (0, Ok(())));
+    }
+
+    #[test]
+    fn the_timer_flag_reaches_another_process() {
+        use windows_sys::Win32::System::Threading::GetProcessInformation;
+        let mut shell = std::process::Command::new("cmd.exe")
+            .arg("/q")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let done = ignore_timer_resolution(shell.as_raw_handle());
+        // SAFETY: the structure is plain data and its size is passed.
+        let mask = unsafe {
+            let mut state: PROCESS_POWER_THROTTLING_STATE = zeroed();
+            state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+            GetProcessInformation(
+                shell.as_raw_handle(),
+                ProcessPowerThrottling,
+                (&raw mut state).cast(),
+                size_of_val(&state) as u32,
+            );
+            state.StateMask
+        };
+        drop(shell.stdin.take()); // end of input ends the shell
+        shell.wait().unwrap();
+        assert_eq!(done, Ok(()));
+        assert_eq!(mask, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION);
     }
 
     #[test]

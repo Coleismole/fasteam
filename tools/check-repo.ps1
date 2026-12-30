@@ -3,8 +3,9 @@
   Fails if something is in the repository that must never be there. Read-only.
 
 .DESCRIPTION
-  Checks every tracked file, and every new file that git does not ignore, for binaries, Valve files
-  and account data. Then checks dependency licences and the crate borders.
+  Checks every tracked file, and every new file that git does not ignore, for binaries, Valve files,
+  account data and labels that offer to start or install a game. Then checks dependency licences and
+  the crate borders.
   Exit 0: clean. Exit 1: problems, one per line.
 #>
 [CmdletBinding()]
@@ -37,6 +38,9 @@ $listed = (Invoke-Tool 'git' @('ls-files', '-z', '--cached', '--others', '--excl
 $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Sort-Object -Unique)
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
+# What fasteam keeps on the PC of its user, and what the window may never offer.
+$privateNames = 'session.bin', 'session.tmp', 'risk.bin'
+$labelPattern = '(?i)"\s*(Play|Launch|Start game|Install)\s*"'
 # "Script" means anything that runs during a build or by hand.
 $scriptPattern = '\.(ya?ml|ps1|psm1|sh|py|bat|cmd)$|(^|/)build\.rs$'
 $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cdn[a-z0-9-]*)|valvesoftware)\.(com|net|org|akamaihd|cloudflare)'
@@ -44,6 +48,7 @@ foreach ($file in $files) {
     $name = ($file -split '/')[-1]
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
     if ($valveNames -contains $name) { $problems.Add("${file}: name of a Valve file") }
+    if ($privateNames -contains $name) { $problems.Add("${file}: sign-in data of a user") }
     $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD.ProviderPath $file))
     if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) { $problems.Add("${file}: Windows program") }
     # Latin-1 keeps every byte, so this also finds text inside binary files. UTF-16 loses its zeros.
@@ -56,6 +61,7 @@ foreach ($file in $files) {
         if ($match.Groups[1].Value -ne '0000000000') { $problems.Add("${file}: SteamID") }
     }
     if ($text -cmatch 'ey[AJ][A-Za-z0-9_-]{17,}') { $problems.Add("${file}: looks like a sign-in token") }
+    if ($file -match '\.slint$|(^|/)text\.rs$' -and $text -match $labelPattern) { $problems.Add("${file}: a label that offers $($Matches[0])") }
     if ($file -match $scriptPattern -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
 }
 
@@ -123,8 +129,16 @@ foreach ($line in $packages) {
 
 # ---- crate borders ----
 
-foreach ($border in @(@('fasteam-ui', '^fasteam-core '), @('fasteam', '^(i-)?slint[a-z-]* '))) {
-    $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--target', $target, '-e', 'normal,build', '--prefix', 'none')
+# The window never touches the core or the sign-in, the core never touches the network, and the host
+# draws nothing. With all features, so that the builds for attended tests keep to it as well.
+$borders = @(
+    @('fasteam-ui', '^fasteam-(core|auth) '),
+    @('fasteam-core', '^fasteam-(net|auth) '),
+    @('fasteam', '^(i-)?slint[a-z-]* ')
+)
+foreach ($border in $borders) {
+    $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')
+    if ($tree[0] -notmatch "^$($border[0]) ") { throw "cargo listed no tree for $($border[0])." }
     $bad = @($tree | Where-Object { $_ -match $border[1] })
     if ($bad.Count -gt 0) { $problems.Add("$($border[0]) must not depend on $(($bad[0] -split ' ')[0])") }
 }

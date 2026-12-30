@@ -49,8 +49,11 @@ pub fn init(proc: Proc, instance: Option<&str>) -> bool {
     opened
 }
 
-/// `None` if there is no local app data folder or `instance` is not a plain name.
-pub fn log_dir(instance: Option<&str>) -> Option<PathBuf> {
+/// Folder for everything that fasteam keeps: `%LOCALAPPDATA%\fasteam`, or `<instance>` below it.
+///
+/// `None` if there is no local app data folder or `instance` is not a plain name. The folder may
+/// not exist yet.
+pub fn data_dir(instance: Option<&str>) -> Option<PathBuf> {
     let base = PathBuf::from(env::var_os("LOCALAPPDATA")?);
     if !base.is_absolute() {
         return None;
@@ -64,8 +67,12 @@ pub fn log_dir(instance: Option<&str>) -> Option<PathBuf> {
         }
         dir.push(name);
     }
-    dir.push("logs");
     Some(dir)
+}
+
+/// `logs` in the folder of `data_dir`.
+pub fn log_dir(instance: Option<&str>) -> Option<PathBuf> {
+    Some(data_dir(instance)?.join("logs"))
 }
 
 fn open_in(dir: &Path, proc: Proc) -> Option<LogFile> {

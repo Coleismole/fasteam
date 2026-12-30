@@ -8,10 +8,21 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Shows the sign-in by password to a real host. Only for the attended runs, never shipped.
+attended = []
+
 [dependencies]
 fasteam-ipc.workspace = true
 fasteam-log.workspace = true
+fasteam-net.workspace = true
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+qrcode = { version = "0.14.1", default-features = false }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "accessibility"] }
+zune-jpeg = "0.5.19"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
 
 [build-dependencies]
 embed-resource.workspace = true

@@ -1,0 +1,83 @@
+import { AboutSlint, Button, Palette, ScrollView } from "std-widgets.slint";
+import { Main, SignIn } from "state.slint";
+import { Body, Heading, Hint } from "parts.slint";
+
+export component AccountPage inherits VerticalLayout {
+    // "Sign out" was chosen and is not confirmed yet.
+    property <bool> asking;
+
+    padding: 24px;
+    spacing: 12px;
+    alignment: start;
+
+    Heading { text: SignIn.account-title; }
+    VerticalLayout {
+        spacing: 4px;
+        if SignIn.connection != "": Body { text: SignIn.connection; }
+        Body { text: Main.core; }
+        if Main.trust != "": Body { text: Main.trust; }
+        if SignIn.expiry != "": Body { text: SignIn.expiry; font-weight: 600; }
+    }
+    if asking && SignIn.can-sign-out: VerticalLayout {
+        spacing: 8px;
+        Body { text: "Sign out of fasteam on this PC?"; font-weight: 600; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Button {
+                text: "Sign out";
+                clicked => {
+                    asking = false;
+                    SignIn.sign-out();
+                }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { asking = false; }
+                init => { self.focus(); }
+            }
+        }
+    }
+    if !(asking && SignIn.can-sign-out): HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if SignIn.can-sign-out: Button {
+            text: "Sign out";
+            enabled: !SignIn.busy;
+            clicked => { asking = true; }
+            init => { self.focus(); }
+        }
+        if !Main.lost: Button {
+            text: "Quit";
+            clicked => { Main.quit(); }
+        }
+    }
+    Hint { text: "Closing this window keeps fasteam running in the tray."; }
+    Rectangle {
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #b45309;
+        background: #b45309.with-alpha(0.15);
+        VerticalLayout {
+            padding: 12px;
+            Body {
+                text: "Quit fasteam before you play. Cloud saves have not been tested with it.";
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+export component AboutPage inherits VerticalLayout {
+    padding: 24px;
+    spacing: 4px;
+    alignment: start;
+    Heading { text: "fasteam"; }
+    Text { text: Main.version; }
+    Body { text: "Unofficial. Not affiliated with or endorsed by Valve."; }
+    // The licence of Slint asks for this.
+    HorizontalLayout {
+        alignment: start;
+        AboutSlint { }
+    }
+}

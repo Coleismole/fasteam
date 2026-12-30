@@ -1,9 +1,14 @@
 //! `fasteam.exe`: tray icon, core thread, and the link to the window process.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod account;
 mod app;
 mod args;
 mod core_thread;
+mod library;
+#[cfg(feature = "attended")]
+mod probe;
+mod sign_in;
 mod spawn;
 mod tray;
 mod ui_link;

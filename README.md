@@ -2,11 +2,13 @@
 
 An experiment: a lightweight desktop client for Steam on Windows, written in Rust, without an embedded browser.
 
-**Status: Phase 1, a skeleton for developers. There is no usable app yet:** no sign-in, no library, no downloads and
-no launching. It has a tray icon, a small window, and keeps Valve's core loaded, signed out. There are no releases,
-and the builds are not meant for users.
-What it should do is in [docs/phase1/SPEC.md](docs/phase1/SPEC.md). The feasibility results are in
-[docs/phase0/REPORT.md](docs/phase0/REPORT.md).
+**Status: Phase 2, for developers.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in and a
+list of your games. It cannot download, install or start games. Sign-in and library are tested with a mock; the tests
+with a real account are listed in the specification and come next. Until its own test has passed, signing in by password
+is hidden and only the QR code is offered. There are no releases, and the builds are not meant for users.
+
+What it should do is in [docs/phase1/SPEC.md](docs/phase1/SPEC.md) and [docs/phase2/SPEC.md](docs/phase2/SPEC.md).
+Results are in [docs/phase0/REPORT.md](docs/phase0/REPORT.md) and [docs/phase1/REPORT.md](docs/phase1/REPORT.md).
 
 ## Read this first
 
@@ -14,10 +16,37 @@ What it should do is in [docs/phase1/SPEC.md](docs/phase1/SPEC.md). The feasibil
 - **It may conflict with the [Steam Subscriber Agreement](https://store.steampowered.com/subscriber_agreement/)**, which
   bars unauthorised software that controls Steam. Valve lists using an unauthorised client as grounds for restricting
   accounts. Using this could cost you access to your account.
-- **Games may fail to start while it runs.** fasteam publishes its core as the running Steam. A Steam game started from
-  its own shortcut may find our signed-out core instead of stock Steam and fail to start. Quit fasteam before you play.
+- **Quit fasteam before you play. Cloud saves have not been tested with it.** fasteam also publishes its core as the
+  running Steam, so a game started from its own shortcut may find our core instead of stock Steam and fail to start.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
+
+## Your data
+
+**Kept on your PC**, in `%LOCALAPPDATA%\fasteam`:
+
+| File | Content | Deleted |
+|---|---|---|
+| `session.bin` | SteamID, account name and the token that keeps you signed in, encrypted by Windows for your user. Never your password | When you sign out, or when Steam no longer accepts it |
+| `risk.bin` | One byte, only while a step runs that could crash the program | After that step |
+| `covers` | Pictures of the games that you scrolled past, at most 128 MB | When you sign out |
+| `logs` | Events and error numbers. No names, ids, games or addresses | The oldest part, above 1 MB per program |
+
+The encryption protects the file from other users and on a stolen disk. It does not protect against malware that runs
+as you. Valve's core keeps its own files in the Steam folder, as with stock Steam. Whether it keeps a copy of the sign-in
+there has not been tested yet.
+
+**Sent by fasteam**, only over HTTPS and only to Valve:
+
+- `api.steampowered.com`: requests to sign in, and only after you press a button. They hold the device name "fasteam" and,
+  if you sign in by password, your account name, the password encrypted with a key from Valve, and the Steam Guard code.
+  The name of your PC is not sent.
+- `shared.steamstatic.com`: requests for cover pictures. Their addresses hold the ids of the games that you scroll past.
+
+Valve's core also has its own connection to Steam, as always. There is no telemetry and no server of ours.
+
+**Signing out** deletes the sign-in on this PC. It does not yet remove the device from your account. To do that, open
+Steam Guard in Steam and remove "fasteam".
 
 ## What is here
 
@@ -26,9 +55,11 @@ What it should do is in [docs/phase1/SPEC.md](docs/phase1/SPEC.md). The feasibil
 | `crates/host` | `fasteam.exe`: tray icon and the thread that owns the core. Always running |
 | `crates/ui` | `fasteam-ui.exe`: the window. A separate process that ends when you close it |
 | `crates/core` | Finds, checks and hosts the Steam core, and the mock core |
+| `crates/auth` | Sign-in and the encrypted file. Only the host can reach it |
+| `crates/net` | HTTPS to the two fixed addresses above |
 | `crates/ipc`, `crates/log` | Messages between the two programs, and a log that cannot hold private data |
 | `crates/bench` | `fasteam-bench.exe`: measures the programs and fails above the limits. Not shipped |
-| `tools/check-repo.ps1` | Fails on binaries, account data, wrong licences and wrong crate dependencies |
+| `tools/check-repo.ps1` | Fails on binaries, account data, launch buttons, wrong licences and wrong crate dependencies |
 | `tools/package.ps1`, `tools/sign.ps1` | Make the zip, and sign the programs once there is a certificate |
 | `tools/measure.ps1`, `tools/disk.ps1` | Read-only RAM, CPU and disk measurement |
 | `spike/corespike` | Phase 0 test program that hosts Valve's core. Not product code |
@@ -49,7 +80,9 @@ powershell -ExecutionPolicy Bypass -File tools\check-repo.ps1
 ```
 
 Build before you test: the tests of the host need `fasteam-ui.exe` beside `fasteam.exe`.
-The tests only use the mock core and are safe while Steam runs.
+The tests only use the mock core, contact nobody and are safe while Steam runs.
+
+The cargo feature `attended` adds measurements for tests with a real account. Never build a package with it.
 
 ## The mock core
 
@@ -64,8 +97,16 @@ The mock is a stand-in inside the same program. It behaves like the core towards
 Valve file, touches no Steam registry key and ignores a running Steam. The window says `TEST MODE`. Each `id` has its
 own window, log folder and registry key (`HKCU\Software\fasteam-mock\<id>`), so several can run side by side.
 
-More settings follow after a comma, for example `--mock=id=dev,games=1` to pretend that a game runs. The full list is in
-section 6.6 of the specification.
+More settings follow after a comma:
+
+```powershell
+target\debug\fasteam.exe --mock=id=dev,signed_in=1,apps=2000   # signed in, with made-up games
+target\debug\fasteam.exe --mock=id=dev,signin=email             # a sign-in that asks for a code
+target\debug\fasteam.exe --mock=id=dev,games=1                  # pretends that a game runs
+```
+
+A mock never uses the network. Its sign-in, covers and logs are in `%LOCALAPPDATA%\fasteam\mock-<id>`. All settings are in
+section 6.6 of the Phase 1 specification and section 10.1 of the Phase 2 specification.
 
 ## Benchmark
 
@@ -74,9 +115,14 @@ cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-bench
 target\release\fasteam-bench.exe run --dir target\release --core mock
 ```
 
-This takes about four minutes and measures memory, CPU and wakeups with the window never opened, open, and closed again.
-CI runs it for every change. **Numbers with the mock core are only our own overhead**, not those of the product with
-Valve's core loaded.
+This takes about ten minutes and measures memory, CPU and wakeups with the window never opened, open, and closed again:
+first signed out, then signed in with 2,000 made-up games and their covers. `--signed-in` runs only the second half.
+Leave the window alone that opens meanwhile. CI runs it for every change. **Numbers with the mock core are only our own
+overhead**, not those of the product with Valve's core loaded.
 
-`--core real` measures with Valve's core. It takes about 13 minutes, needs Steam closed first, and carries the account
-risk described above.
+Two commands load Valve's core. They need Steam closed first and carry the account risk described above:
+
+- `run --core real` measures signed out, in about 13 minutes. With `--signed-in` it measures the saved sign-in instead.
+  It stops if the core is not in the state that was asked for.
+- `window-effect` compares the core with a window open, minimised, closed, of another program, and with a slower timer.
+  It takes about 12 minutes.

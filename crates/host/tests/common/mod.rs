@@ -8,7 +8,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::mem::{size_of, zeroed};
+use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -21,7 +21,13 @@ use std::time::{Duration, Instant};
 
 use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM};
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationProcess, ProcessCommandLineInformation,
+};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
+};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -30,14 +36,18 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+use windows_sys::Win32::System::Memory::{
+    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_GUARD, PAGE_NOACCESS,
+};
 use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{CreateDesktopW, SetThreadDesktop, HDESK};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, GetProcessHandleCount, OpenProcess, ResumeThread,
-    TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
+    CreateProcessW, GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes, OpenProcess,
+    ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+    PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, STARTUPINFOW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible,
@@ -111,6 +121,10 @@ fn env() -> &'static Env {
 
 pub fn folder() -> &'static Path {
     &env().folder
+}
+
+pub fn holds(data: &[u8], text: &[u8]) -> bool {
+    data.windows(text.len()).any(|part| part == text)
 }
 
 #[track_caller]
@@ -202,6 +216,74 @@ impl Proc {
         assert!(self.exit_code(LONG).is_some());
     }
 
+    /// Whether the memory that belongs to this process alone holds one of the texts.
+    pub fn memory_holds(&self, texts: &[&[u8]]) -> bool {
+        unsafe {
+            let access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+            let process = OpenProcess(access, 0, self.pid);
+            assert!(!process.is_null());
+            let process = OwnedHandle::from_raw_handle(process);
+            let handle = process.as_raw_handle();
+            let mut at = 0usize;
+            let mut seen = 0;
+            let mut info: MEMORY_BASIC_INFORMATION = zeroed();
+            let size = size_of::<MEMORY_BASIC_INFORMATION>();
+            while VirtualQueryEx(handle, at as _, &mut info, size) == size {
+                let readable = info.State == MEM_COMMIT
+                    && info.Type == MEM_PRIVATE
+                    && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0;
+                if readable {
+                    let mut data = vec![0u8; info.RegionSize];
+                    let mut got = 0;
+                    ReadProcessMemory(
+                        handle,
+                        info.BaseAddress,
+                        data.as_mut_ptr().cast(),
+                        data.len(),
+                        &mut got,
+                    );
+                    data.truncate(got);
+                    seen += got;
+                    if texts.iter().any(|text| holds(&data, text)) {
+                        return true;
+                    }
+                }
+                at = info.BaseAddress as usize + info.RegionSize;
+            }
+            assert!(seen > 100_000, "nothing was read");
+            false
+        }
+    }
+
+    /// Pid and start time. Windows gives a pid of an ended process to the next one soon.
+    pub fn unique_name(&self) -> String {
+        unsafe {
+            let mut times: [FILETIME; 4] = zeroed();
+            let [created, exited, kernel, user] = &mut times;
+            let handle = self.handle.as_raw_handle();
+            assert!(GetProcessTimes(handle, created, exited, kernel, user) != 0);
+            let start = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+            format!("{}-{start}", self.pid)
+        }
+    }
+
+    pub fn command_line(&self) -> String {
+        let mut buffer = vec![0u64; 4096];
+        unsafe {
+            let status = NtQueryInformationProcess(
+                self.handle.as_raw_handle(),
+                ProcessCommandLineInformation,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(buffer.as_slice()) as u32,
+                null_mut(),
+            );
+            assert_eq!(status, 0);
+            let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+            let units = std::slice::from_raw_parts(text.Buffer, usize::from(text.Length) / 2);
+            String::from_utf16_lossy(units)
+        }
+    }
+
     pub fn handles(&self) -> u32 {
         let mut count = 0;
         unsafe { GetProcessHandleCount(self.handle.as_raw_handle(), &mut count) };
@@ -256,8 +338,18 @@ impl Mock {
         self
     }
 
-    fn instance(&self) -> String {
+    pub fn instance(&self) -> String {
         format!("mock-{}", self.id)
+    }
+
+    /// Changes the mock for the next start.
+    pub fn set(&mut self, extra: &str) {
+        self.arg.push_str(extra);
+    }
+
+    /// Where this mock keeps its data.
+    pub fn data(&self) -> PathBuf {
+        folder().join("fasteam").join(self.instance())
     }
 
     pub fn start(&self, args: &[&str]) -> Proc {
@@ -406,7 +498,7 @@ impl Mock {
     // --- Logs and window ---
 
     fn log_folder(&self) -> PathBuf {
-        folder().join("fasteam").join(self.instance()).join("logs")
+        self.data().join("logs")
     }
 
     pub fn log(&self, name: &str) -> String {
@@ -476,7 +568,7 @@ impl Drop for Mock {
             eprintln!("--- host.log\n{}", self.log("host.log"));
             eprintln!("--- ui.log\n{}", self.log("ui.log"));
         }
-        let _ = fs::remove_dir_all(folder().join("fasteam").join(self.instance()));
+        let _ = fs::remove_dir_all(self.data());
         let _ = fs::remove_file(folder().join(&self.stock));
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(self.key()).as_ptr()) };
     }
@@ -489,6 +581,21 @@ impl Drop for FakeSteam {
         unsafe { TerminateProcess(self.0.handle.as_raw_handle(), 0) };
         self.0.exit_code(LONG);
     }
+}
+
+/// Like stock Steam: a process, and its pid and user in the registry.
+///
+/// Only for a host that does not look for processes at that time (`tick_ms`, or a hang). Any other
+/// one may be closing its core between the lines below, and then nobody can tell whose values win.
+pub fn fake_steam_with_registry(mock: &Mock) -> FakeSteam {
+    let steam = mock.start_fake_steam();
+    publish_steam(mock, &steam);
+    steam
+}
+
+pub fn publish_steam(mock: &Mock, steam: &FakeSteam) {
+    mock.set_value("ActiveUser", 42);
+    mock.set_value("pid", steam.0.pid);
 }
 
 pub fn message(name: &str) -> u32 {

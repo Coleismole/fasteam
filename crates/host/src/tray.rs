@@ -41,7 +41,7 @@ pub struct Tray {
 }
 
 impl Tray {
-    pub fn new(hwnd: HWND, mock: bool, snapshot: &Snapshot) -> Self {
+    pub fn new(hwnd: HWND, mock: bool, snapshot: &Snapshot, signed_in: bool) -> Self {
         // The small size for this display. The shell would scale any other size.
         let icon = unsafe {
             LoadImageW(
@@ -57,7 +57,7 @@ impl Tray {
             hwnd,
             icon,
             mock,
-            tip: tip(snapshot),
+            tip: tip(snapshot, signed_in),
         };
         tray.add();
         tray
@@ -78,8 +78,8 @@ impl Tray {
         }
     }
 
-    pub fn update(&mut self, snapshot: &Snapshot) {
-        let tip = tip(snapshot);
+    pub fn update(&mut self, snapshot: &Snapshot, signed_in: bool) {
+        let tip = tip(snapshot, signed_in);
         if tip == self.tip {
             return;
         }
@@ -130,9 +130,11 @@ fn copy(target: &mut [u16], text: &str) {
     }
 }
 
-fn tip(snapshot: &Snapshot) -> &'static str {
+/// Never names the account.
+fn tip(snapshot: &Snapshot, signed_in: bool) -> &'static str {
     match (snapshot.state, snapshot.park) {
         (CoreState::Starting, _) => "Starting",
+        (CoreState::Ready, _) if signed_in => "Running, signed in",
         (CoreState::Ready, _) => "Running, not signed in",
         (CoreState::Stopping, _) if snapshot.games > 0 => "Waiting for a running game to close",
         (CoreState::Stopping, _) => "Closing",
@@ -188,7 +190,9 @@ mod tests {
                     games: 1,
                     ..Snapshot::START
                 };
-                assert!(tip(&snapshot).len() <= max);
+                for signed_in in [false, true] {
+                    assert!(tip(&snapshot, signed_in).len() <= max);
+                }
             }
         }
     }

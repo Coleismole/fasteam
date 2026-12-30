@@ -1,34 +1,69 @@
-//! The three scenarios of SPEC 9.2, measured in one host lifetime.
+//! The scenarios of SPEC 9.2 (Phase 1) and 10.2 (Phase 2). Each group of three is measured in one
+//! host lifetime.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{CoreState, ParkReason, Trust};
+use fasteam_ipc::{CoreState, Logon, ParkReason, Snapshot, Trust};
 use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ,
 };
 
 use crate::budgets::{judge, limits, CoreKind, Limits, Metric, Scenario, Totals, MB};
+use crate::covers::Covers;
 use crate::host::{describe, wait_for, Host, Setup, HOST_EXE};
-use crate::sample::{cross_check, our_threads, usage, Process, Reading};
+use crate::sample::{cross_check, is_ours, named_threads, report_name, usage, Process, Reading};
 
 const UI_CYCLES: usize = 10;
+/// Without covers in memory the scenario `lib-open` would measure an easier case than it says.
+const COVER_GROWTH: u64 = 1024 * 1024;
 
 pub struct Options {
     pub dir: PathBuf,
     pub core: CoreKind,
+    /// Only the scenarios that are signed in. The real core runs either these or the others.
+    pub signed_in: bool,
     pub mock_extra: Option<String>,
     pub expect_fail: Option<Metric>,
 }
 
-#[derive(Debug, Clone, Copy)]
+pub struct ThreadRate {
+    pub pid: u32,
+    pub tid: u32,
+    /// As it may stand in a report, or empty.
+    pub name: String,
+    pub per_second: f64,
+}
+
 pub struct Window {
     pub seconds: f64,
     pub totals: Totals,
+    /// CPU of `fasteam.exe` alone, in % of one core.
+    pub host_cpu_pct: f64,
+    pub threads: Vec<ThreadRate>,
+}
+
+impl Window {
+    /// Switches per second of all threads with the same name.
+    pub fn switches_by_name(&self) -> BTreeMap<&str, f64> {
+        let mut out = BTreeMap::new();
+        for thread in &self.threads {
+            let name = match thread.name.as_str() {
+                "" => "(no name)",
+                name => name,
+            };
+            *out.entry(name).or_insert(0.0) += thread.per_second;
+        }
+        out
+    }
 }
 
 pub struct Outcome {
     pub scenario: Scenario,
+    pub logon: Logon,
+    /// From the request for a window until it was given the library. Only `lib-open` has it.
+    pub ms_to_library: Option<u32>,
     pub totals: Totals,
     pub windows: Vec<Window>,
     pub limits: Limits,
@@ -50,7 +85,7 @@ fn plan(options: &Options, scenario: Scenario) -> Plan {
     let (settle, windows, seconds) = match (options.core, scenario) {
         (CoreKind::Mock, _) if options.expect_fail.is_some() => (5, 1, 20),
         (CoreKind::Mock, _) => (10, 3, 20),
-        (CoreKind::Real, Scenario::Tray) => (300, 1, 300),
+        (CoreKind::Real, Scenario::Tray | Scenario::InTray) => (300, 1, 300),
         (CoreKind::Real, _) => (30, 1, 60),
     };
     Plan {
@@ -60,89 +95,249 @@ fn plan(options: &Options, scenario: Scenario) -> Plan {
     }
 }
 
+/// The host lifetimes of a run: whether each one is signed in, and its scenarios.
+fn lifetimes(options: &Options) -> Vec<(bool, &'static [Scenario])> {
+    let (out, signed_in) = (&Scenario::SIGNED_OUT[..], &Scenario::SIGNED_IN[..]);
+    match (options.core, options.signed_in, options.expect_fail) {
+        (_, false, Some(_)) => vec![(false, &out[..1])],
+        // The tray has its own such runs. This one is about the open window.
+        (_, true, Some(_)) => vec![(true, &signed_in[1..2])],
+        (_, true, None) => vec![(true, signed_in)],
+        (CoreKind::Mock, false, None) => vec![(false, out), (true, signed_in)],
+        // Signing in is the choice of the person who sits there.
+        (CoreKind::Real, false, None) => vec![(false, out)],
+    }
+}
+
+/// Refuses to measure Valve's core beside Steam or beside a build, which would disturb both.
+pub fn refuse_busy_pc(start: &Reading) -> Result<(), String> {
+    for name in ["steam.exe", "cargo.exe", "rustc.exe", "link.exe"] {
+        if start.has_image(name) {
+            return Err(format!("{name} is running, close it first"));
+        }
+    }
+    Ok(())
+}
+
 /// Runs everything. `Err` means the measurement is not valid.
 pub fn run(options: &Options) -> Result<Report, String> {
     let start = Reading::take()?;
     if options.core == CoreKind::Real {
-        for name in ["steam.exe", "cargo.exe", "rustc.exe", "link.exe"] {
-            if start.has_image(name) {
-                return Err(format!("{name} is running, close it first"));
-            }
-        }
+        refuse_busy_pc(&start)?;
     }
-    let mock_id = format!("bench{:x}", std::process::id());
-    let mock_spec = (options.core == CoreKind::Mock).then(|| {
-        let extra = options.mock_extra.as_deref();
-        let extra = extra.map(|e| format!(",{e}")).unwrap_or_default();
-        format!("id={mock_id}{extra}")
-    });
-    let is_mock = mock_spec.is_some();
-    let mut host = Host::start(Setup {
-        dir: &options.dir,
-        mock_spec,
-        kill_on_close: is_mock,
-    })?;
-    let bench = Bench {
-        core: options.core,
-        count_service: options.core == CoreKind::Real && !start.has_image("SteamService.exe"),
+    let mut report = Report {
+        trust: Trust::Unknown,
+        outcomes: Vec::new(),
     };
-    let report = bench.scenarios(&mut host, options)?;
-    drop(host); // the registry key and the log file must be free now
-    if is_mock {
-        remove_mock_traces(&mock_id);
+    for (signed_in, scenarios) in lifetimes(options) {
+        let bench = Bench::new(options.core, signed_in, &start);
+        let mock = match options.core {
+            CoreKind::Mock => Some(Mock::new(signed_in, options.mock_extra.as_deref())?),
+            CoreKind::Real => None,
+        };
+        let mut host = Host::start(Setup {
+            dir: &options.dir,
+            mock_spec: mock.as_ref().map(|mock| mock.spec.clone()),
+            kill_on_close: mock.is_some(),
+        })?;
+        let rows = mock.as_ref().map_or(0, Mock::rows);
+        report.trust = bench.wait_ready(&host)?;
+        for &scenario in scenarios {
+            let outcome = bench.scenario(&host, options, scenario, rows)?;
+            report.outcomes.push(outcome);
+        }
+        host.quit()?;
+        drop(host); // the registry key and the log file must be free now
+        if let Some(mock) = mock {
+            mock.remove_traces();
+        }
     }
     Ok(report)
 }
 
-struct Bench {
+/// The settings of one mock host, and what it leaves on this PC.
+pub struct Mock {
+    id: String,
+    pub spec: String,
+    covers: Option<Covers>,
+}
+
+impl Mock {
+    pub fn new(signed_in: bool, extra: Option<&str>) -> Result<Mock, String> {
+        // Both lifetimes of a run have their own id, so nothing of the first reaches the second.
+        let letter = if signed_in { 'b' } else { 'a' };
+        let id = format!("bench{:x}{letter}", std::process::id());
+        let mut spec = format!("id={id}");
+        if signed_in {
+            spec += ",signed_in=1,apps=2000";
+        }
+        if let Some(extra) = extra {
+            spec += &format!(",{extra}");
+        }
+        let covers = match (signed_in, data_dir(&id)) {
+            (true, Some(dir)) => Some(Covers::create(dir.join("covers"), apps(&spec))?),
+            _ => None,
+        };
+        Ok(Mock { id, spec, covers })
+    }
+
+    fn rows(&self) -> u32 {
+        self.covers.as_ref().map_or(0, |covers| covers.rows)
+    }
+
+    /// Each run uses a new id, so its registry key and folder would pile up. After a failed run
+    /// they stay, because the log may explain the failure.
+    pub fn remove_traces(self) {
+        let key = wide(&format!("Software\\fasteam-mock\\{}", self.id));
+        // SAFETY: a terminated string that always names one mock id below our own test key.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+        if let Some(dir) = data_dir(&self.id) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+/// Where the mock with this id keeps its files.
+fn data_dir(id: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(base).join(format!("fasteam\\mock-{id}")))
+}
+
+/// The key `apps` of a mock. The last one counts, as in the product.
+fn apps(spec: &str) -> u32 {
+    let value = spec.rsplit(',').find_map(|part| part.strip_prefix("apps="));
+    value.and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+pub struct Bench {
     core: CoreKind,
+    signed_in: bool,
     /// Valve's service was not running before, so whatever it uses was caused by our core.
     count_service: bool,
 }
 
 impl Bench {
-    fn scenarios(&self, host: &mut Host, options: &Options) -> Result<Report, String> {
+    pub fn new(core: CoreKind, signed_in: bool, start: &Reading) -> Self {
+        Bench {
+            core,
+            signed_in,
+            count_service: core == CoreKind::Real && !start.has_image("SteamService.exe"),
+        }
+    }
+
+    /// Waits for the core, and for its sign-in if there should be one.
+    pub fn wait_ready(&self, host: &Host) -> Result<Trust, String> {
         let trust = host.wait_ready(Duration::from_secs(60))?.trust;
-        let scenarios: &[Scenario] = match options.expect_fail {
-            Some(_) => &[Scenario::Tray],
-            None => &Scenario::ALL,
-        };
-        let mut outcomes = Vec::new();
-        for &scenario in scenarios {
-            match scenario {
-                Scenario::Tray => {}
-                Scenario::UiOpen => host.open_ui()?,
-                Scenario::UiClosed => {
-                    host.close_ui()?;
-                    for _ in 0..UI_CYCLES {
-                        host.open_ui()?;
-                        host.close_ui()?;
-                    }
+        if self.signed_in {
+            let limit = match self.core {
+                CoreKind::Mock => 10,
+                CoreKind::Real => 60,
+            };
+            let signed_in = |s: &Snapshot| s.logon == Logon::In;
+            wait_for(Duration::from_secs(limit), || {
+                host.snapshot().ok().filter(signed_in)
+            })
+            .ok_or("the core did not sign in in time")?;
+        }
+        Ok(trust)
+    }
+
+    /// The state in which everything is measured.
+    fn check_state(&self, host: &Host) -> Result<Logon, String> {
+        let state = host.snapshot()?;
+        if state.state != CoreState::Ready {
+            return Err(format!("the core is not ready: {}", describe(&state)));
+        }
+        match (self.signed_in, state.logon) {
+            (true, Logon::In) | (false, Logon::Out) => Ok(state.logon),
+            (true, _) => Err("the core is no longer signed in".into()),
+            (false, _) => Err("the core signs in, but this run is about a signed-out core".into()),
+        }
+    }
+
+    fn scenario(
+        &self,
+        host: &Host,
+        options: &Options,
+        scenario: Scenario,
+        rows: u32,
+    ) -> Result<Outcome, String> {
+        let mut ms_to_library = None;
+        match scenario {
+            Scenario::Tray | Scenario::InTray => {}
+            Scenario::UiOpen => host.open_ui()?,
+            Scenario::LibOpen => {
+                ms_to_library = Some(self.open_library(host)?);
+                // Never with the real core: it would download the covers of a whole library.
+                if self.core == CoreKind::Mock {
+                    self.scroll(host, rows)?;
                 }
             }
-            let plan = plan(options, scenario);
-            eprintln!("{}: settling {} s", scenario.name(), plan.settle.as_secs());
-            std::thread::sleep(plan.settle);
-            if scenario == Scenario::Tray {
-                self.cross_check_host(host)?;
+            Scenario::UiClosed | Scenario::LibClosed => {
+                host.close_ui()?;
+                for _ in 0..UI_CYCLES {
+                    match scenario {
+                        Scenario::LibClosed => drop(self.open_library(host)?),
+                        _ => host.open_ui()?,
+                    }
+                    host.close_ui()?;
+                }
             }
-            let mut windows = Vec::new();
-            for n in 1..=plan.windows {
-                eprintln!("{}: window {n}/{}", scenario.name(), plan.windows);
-                windows.push(self.window(host, plan.seconds)?);
-            }
-            let totals = combine(&windows);
-            let limits = limits(self.core, scenario);
-            outcomes.push(Outcome {
-                scenario,
-                totals,
-                failed: judge(self.core, &limits, &totals),
-                windows,
-                limits,
-            });
         }
-        host.quit()?;
-        Ok(Report { trust, outcomes })
+        let plan = plan(options, scenario);
+        eprintln!("{}: settling {} s", scenario.name(), plan.settle.as_secs());
+        std::thread::sleep(plan.settle);
+        if matches!(scenario, Scenario::Tray | Scenario::InTray) {
+            self.cross_check_host(host)?;
+        }
+        let logon = self.check_state(host)?;
+        let mut windows = Vec::new();
+        for n in 1..=plan.windows {
+            eprintln!("{}: window {n}/{}", scenario.name(), plan.windows);
+            windows.push(self.window(host, plan.seconds)?);
+        }
+        let totals = combine(&windows);
+        let limits = limits(self.core, scenario);
+        Ok(Outcome {
+            scenario,
+            logon,
+            ms_to_library,
+            totals,
+            failed: judge(self.core, &limits, &totals),
+            windows,
+            limits,
+        })
+    }
+
+    /// Opens a window and waits for its library. Returns the milliseconds.
+    fn open_library(&self, host: &Host) -> Result<u32, String> {
+        let limit = match self.core {
+            CoreKind::Mock => 20,
+            CoreKind::Real => 60,
+        };
+        let start = Instant::now();
+        host.open_ui()?;
+        host.wait_library(Duration::from_secs(limit))?;
+        Ok(start.elapsed().as_millis() as u32)
+    }
+
+    fn scroll(&self, host: &Host, rows: u32) -> Result<(), String> {
+        let ui = host.ui_pid()?;
+        let private = || {
+            let reading = Reading::take()?;
+            let process = reading.by_pid(ui).ok_or("the window ended")?;
+            Ok::<u64, String>(process.private_bytes)
+        };
+        let before = private()?;
+        host.scroll_list(rows)?;
+        if private()? < before + COVER_GROWTH {
+            return Err("the window did not grow by 1 MB, so it loaded no covers".into());
+        }
+        Ok(())
     }
 
     /// The group to measure: every process of the job, plus Valve's service if we caused it.
@@ -164,19 +359,16 @@ impl Bench {
         cross_check(main)
     }
 
-    fn window(&self, host: &Host, seconds: u64) -> Result<Window, String> {
-        let state = host.snapshot()?;
-        if state.state != CoreState::Ready {
-            return Err(format!("the core is not ready: {}", describe(&state)));
-        }
+    pub fn window(&self, host: &Host, seconds: u64) -> Result<Window, String> {
+        self.check_state(host)?;
         // The queries enclose the readings, so they do not add switches between them.
         let loop_start = Instant::now();
         let wakes = host.wakes()?;
         let first = Reading::take()?;
         let first_group = self.group(host, &first)?;
-        let mut ours = our_threads(&first_group);
+        let mut named = named_threads(&first_group);
         for needed in ["fs-main", "fs-core"] {
-            if !ours.iter().any(|(_, _, name)| name == needed) {
+            if !named.iter().any(|(_, _, name)| name == needed) {
                 return Err(format!("the host has no thread named {needed}"));
             }
         }
@@ -204,16 +396,43 @@ impl Bench {
         let loop_wakes = host.wakes()?.since(wakes);
         let loop_seconds = loop_start.elapsed().as_secs_f64();
 
-        for thread in our_threads(&last) {
-            if !ours.contains(&thread) {
-                ours.push(thread);
+        self.check_state(host)?;
+
+        for thread in named_threads(&last) {
+            if !named.contains(&thread) {
+                named.push(thread);
             }
         }
-        let ids: Vec<(u32, u32)> = ours.iter().map(|&(pid, tid, _)| (pid, tid)).collect();
+        let ours: Vec<(u32, u32)> = named
+            .iter()
+            .filter(|(_, _, name)| is_ours(name))
+            .map(|&(pid, tid, _)| (pid, tid))
+            .collect();
         let elapsed = (end.at - first.at).as_secs_f64();
-        let used = usage(&first_group, &last, &ids, elapsed, end.tsc - first.tsc);
+        let tsc = end.tsc - first.tsc;
+        let used = usage(&first_group, &last, &ours, elapsed, tsc);
+        let host_only = usage(
+            &first.only(&[host.pid()]),
+            &end.only(&[host.pid()]),
+            &[],
+            elapsed,
+            tsc,
+        );
+        let threads = used.threads.iter().map(|t| {
+            let known = named
+                .iter()
+                .find(|&&(pid, tid, _)| (pid, tid) == (t.pid, t.tid));
+            ThreadRate {
+                pid: t.pid,
+                tid: t.tid,
+                name: known.map_or(String::new(), |(_, _, name)| report_name(name)),
+                per_second: t.per_second,
+            }
+        });
         Ok(Window {
             seconds: elapsed,
+            host_cpu_pct: host_only.cpu_pct_cycles,
+            threads: threads.collect(),
             totals: Totals {
                 private_mb: private as f64 / MB,
                 commit_mb: commit as f64 / MB,
@@ -264,21 +483,6 @@ fn combine(windows: &[Window]) -> Totals {
     }
 }
 
-/// Each run uses a new mock id, so its registry key and log folder would pile up. After a failed
-/// run they stay, because the log may explain the failure.
-fn remove_mock_traces(id: &str) {
-    let key: Vec<u16> = format!("Software\\fasteam-mock\\{id}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: a terminated string that always names one mock id below our own test key.
-    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        let logs = PathBuf::from(base).join(format!("fasteam\\mock-{id}"));
-        let _ = std::fs::remove_dir_all(logs);
-    }
-}
-
 /// On a PC without Steam the shipped program must park cleanly. CI only.
 pub fn no_steam(dir: &Path) -> Result<(), String> {
     if steam_is_installed() {
@@ -301,7 +505,6 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
 }
 
 fn steam_is_installed() -> bool {
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (key, value) = (wide("Software\\Valve\\Steam"), wide("SteamPath"));
     // SAFETY: terminated strings; only the presence of the value is asked for.
     let status = unsafe {
@@ -326,6 +529,8 @@ mod tests {
     fn window(private_mb: f64, cpu: f64, wakes: f64) -> Window {
         Window {
             seconds: 20.0,
+            host_cpu_pct: cpu,
+            threads: vec![],
             totals: Totals {
                 private_mb,
                 commit_mb: private_mb * 2.0,
@@ -345,6 +550,57 @@ mod tests {
         assert_eq!((t.private_mb, t.commit_mb), (3.0, 6.0));
         assert_eq!((t.cpu_pct_cycles, t.wakes_loop), (0.1, 0.9));
         assert_eq!((t.wakes_threads, t.switches_all), (0.9, 1.9));
+    }
+
+    #[test]
+    fn switches_add_up_by_name_and_without_ids() {
+        let thread = |tid, name: &str, per_second| ThreadRate {
+            pid: 1,
+            tid,
+            name: name.into(),
+            per_second,
+        };
+        let mut w = window(1.0, 0.1, 1.0);
+        w.threads = vec![
+            thread(1, "fs-core", 1.0),
+            thread(2, "", 2.0),
+            thread(3, "", 0.5),
+        ];
+        let all: Vec<_> = w.switches_by_name().into_iter().collect();
+        assert_eq!(all, [("(no name)", 2.5), ("fs-core", 1.0)]);
+    }
+
+    #[test]
+    fn what_each_run_measures() {
+        let run = |core, signed_in, expect_fail| {
+            let options = Options {
+                dir: PathBuf::new(),
+                core,
+                signed_in,
+                mock_extra: None,
+                expect_fail,
+            };
+            let count = |(signed_in, list): (bool, &[Scenario])| (signed_in, list.len());
+            lifetimes(&options)
+                .into_iter()
+                .map(count)
+                .collect::<Vec<_>>()
+        };
+        use CoreKind::{Mock, Real};
+        assert_eq!(run(Mock, false, None), [(false, 3), (true, 3)]);
+        assert_eq!(run(Mock, true, None), [(true, 3)]);
+        assert_eq!(run(Mock, false, Some(Metric::Cpu)), [(false, 1)]);
+        assert_eq!(run(Mock, true, Some(Metric::Cpu)), [(true, 1)]);
+        // The real core never signs in without being told so.
+        assert_eq!(run(Real, false, None), [(false, 3)]);
+        assert_eq!(run(Real, true, None), [(true, 3)]);
+    }
+
+    #[test]
+    fn the_last_number_of_apps_counts() {
+        assert_eq!(apps("id=a,signed_in=1,apps=2000"), 2000);
+        assert_eq!(apps("id=a,apps=2000,churn=1,apps=30"), 30);
+        assert_eq!(apps("id=apps"), 0);
     }
 
     #[test]

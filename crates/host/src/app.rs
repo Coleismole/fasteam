@@ -4,15 +4,17 @@ use std::cell::RefCell;
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use fasteam_auth::{Input, Start, Step, Vault};
 use fasteam_core::{KeyWatch, Site};
 use fasteam_ipc::{
-    control, ByeReason, CoreState, Denial, HostMsg, ParkReason, Snapshot, UiMsg, BUILD_ID, PROTO,
+    control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, ParkReason, Snapshot, UiMsg,
+    BUILD_ID, PROTO,
 };
-use fasteam_log::{log, Code, Count, Os};
+use fasteam_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -29,16 +31,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
-use crate::args::Args;
-use crate::core_thread::{self, End, Shared, SiteResult};
+use crate::account::{Account, CoreAuth};
+use crate::args::{self, Args};
+use crate::core_thread::{self, End, Setup, Shared, SiteResult};
+use crate::library::LoadResult;
+use crate::sign_in::{self, SignIn};
 use crate::spawn::{self, wide, SuccessorMark};
 use crate::tray::{self, Tray};
-use crate::ui_link::{Incoming, UiLink, WM_UI};
+use crate::ui_link::{Incoming, Outgoing, UiLink, WM_UI};
 use crate::{HostMutex, PRODUCT};
 
 const TIMER_WATCHDOG: usize = 1;
 const TIMER_HELLO: usize = 2;
 const TIMER_QUIT_ANSWER: usize = 3;
+const TIMER_REFRESH: usize = 4;
 
 const TAKEOVER_LIMIT_MS: u32 = 5_000;
 const QUIT_LIMIT_MS: u32 = 10_000;
@@ -60,6 +66,8 @@ const TEXT_NO_WINDOW: &str = "The window could not be opened.";
 
 /// Times the wait of `fs-main` returned.
 static WAKES: AtomicU32 = AtomicU32::new(0);
+/// The current window was given a complete library.
+static LIBRARY_SENT: AtomicBool = AtomicBool::new(false);
 static SHARED: OnceLock<Shared> = OnceLock::new();
 static IDS: OnceLock<MessageIds> = OnceLock::new();
 
@@ -85,6 +93,10 @@ struct App {
     tray: Tray,
     key_watch: Option<KeyWatch>,
     link: Option<UiLink>,
+    account: Account,
+    sign_in: SignIn,
+    /// The core thread was asked to read the library for the current window.
+    library_on: bool,
     watchdog: bool,
     quit_wanted: bool,
     /// The clock for the answer to a Quit runs.
@@ -114,17 +126,28 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         None => watch_key(&site),
         Some(_) => None,
     };
-    core_thread::start(shared, hwnd, mode, site, args.parked)?;
+    let sign_in = SignIn::new(hwnd, &mode);
+    let setup = Setup {
+        mode,
+        site,
+        parked: args.parked,
+        vault: data_dir(instance.as_deref()).map(Vault::new),
+        no_library: args.no_library,
+    };
+    core_thread::start(shared, hwnd, setup)?;
 
     let snapshot = shared.snapshot();
     let mut app = App {
         hwnd,
-        tray: Tray::new(hwnd, args.mock.is_some(), &snapshot),
+        tray: Tray::new(hwnd, args.mock.is_some(), &snapshot, false),
         instance,
         shared,
         snapshot,
         key_watch,
         link: None,
+        account: Account::new(),
+        sign_in,
+        library_on: false,
         watchdog: false,
         quit_wanted: false,
         quit_pending: false,
@@ -137,6 +160,7 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
     }
     // The first state may have been posted before there was an app to handle it.
     app.core_changed();
+    app.auth_changed();
     APP.set(Some(app));
 
     message_loop();
@@ -245,6 +269,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_TIMER,
         WM_UI,
         core_thread::WM_CORE,
+        sign_in::WM_AUTH,
         tray::WM_TRAY,
         ids.show,
         ids.quit,
@@ -302,6 +327,7 @@ fn query(what: WPARAM) -> LRESULT {
             u64::from(WAKES.load(SeqCst)) << 32 | u64::from(shared.wakes.load(SeqCst))
         }
         control::QUERY_SNAPSHOT => u64::from_le_bytes(shared.snapshot().to_bytes()),
+        control::QUERY_LIBRARY => LIBRARY_SENT.load(SeqCst).into(),
         _ => 0,
     };
     answer as LRESULT
@@ -342,16 +368,31 @@ impl App {
                 TIMER_WATCHDOG => self.watchdog_expired(),
                 TIMER_HELLO => self.hello_expired(),
                 TIMER_QUIT_ANSWER => self.quit_answer_expired(),
+                TIMER_REFRESH => self.refresh_expired(),
                 _ => {}
             },
             WM_UI => self.ui_messages(),
             core_thread::WM_CORE => match w {
                 core_thread::CHANGED => self.core_changed(),
                 core_thread::DENIED => self.quit_denied(),
+                core_thread::AUTH_CHANGED => self.auth_changed(),
+                core_thread::LIBRARY_READY => self.library_ready(),
+                core_thread::SIGN_OUT_DENIED => {
+                    self.send_ui(HostMsg::Denied(Denial::GamesRunning));
+                }
                 core_thread::FINISHED => {
                     self.finished = true;
                     // An open menu would keep us in its own message loop.
                     unsafe { EndMenu() };
+                }
+                _ => {}
+            },
+            sign_in::WM_AUTH => match w {
+                sign_in::STEP => self.attempt_steps(),
+                sign_in::ENDED => {
+                    if let Err(e) = self.sign_in.thread_ended() {
+                        self.attempt_not_started(&e);
+                    }
                 }
                 _ => {}
             },
@@ -370,6 +411,9 @@ impl App {
             return;
         }
         self.snapshot = snapshot;
+        if snapshot.state != CoreState::Ready {
+            self.cancel_attempt();
+        }
         match snapshot.state {
             CoreState::Starting | CoreState::Ready => {}
             CoreState::Parked => {
@@ -394,7 +438,7 @@ impl App {
     }
 
     fn show_state(&mut self) {
-        self.tray.update(&self.snapshot);
+        self.show_tip();
         self.send_state();
     }
 
@@ -470,6 +514,167 @@ impl App {
         log!(Info, "host.session_end", closed = result == 0);
     }
 
+    // --- Sign-in ---
+
+    fn show_tip(&mut self) {
+        let signed_in = self.account.core().is_in();
+        self.tray.update(&self.snapshot, signed_in);
+    }
+
+    fn auth_changed(&mut self) {
+        self.account.set_core(self.shared.auth(), Instant::now());
+        // Only filled if a sign-out leaves something to tell Valve.
+        if matches!(self.account.core(), CoreAuth::Out(..)) {
+            if let Some(session) = self.shared.take_session() {
+                self.sign_in.revoke(session);
+            }
+        }
+        self.show_tip();
+        if !self.account.core().is_in() {
+            self.stop_library();
+        }
+        self.show_account();
+    }
+
+    /// Tells a greeted window everything about the sign-in and the library.
+    fn show_account(&mut self) {
+        let listens = |link: &UiLink| link.greeted && !link.refreshing;
+        if !self.link.as_ref().is_some_and(listens) {
+            return;
+        }
+        match self.account.core() {
+            CoreAuth::In { .. } => {
+                if self.link.as_ref().is_some_and(|link| link.knows_password) {
+                    return self.refresh_window();
+                }
+                self.send_auth();
+                if !self.library_on {
+                    self.library_on = true;
+                    self.send_ui(HostMsg::LibNone(LibGap::Reading));
+                    self.shared.send(core_thread::LIB_ON);
+                }
+            }
+            CoreAuth::Out(..) => {
+                self.send_auth();
+                self.send_ui(HostMsg::LibNone(LibGap::SignedOut));
+            }
+            _ => self.send_auth(),
+        }
+    }
+
+    fn send_auth(&mut self) {
+        self.send_ui(HostMsg::Auth(self.account.view()));
+    }
+
+    /// Whether the sign-in service may be used now. This checks the state of the core thread, not
+    /// only what the last message said about it.
+    fn may_start(&self) -> bool {
+        self.shared.snapshot().state == CoreState::Ready && self.shared.auth().may_start()
+    }
+
+    fn start_attempt(&mut self, start: Start) {
+        if !self.may_start() {
+            return self.send_ui(HostMsg::Denied(Denial::NotNow));
+        }
+        self.sign_in.cancel();
+        if !self.account.refuse_limited(Instant::now()) {
+            match self.sign_in.start(start) {
+                Ok(number) => self.account.attempt_started(number),
+                Err(e) => return self.attempt_not_started(&e),
+            }
+        }
+        self.send_auth();
+    }
+
+    fn attempt_not_started(&mut self, e: &io::Error) {
+        let code = e.raw_os_error().unwrap_or(0);
+        log!(Error, "auth.start_failed", code = Os(code as u32));
+        self.sign_in.cancel();
+        self.account
+            .attempt_failed(Note::Other, code, Instant::now());
+        self.send_auth();
+    }
+
+    fn attempt_steps(&mut self) {
+        // The number is asked for every time, because the last step ends the attempt.
+        while let Some((number, step)) = self.sign_in.number().zip(self.sign_in.receive()) {
+            match step {
+                Step::View(view) => self.account.attempt_moved(number, view),
+                Step::Failed { note, code } => {
+                    self.sign_in.cancel();
+                    self.account.attempt_failed(note, code, Instant::now());
+                }
+                Step::Done(session) => {
+                    self.sign_in.cancel();
+                    self.account.clear_attempt();
+                    let ready = self.shared.snapshot().state == CoreState::Ready;
+                    if ready && self.shared.log_on(session) {
+                        self.account.set_core(CoreAuth::Connecting, Instant::now());
+                    }
+                }
+            }
+            self.send_auth();
+        }
+    }
+
+    /// Without a request to Valve: the attempt just stops.
+    fn cancel_attempt(&mut self) {
+        if self.sign_in.number().is_some() {
+            self.sign_in.cancel();
+            self.account.clear_attempt();
+            self.send_auth();
+        }
+    }
+
+    fn use_saved(&mut self) {
+        let held = matches!(self.shared.auth(), CoreAuth::Held(..));
+        if !held || !self.may_start() || !self.shared.use_saved() {
+            return self.send_ui(HostMsg::Denied(Denial::NotNow));
+        }
+        self.sign_in.cancel();
+        self.account.clear_attempt();
+        self.account.set_core(CoreAuth::Connecting, Instant::now());
+        self.send_auth();
+    }
+
+    fn sign_out(&mut self) {
+        let ready = self.shared.snapshot().state == CoreState::Ready;
+        if !ready || !self.shared.auth().may_sign_out() {
+            return self.send_ui(HostMsg::Denied(Denial::NotNow));
+        }
+        self.sign_in.cancel();
+        self.account.clear_attempt();
+        self.shared.send(core_thread::SIGN_OUT);
+        self.send_auth();
+    }
+
+    fn library_ready(&mut self) {
+        let load = self.shared.take_load();
+        // A reading for an earlier window or an earlier sign-in is of no use.
+        if !self.library_on {
+            return;
+        }
+        match load {
+            Some(LoadResult::Ready(load)) => {
+                self.send(Outgoing::Load(load));
+                LIBRARY_SENT.store(self.link.is_some(), SeqCst);
+            }
+            Some(LoadResult::Unavailable) => {
+                LIBRARY_SENT.store(false, SeqCst);
+                self.send_ui(HostMsg::LibNone(LibGap::Unavailable));
+            }
+            None => {}
+        }
+    }
+
+    fn stop_library(&mut self) {
+        LIBRARY_SENT.store(false, SeqCst);
+        if std::mem::take(&mut self.library_on) {
+            self.shared.send(core_thread::LIB_OFF);
+            drop(self.shared.take_load());
+        }
+    }
+
     // --- Watchdog ---
 
     /// Does not extend a running clock.
@@ -502,7 +707,7 @@ impl App {
         let end = self.end();
         let had_ui = self.link.is_some();
         // Without us this window would only report that the core has stopped.
-        self.link = None;
+        self.drop_link();
         self.tray.remove();
         if let End::Park(reason, detail) = end {
             // The successor must not find this window and hand over to a dying process.
@@ -530,6 +735,9 @@ impl App {
 
     fn show_ui(&mut self) {
         if let Some(link) = &self.link {
+            if link.refreshing {
+                return; // the new window is on its way
+            }
             if link.exit_code().is_none() {
                 bring_to_front(link.pid);
                 self.send_ui(HostMsg::Focus);
@@ -556,12 +764,44 @@ impl App {
     fn ui_exited(&mut self) {
         // Its last words may still be in the queue.
         self.ui_messages();
-        if let Some(link) = self.link.take() {
+        if let Some(link) = self.drop_link() {
             if link.exit_code() == Some(UI_EXIT_MISMATCH) && !link.greeted {
                 self.mismatch();
             }
+            if link.refreshing {
+                drop(link);
+                self.show_ui();
+            }
         }
+    }
+
+    /// The window is gone or has to go. Whatever was going on for it ends as well.
+    fn drop_link(&mut self) -> Option<UiLink> {
         self.stop_hello_timer();
+        unsafe { KillTimer(self.hwnd, TIMER_REFRESH) };
+        let link = self.link.take();
+        self.stop_library();
+        self.cancel_attempt();
+        link
+    }
+
+    /// Replaces a window that has seen a password by a new process, as its memory cannot be wiped.
+    fn refresh_window(&mut self) {
+        self.send_ui(HostMsg::Bye(ByeReason::Refresh));
+        if let Some(link) = &mut self.link {
+            log!(Info, "ui.refresh");
+            link.refreshing = true;
+            let limit = UI_BYE_LIMIT.as_millis() as u32;
+            unsafe { SetTimer(self.hwnd, TIMER_REFRESH, limit, None) };
+        }
+    }
+
+    fn refresh_expired(&mut self) {
+        unsafe { KillTimer(self.hwnd, TIMER_REFRESH) };
+        // `ui_exited` opens the new window as soon as this one is gone.
+        if let Some(link) = self.link.as_ref().filter(|link| link.refreshing) {
+            link.terminate();
+        }
     }
 
     fn ui_messages(&mut self) {
@@ -570,7 +810,7 @@ impl App {
             match incoming {
                 Incoming::Msg(UiMsg::Hello { proto, build }) if !greeted => {
                     if (proto, build) != (PROTO, BUILD_ID) {
-                        self.link = None;
+                        self.drop_link();
                         self.mismatch();
                         return;
                     }
@@ -579,21 +819,54 @@ impl App {
                         link.greeted = true;
                     }
                     self.send_state();
+                    self.show_account();
                 }
-                Incoming::Msg(UiMsg::Resume) if greeted => self.resume(),
-                Incoming::Msg(UiMsg::Quit) if greeted => self.quit(),
-                Incoming::Msg(_) | Incoming::Broken => {
-                    log!(Error, "ui.protocol_error");
-                    self.link = None;
-                }
+                Incoming::Msg(msg) if greeted => self.request(msg),
+                Incoming::Msg(_) | Incoming::Broken => self.protocol_error(),
             }
         }
+    }
+
+    fn request(&mut self, msg: UiMsg) {
+        match msg {
+            UiMsg::Hello { .. } => self.protocol_error(),
+            UiMsg::Resume => self.resume(),
+            UiMsg::Quit => self.quit(),
+            UiMsg::StartQr => self.start_attempt(Start::Qr),
+            UiMsg::StartPassword { account, password } => {
+                if let Some(link) = &mut self.link {
+                    link.knows_password = true;
+                }
+                self.start_attempt(Start::Password { account, password });
+            }
+            UiMsg::GuardCode {
+                attempt,
+                kind,
+                code,
+            } => {
+                if self.sign_in.number() == Some(attempt) {
+                    self.sign_in.input(Input::Code { kind, code });
+                }
+            }
+            UiMsg::CancelSignIn { attempt } => {
+                if self.sign_in.number() == Some(attempt) {
+                    self.cancel_attempt();
+                }
+            }
+            UiMsg::SignOut => self.sign_out(),
+            UiMsg::UseSaved => self.use_saved(),
+        }
+    }
+
+    fn protocol_error(&mut self) {
+        log!(Error, "ui.protocol_error");
+        self.drop_link();
     }
 
     fn hello_expired(&mut self) {
         self.stop_hello_timer();
         if self.link.as_ref().is_some_and(|link| !link.greeted) {
-            self.link = None;
+            self.drop_link();
             self.mismatch();
         }
     }
@@ -615,9 +888,17 @@ impl App {
     }
 
     fn send_ui(&mut self, msg: HostMsg) {
-        if self.link.as_ref().is_some_and(|link| !link.send(msg)) {
+        self.send(Outgoing::Msg(msg));
+    }
+
+    fn send(&mut self, item: Outgoing) {
+        let Some(link) = &self.link else {
+            return;
+        };
+        // After its goodbye the window reads nothing more, and that is no hang.
+        if !link.refreshing && !link.send(item) {
             log!(Error, "ui.hangs");
-            self.link = None;
+            self.drop_link();
         }
     }
 
@@ -627,11 +908,11 @@ impl App {
         self.key_watch = None;
         let mut had_ui = false;
         if let Some(link) = self.link.take() {
-            had_ui = link.exit_code().is_none();
-            link.send(HostMsg::Bye(match self.end() {
+            had_ui = link.refreshing || link.exit_code().is_none();
+            link.send(Outgoing::Msg(HostMsg::Bye(match self.end() {
                 End::Quit => ByeReason::Quit,
                 End::Park(..) => ByeReason::Restarting,
-            }));
+            })));
             link.exited_within(UI_BYE_LIMIT);
         }
         self.tray.remove();
@@ -679,6 +960,9 @@ impl App {
         let mut args = vec![format!("--parked={}:{detail}", reason.code())];
         if let Some(mock) = &self.args.mock {
             args.push(format!("--mock={}", mock.text));
+        }
+        if self.args.no_library {
+            args.push(args::NO_LIBRARY.to_owned());
         }
         if !with_ui {
             args.push("--tray".to_owned());

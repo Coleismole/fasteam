@@ -1,0 +1,275 @@
+import { CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { GameRow, Library } from "state.slint";
+
+// Widths of the columns, shared by the header and the rows. The name gets the rest.
+global Columns {
+    out property <length> height: 96px;
+    out property <length> pad: 12px;
+    out property <length> cover: 60px;
+    out property <length> state: 112px;
+    out property <length> playtime: 104px;
+    out property <length> played: 92px;
+    out property <length> scrollbar: 14px;
+}
+
+component Cell inherits Text {
+    vertical-alignment: center;
+    wrap: word-wrap;
+    overflow: elide;
+    accessible-role: none;
+}
+
+component Header inherits HorizontalLayout {
+    padding-left: Columns.pad;
+    padding-right: Columns.pad + Columns.scrollbar;
+    padding-bottom: 4px;
+    spacing: Columns.pad;
+    Text { text: "Name"; font-size: 12px; opacity: 0.8; horizontal-stretch: 1; accessible-role: none; }
+    Text { text: "State"; font-size: 12px; opacity: 0.8; width: Columns.state; accessible-role: none; }
+    Text { text: "Playtime"; font-size: 12px; opacity: 0.8; width: Columns.playtime; accessible-role: none; }
+    Text { text: "Last played"; font-size: 12px; opacity: 0.8; width: Columns.played; accessible-role: none; }
+}
+
+component GameItem inherits Rectangle {
+    in property <GameRow> game;
+    in property <int> index;
+    in property <bool> selected;
+    in property <bool> focused;
+    callback clicked();
+
+    height: Columns.height;
+
+    accessible-role: list-item;
+    accessible-label: game.label;
+    accessible-item-index: index;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: 2px;
+        y: 1px;
+        width: parent.width - 4px - Columns.scrollbar;
+        height: parent.height - 2px;
+        border-radius: 4px;
+        background: selected ? Palette.accent-background.with-alpha(0.2) : transparent;
+        border-width: focused ? 2px : 0px;
+        border-color: Palette.accent-background;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: Columns.pad;
+        padding-right: Columns.pad + Columns.scrollbar;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        spacing: Columns.pad;
+        Rectangle {
+            width: Columns.cover;
+            background: game.has-cover ? transparent : Palette.alternate-background;
+            border-radius: game.has-cover ? 0px : 4px;
+            clip: true;
+            if game.has-cover: Image {
+                width: 100%;
+                height: 100%;
+                image-fit: contain;
+                source: game.cover;
+                accessible-role: none;
+            }
+            if !game.has-cover: Text {
+                text: game.letter;
+                font-family: game.font;
+                font-size: 26px;
+                opacity: 0.6;
+                accessible-role: none;
+            }
+        }
+        Cell {
+            text: game.name;
+            font-family: game.font;
+            font-size: 15px;
+            font-weight: 600;
+            max-lines: 2;
+            horizontal-stretch: 1;
+            min-width: 0;
+            preferred-width: 0;
+        }
+        Cell { text: game.state; width: Columns.state; }
+        Cell { text: game.playtime; width: Columns.playtime; }
+        Cell { text: game.played; width: Columns.played; }
+    }
+}
+
+component GameRows inherits ListView {
+    callback clicked();
+
+    accessible-label: "Games";
+    accessible-item-count: Library.rows.length;
+    accessible-delegate-focus: Library.current;
+
+    property <int> last: Library.rows.length - 1;
+    out property <int> page: max(1, floor(self.visible-height / Columns.height));
+
+    protected function go(row: int) {
+        if last >= 0 {
+            Library.select(clamp(row, 0, last));
+            self.ensure-row-visible(Library.current, ScrollBehavior.instant);
+        }
+    }
+
+    protected function go-last() {
+        go(last);
+    }
+
+    public function to-top() {
+        self.content-y = 0;
+    }
+
+    changed content-y => {
+        Library.scrolled(floor(-self.content-y / Columns.height),
+            ceil(self.visible-height / Columns.height) + 1);
+    }
+
+    for row[index] in Library.rows: GameItem {
+        width: root.visible-width;
+        game: row;
+        index: index;
+        selected: index == Library.current;
+        focused: index == Library.current && root.has-focus;
+        clicked => {
+            Library.select(index);
+            root.clicked();
+        }
+    }
+}
+
+// A list takes only its rows as children, so the keys are added here.
+component GameList inherits GameRows {
+    forward-focus: keys;
+    clicked => { keys.focus(); }
+
+    keys := FocusScope {
+        x: 0;
+        width: 0; // clicks belong to the rows
+        focus-changed-event => { root.has-focus = self.has-focus; }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                root.go(Library.current - 1);
+            } else if event.text == Key.DownArrow {
+                root.go(Library.current + 1);
+            } else if event.text == Key.PageUp {
+                root.go(Library.current - root.page);
+            } else if event.text == Key.PageDown {
+                root.go(Library.current + root.page);
+            } else if event.text == Key.Home {
+                root.go(0);
+            } else if event.text == Key.End {
+                root.go-last();
+            } else {
+                return reject;
+            }
+            accept
+        }
+    }
+}
+
+export component LibraryPage inherits VerticalLayout {
+    property <bool> find: Library.find;
+
+    function take-focus() {
+        if Library.find {
+            Library.find = false;
+            search.focus();
+            search.select-all();
+        }
+    }
+
+    function filter() {
+        Library.filter-edited();
+        list.to-top();
+    }
+
+    changed find => { take-focus(); }
+    init => {
+        if Library.find {
+            take-focus();
+        } else {
+            list.focus();
+        }
+    }
+
+    padding-top: 12px;
+    spacing: 8px;
+
+    // Goes on in a second line if the window is narrow.
+    FlexboxLayout {
+        alignment: stretch;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        search := LineEdit {
+            preferred-width: 200px;
+            min-width: 160px;
+            horizontal-stretch: 1;
+            placeholder-text: "Search";
+            accessible-label: "Search";
+            text <=> Library.search;
+            edited => { filter(); }
+            accepted => { list.focus(); }
+        }
+        HorizontalLayout {
+            max-width: self.preferred-width;
+            spacing: 6px;
+            Text { text: "Show"; vertical-alignment: center; accessible-role: none; }
+            ComboBox {
+                width: 160px;
+                accessible-label: "Show";
+                model: ["All", "Installed", "Not installed"];
+                current-index <=> Library.show;
+                selected => { filter(); }
+            }
+        }
+        HorizontalLayout {
+            max-width: self.preferred-width;
+            spacing: 6px;
+            Text { text: "Sort"; vertical-alignment: center; accessible-role: none; }
+            ComboBox {
+                width: 160px;
+                accessible-label: "Sort";
+                model: ["Name", "Last played", "Playtime"];
+                current-index <=> Library.sort;
+                selected => { filter(); }
+            }
+        }
+        CheckBox {
+            min-height: 32px;
+            max-width: self.preferred-width;
+            text: "Include demos and tools";
+            checked <=> Library.extras;
+            toggled => { filter(); }
+        }
+    }
+    VerticalLayout {
+        vertical-stretch: 1;
+        Header { }
+        Rectangle {
+            height: 1px;
+            background: Palette.border;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := GameList {
+                width: 100%;
+                height: 100%;
+            }
+            if Library.empty-text != "": Text {
+                text: Library.empty-text;
+                font-size: 15px;
+            }
+        }
+    }
+}

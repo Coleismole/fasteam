@@ -2,14 +2,25 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+mod library;
+mod secret;
 mod types;
 mod wire;
 
-pub use types::{ByeReason, CoreState, Denial, HostMsg, Logon, ParkReason, Snapshot, Trust, UiMsg};
+pub use library::{
+    art_path_ok, cover_key, rows, LibraryLoad, LoadBuilder, Row, INSTALLED, INSTALL_KNOWN,
+    MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
+};
+pub use secret::Secret;
+pub use types::{
+    AuthView, ByeReason, CodeKind, CoreState, Denial, HostMsg, Kind, LibGap, Logon, Note,
+    ParkReason, Snapshot, Stage, Trust, UiMsg, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
+    WAY_PHONE,
+};
 pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
 
 /// Version of the wire format.
-pub const PROTO: u16 = 1;
+pub const PROTO: u16 = 2;
 
 /// Tells two builds apart, so a host never talks to a window from another build.
 pub const BUILD_ID: u64 = {

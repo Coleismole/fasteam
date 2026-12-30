@@ -56,7 +56,7 @@ jobs:
   # One job, so the bytes that were tested are the bytes in the zip.
   release:
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       FASTEAM_BUILD: ${{ github.sha }}
       DIST: ${{ github.workspace }}\target\dist
@@ -97,6 +97,9 @@ jobs:
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra spin_pct=5 --expect-fail cpu
       - name: Must fail, 20 ticks per second
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra tick_ms=50 --expect-fail wakes
+      # The CPU limit of an open window. One new library every 10 seconds stays below it.
+      - name: Must fail, 20 ticks per second with a library open
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra tick_ms=50 --expect-fail cpu
       - name: Rehearse signing on copies
         run: |
           $copies = Join-Path $env:RUNNER_TEMP 'signing-rehearsal'
@@ -129,8 +132,10 @@ jobs:
             ''
             'This is our own overhead only. The mock contains none of Valve''s code, so these are **not** the numbers of the product with Steam loaded.'
             ''
-            '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, loop | Switches/s, our threads | Switches/s, all threads | Missed |'
-            '|---|---|---|---|---|---|---|---|'
+            '`tray` and `ui-*` are signed out. `in-tray` and `lib-*` are signed in to the mock with 2,000 made-up apps.'
+            ''
+            '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, loop | Switches/s, our threads | Switches/s, all threads | Library after, ms | Missed |'
+            '|---|---|---|---|---|---|---|---|---|'
           )
           foreach ($entry in $result.scenarios.PSObject.Properties) {
             $v = $entry.Value
@@ -139,6 +144,7 @@ jobs:
             foreach ($pair in @(@($v.private_mb, $l.private_mb), @($v.commit_mb, $l.commit_mb), @($v.cpu_pct_cycles, $l.cpu_pct), @($v.wakes_loop, $l.wakes_loop), @($v.wakes_threads, $l.wakes_threads), @($v.switches_all, $l.switches_all))) {
               $cells += if ($null -eq $pair[1]) { "$($pair[0])" } else { "$($pair[0]) (max $($pair[1]))" }
             }
+            $cells += if ($null -eq $v.ms_to_library) { '-' } else { "$($v.ms_to_library)" }
             $cells += if ($v.failed.Count -gt 0) { $v.failed -join ', ' } else { 'none' }
             $lines += "| $($cells -join ' | ') |"
           }

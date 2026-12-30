@@ -1,0 +1,251 @@
+//! The real program with a small host made of two pipes. It uses a made-up instance name and a
+//! data folder of its own, so it touches neither a running fasteam nor its files, and it never
+//! uses the network.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use fasteam_ipc::{
+    read_ui, write_host, AuthView, ByeReason, CoreState, HostMsg, Kind, LoadBuilder, Logon, Note,
+    Row, Snapshot, Stage, Trust, UiMsg, BUILD_ID, PROTO,
+};
+
+struct Window {
+    child: Child,
+    to: Option<ChildStdin>,
+    from: ChildStdout,
+    folder: PathBuf,
+}
+
+impl Window {
+    fn start(name: &str, build: u64) -> Self {
+        let id = format!("ui{}{name}", std::process::id());
+        let folder = std::env::temp_dir().join(format!("fasteam-{id}"));
+        fs::create_dir_all(&folder).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_fasteam-ui"))
+            .args(["--link", &format!("--instance=mock-{id}")])
+            .env("LOCALAPPDATA", &folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut window = Window {
+            to: child.stdin.take(),
+            from: child.stdout.take().unwrap(),
+            child,
+            folder,
+        };
+        window.send(&HostMsg::Hello {
+            proto: PROTO,
+            build,
+            mock: true,
+        });
+        let hello = UiMsg::Hello {
+            proto: PROTO,
+            build: BUILD_ID,
+        };
+        assert!(window.receive() == hello);
+        window
+    }
+
+    fn send(&mut self, msg: &HostMsg) {
+        write_host(self.to.as_mut().unwrap(), msg).unwrap();
+    }
+
+    fn receive(&mut self) -> UiMsg {
+        read_ui(&mut self.from).unwrap().expect("window is gone")
+    }
+
+    fn ready(&mut self, logon: Logon, stage: Stage, account: &str) {
+        self.send(&HostMsg::State(Snapshot {
+            state: CoreState::Ready,
+            trust: Trust::Tested,
+            logon,
+            ..Snapshot::START
+        }));
+        self.send(&HostMsg::Auth(AuthView {
+            attempt: 0,
+            stage,
+            note: Note::None,
+            code: 0,
+            ways: 0,
+            seen: false,
+            expires_days: -1,
+            url: String::new(),
+            hint: String::new(),
+            account: account.to_owned(),
+        }));
+    }
+
+    fn exit_code(&mut self) -> Option<i32> {
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the window does not end");
+    }
+
+    /// Everything in its log files.
+    fn log(&self) -> String {
+        let instance = fs::read_dir(self.folder.join("fasteam")).unwrap().next();
+        let logs = instance.unwrap().unwrap().path().join("logs");
+        fs::read_to_string(logs.join("ui.log")).unwrap()
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn another_build_ends_the_window() {
+    let mut window = Window::start("build", BUILD_ID ^ 1);
+    assert_eq!(window.exit_code(), Some(4));
+}
+
+#[test]
+fn a_malformed_message_ends_the_window() {
+    let mut window = Window::start("broken", BUILD_ID);
+    // The end of a library that never began.
+    window.send(&HostMsg::LibEnd {
+        count: 0,
+        unknown: 0,
+        utc_offset_min: 0,
+    });
+    assert_eq!(window.exit_code(), Some(4));
+}
+
+#[test]
+fn a_session_leaves_nothing_private_in_the_log() {
+    let mut window = Window::start("session", BUILD_ID);
+    window.ready(Logon::In, Stage::In, "marker_account");
+    let mut load = LoadBuilder::new();
+    for id in 1..500 {
+        assert!(load.push(&Row {
+            id: 77_000_000 + id,
+            kind: Kind::Game,
+            flags: 0,
+            minutes: 0,
+            last_played: 0,
+            art_time: 1,
+            name: "Marker Game",
+            art: "marker.jpg",
+        }));
+    }
+    let to = window.to.as_mut().unwrap();
+    load.finish(0, 0).write_to(to).unwrap();
+    // Time to draw and to look for covers.
+    std::thread::sleep(Duration::from_secs(1));
+    window.send(&HostMsg::Bye(ByeReason::Refresh));
+    assert_eq!(window.exit_code(), Some(0));
+
+    let log = window.log();
+    assert!(log.contains("cover.stats loaded=0"), "{log}");
+    assert!(log.contains("ui.end code=0"), "{log}");
+    let lower = log.to_lowercase();
+    for private in ["marker", "77000", "499", ":\\"] {
+        assert!(!lower.contains(private), "{private} in {log}");
+    }
+}
+
+/// Reads the window through UI Automation, as any other program of the user can.
+///
+/// Sets the password in two ways: one key as Windows sends it, then the whole text as a password
+/// manager does. After each step it prints every name and value in the window.
+const READ_WINDOW: &str = r#"
+param([int]$Id)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -Namespace T -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);'
+$A = [Windows.Automation.AutomationElement]
+$all = [Windows.Automation.Condition]::TrueCondition
+function Get-Window {
+    $byProcess = New-Object Windows.Automation.PropertyCondition $A::ProcessIdProperty, $Id
+    $A::RootElement.FindFirst('Children', $byProcess)
+}
+function Get-Field {
+    $byName = New-Object Windows.Automation.PropertyCondition $A::NameProperty, 'Password'
+    foreach ($e in (Get-Window).FindAll('Descendants', $byName)) {
+        if ($e.Current.ControlType.ProgrammaticName -eq 'ControlType.Edit') { return $e }
+    }
+}
+function Wait-For([scriptblock]$Test) {
+    for ($i = 0; $i -lt 100; $i++) {
+        $found = & $Test
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'timeout'
+}
+function Get-Value($Element) {
+    $p = $null
+    if ($Element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.Current.Value }
+}
+function Write-All([string]$Step) {
+    foreach ($e in (Get-Window).FindAll('Subtree', $all)) {
+        $p = $null
+        $text = ''
+        if ($e.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$p)) { $text = $p.DocumentRange.GetText(-1) }
+        foreach ($value in $e.Current.Name, $e.Current.HelpText, (Get-Value $e), $text) {
+            if ($value) { '{0}|{1}' -f $Step, ($value -replace [char]0x25CF, '*') }
+        }
+    }
+}
+$field = Wait-For { if (Get-Window) { Get-Field } }
+"password|$($field.Current.IsPassword)"
+$field.SetFocus()
+Start-Sleep -Milliseconds 300
+$window = [IntPtr](Get-Window).Current.NativeWindowHandle
+[void][T.W]::PostMessageW($window, 0x100, [IntPtr]0x51, [IntPtr]0x00100001)
+[void][T.W]::PostMessageW($window, 0x101, [IntPtr]0x51, [IntPtr]0xC0100001L)
+$null = Wait-For { (Get-Value (Get-Field)).Length -eq 1 }
+Write-All 'key'
+$p = (Get-Field).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+$p.SetValue('qmarker')
+$null = Wait-For { (Get-Value (Get-Field)).Length -eq 7 }
+Write-All 'set'
+"#;
+
+#[test]
+fn other_programs_cannot_read_the_password() {
+    let mut window = Window::start("read", BUILD_ID);
+    window.ready(Logon::Out, Stage::Out, "");
+    let script = window.folder.join("read.ps1");
+    fs::write(&script, READ_WINDOW).unwrap();
+    let out = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .arg("-File")
+        .arg(&script)
+        .args(["-Id", &window.child.id().to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{errors}\n{text}");
+
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.contains(&"password|True"), "{text}");
+    // The dots prove that both texts arrived in the field.
+    assert!(lines.contains(&"key|*"), "{text}");
+    assert!(lines.contains(&"set|*******"), "{text}");
+    for line in lines {
+        let (_, value) = line.split_once('|').unwrap();
+        assert!(!value.contains("marker"), "{line}");
+        assert!(!value.eq_ignore_ascii_case("q"), "{line}");
+    }
+}

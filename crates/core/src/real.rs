@@ -3,18 +3,23 @@
 //! Every call goes through a slot or a name that was checked first. If anything looks different
 //! from what we know, we refuse before calling it.
 
-use crate::active_process::{read_value, ActiveProcess, Saved, Value};
+use crate::active_process::{read_value, ActiveProcess, Saved, Value, Witness};
+use crate::library::Library;
 use crate::pe::Image;
+#[cfg(feature = "attended")]
+use crate::probe::{self, Probe};
+use crate::signature::{Held, Modules};
 use crate::stock::Stock;
 use crate::{
-    builds, last_error, CloseReport, Core, CoreError, CoreEvent, InstallLock, OpenError, Refusal,
-    Site,
+    builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
+    OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Logon, Trust};
+use fasteam_ipc::{Logon, Row, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
 use std::path::{Path, PathBuf};
+use windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH,
@@ -23,7 +28,7 @@ use windows_sys::Win32::System::Registry::REG_SZ;
 
 const DLL: &str = "steamclient64.dll";
 
-type Obj = *mut c_void;
+pub(crate) type Obj = *mut c_void;
 type Pipe = i32;
 type User = i32;
 
@@ -36,7 +41,10 @@ type ReleasePipe = unsafe extern "system" fn(Obj, Pipe) -> u8;
 const RELEASE_USER: usize = 6;
 type ReleaseUser = unsafe extern "system" fn(Obj, Pipe, User);
 const GET_USER_IFACE: usize = 8;
-type GetUserIface = unsafe extern "system" fn(Obj, User, Pipe) -> Obj;
+const GET_APPS_IFACE: usize = 17;
+const GET_MANAGER_IFACE: usize = 43;
+/// The form of all three.
+type GetIface = unsafe extern "system" fn(Obj, User, Pipe) -> Obj;
 const RUN_FRAME: usize = 19;
 type RunFrame = unsafe extern "system" fn(Obj);
 const SHUTDOWN: usize = 49;
@@ -56,9 +64,16 @@ const ANCHORS: [(usize, &str); 5] = [
 
 // Methods of IClientUser, found by name.
 const USER_CLASS: &str = "IClientUserMap";
+/// Without these we do not run the core at all.
+const NEEDED: [&str; 3] = ["GetLogonState", "LogOff", "NumGamesRunning"];
 type GetLogonState = unsafe extern "system" fn(Obj) -> i32;
 type LogOff = unsafe extern "system" fn(Obj);
 type NumGamesRunning = unsafe extern "system" fn(Obj) -> i32;
+/// Without these there is no sign-in.
+const SIGN_IN: [&str; 2] = ["SetLoginToken", "LogOn"];
+/// Token first, then account.
+type SetLoginToken = unsafe extern "system" fn(Obj, *const c_char, *const c_char);
+type LogOn = unsafe extern "system" fn(Obj, u64) -> i32;
 
 // Exports.
 type CreateInterface = unsafe extern "C" fn(*const c_char, *mut i32) -> Obj;
@@ -132,6 +147,9 @@ pub(crate) fn open(site: &Site, dir: &Path) -> Result<Box<dyn Core>, OpenError> 
     if site.stock.running().map_err(clean)? {
         return Err(clean(CoreError::StockRunning));
     }
+    // Before anything of Valve's runs. The files stay locked until they are loaded.
+    let held = Held::new(dir).map_err(clean)?;
+    let signature_ms = held.took.as_millis() as u32;
     let saved = site.key.save().map_err(clean)?;
     silence_output().map_err(clean)?;
     // Not an environment variable: those would leak into programs that the core starts.
@@ -149,15 +167,18 @@ pub(crate) fn open(site: &Site, dir: &Path) -> Result<Box<dyn Core>, OpenError> 
     if module.is_null() {
         return Err(dirty(last_error("load_core")));
     }
+    let mut modules = Modules::new(dir);
+    modules.loaded(held);
     let export = |name: &CStr| {
         // SAFETY: loaded module, zero-terminated name.
         unsafe { GetProcAddress(module, name.as_ptr().cast()) }.map(|f| f as usize)
     };
     // SAFETY: the loader mapped the image, it stays mapped, and the exports are its own.
-    let core = unsafe { Image::new(module) }
+    let mut core = unsafe { Image::new(module) }
         .map_err(CoreError::Refused)
-        .and_then(|image| unsafe { start(&image, &export, site, lock, saved) })
+        .and_then(|image| unsafe { start(&image, &export, site, lock, saved, modules) })
         .map_err(dirty)?;
+    core.signature_ms = signature_ms;
     Ok(Box::new(core))
 }
 
@@ -189,7 +210,7 @@ fn silence_output() -> Result<(), CoreError> {
 ///
 /// # Safety
 /// `F` must be the function pointer type of the code at `address`.
-unsafe fn function<F: Copy>(address: usize) -> F {
+pub(crate) unsafe fn function<F: Copy>(address: usize) -> F {
     const { assert!(size_of::<F>() == size_of::<usize>()) };
     std::mem::transmute_copy(&address)
 }
@@ -217,6 +238,7 @@ unsafe fn start(
     site: &Site,
     lock: InstallLock,
     saved: Saved,
+    modules: Modules,
 ) -> Result<SteamCore, CoreError> {
     let refuse = CoreError::Refused;
     let export = |name| export(name).ok_or(refuse(Refusal::NoExport));
@@ -248,26 +270,42 @@ unsafe fn start(
 
     // From here on, dropping `session` shuts the core down again.
     let session = Session::create(Engine(engine), site, lock, saved)?;
-    let get_user: GetUserIface = session.engine.method(GET_USER_IFACE);
-    let user = get_user(engine, session.user, session.pipe);
+    let interface = |slot| {
+        let get: GetIface = session.engine.method(slot);
+        get(engine, session.user, session.pipe)
+    };
+    let user = interface(GET_USER_IFACE);
     if image.class_name(user).as_deref() != Some(USER_CLASS) {
         return Err(refuse(Refusal::IfaceClass));
     }
     let methods = image.methods(user);
-    let method = |name| {
-        let address = methods.get(name).copied();
-        address.ok_or(refuse(Refusal::MethodMissing))
+    let find = |name| methods.get(name).copied();
+    let [Some(get_logon_state), Some(log_off), Some(num_games_running)] = NEEDED.map(find) else {
+        return Err(refuse(Refusal::MethodMissing));
     };
+    let [set_login_token, log_on] = SIGN_IN.map(find);
+    let sign_in = set_login_token.zip(log_on);
+    let apps = interface(GET_APPS_IFACE);
+    let manager = interface(GET_MANAGER_IFACE);
+    #[cfg(feature = "attended")]
+    let attended = Attended::new(image, &methods, manager);
     Ok(SteamCore {
         run_frame: session.engine.method(RUN_FRAME),
         user,
-        get_logon_state: function(method("GetLogonState")?),
-        log_off: function(method("LogOff")?),
-        num_games_running: function(method("NumGamesRunning")?),
+        get_logon_state: function(get_logon_state),
+        log_off: function(log_off),
+        num_games_running: function(num_games_running),
+        sign_in: sign_in.map(|(token, log_on)| (function(token), function(log_on))),
+        library: Library::new(image, user, &methods, apps, manager),
+        modules,
+        signature_ms: 0,
+        #[cfg(feature = "attended")]
+        attended,
         get_callback,
         free_callback,
         trust: builds::trust(image.build()),
         logon: Logon::Out,
+        logging_off: false,
         session,
     })
 }
@@ -279,6 +317,7 @@ struct Session {
     pipe: Pipe,
     site: Site,
     saved: Saved,
+    witness: Witness,
     closed: bool,
     /// Released after everything else.
     _lock: InstallLock,
@@ -302,6 +341,7 @@ impl Session {
             pipe,
             site: site.clone(),
             saved,
+            witness: Witness::default(),
             closed: false,
             _lock: lock,
         };
@@ -311,10 +351,14 @@ impl Session {
         Ok(session)
     }
 
+    fn look(&mut self) {
+        self.witness.look(&self.site.key);
+    }
+
     fn close(&mut self) -> CloseReport {
         self.closed = true;
         // The core clears ActiveUser on its way out, even if another Steam owns it by now.
-        let before = self.site.key.read();
+        self.look();
         let engine = &self.engine;
         // SAFETY: the engine passed all checks, and `closed` makes this run once.
         let (pipe_released, shut_down) = unsafe {
@@ -325,7 +369,8 @@ impl Session {
                 && engine.method::<ReleasePipe>(RELEASE_PIPE)(engine.0, self.pipe) != 0;
             (released, engine.method::<Shutdown>(SHUTDOWN)(engine.0) != 0)
         };
-        let user_restored = self.site.key.repair(before, &self.saved, &self.site.stock);
+        let site = &self.site;
+        let user_restored = site.key.repair(&self.witness, &self.saved, &site.stock);
         CloseReport {
             pipe_released,
             shut_down,
@@ -350,22 +395,75 @@ pub(crate) struct SteamCore {
     get_logon_state: GetLogonState,
     log_off: LogOff,
     num_games_running: NumGamesRunning,
+    sign_in: Option<(SetLoginToken, LogOn)>,
+    library: Library,
+    modules: Modules,
+    signature_ms: u32,
+    #[cfg(feature = "attended")]
+    attended: Attended,
     get_callback: GetCallback,
     free_callback: FreeCallback,
     trust: Trust,
     logon: Logon,
+    /// From a log-off on, every step looks at `ActiveUser` first.
+    logging_off: bool,
+}
+
+/// What only the live tests need.
+#[cfg(feature = "attended")]
+struct Attended {
+    has_cached_credentials: Option<probe::HasCachedCredentials>,
+    num_installed_apps: Option<probe::NumInstalledApps>,
+    manager: Obj,
+    tally: probe::Tally,
+    callbacks: Vec<(i32, i32)>,
+}
+
+#[cfg(feature = "attended")]
+impl Attended {
+    /// # Safety
+    /// As for `Library::new`.
+    unsafe fn new(
+        image: &Image,
+        user_methods: &std::collections::HashMap<String, usize>,
+        manager: Obj,
+    ) -> Self {
+        let known = image.class_name(manager).as_deref() == Some(crate::library::MANAGER_CLASS);
+        let manager_methods = if known {
+            image.methods(manager)
+        } else {
+            Default::default()
+        };
+        let [cached] = probe::USER_METHODS.map(|name| user_methods.get(name).copied());
+        let [installed] = probe::MANAGER_METHODS.map(|name| manager_methods.get(name).copied());
+        Self {
+            has_cached_credentials: cached.map(|a| function(a)),
+            num_installed_apps: installed.map(|a| function(a)),
+            manager,
+            tally: probe::Tally::default(),
+            callbacks: Vec::new(),
+        }
+    }
 }
 
 fn logon(state: i32) -> Logon {
     match state {
         0 => Logon::Out,
         4 => Logon::In,
+        5 => Logon::Leaving,
         _ => Logon::Connecting,
     }
 }
 
+/// Something about licences, app data or installed apps has changed. The public sources disagree on
+/// some of these numbers, so they are only a hint to read again, and no payload is looked at.
+const LIBRARY_CHANGED: [i32; 8] = [
+    1020094, 1020046, 1020070, 1280003, 1270006, 1280006, 1270010, 1280010,
+];
+
 impl CallbackMsg {
-    /// The only part of a payload that we ever read: the EResult at the start of 102 and 103.
+    /// The only parts of a payload that we ever read: the EResult at the start of 102 and 103,
+    /// and the byte behind it in 102.
     ///
     /// # Safety
     /// If `data` is not null, it must point to `len` readable bytes.
@@ -380,8 +478,14 @@ impl CallbackMsg {
         };
         match self.id {
             101 => Some(CoreEvent::Connected),
-            102 => Some(CoreEvent::ConnectFailed(eresult())),
+            102 => Some(CoreEvent::ConnectFailed {
+                result: eresult(),
+                retrying: (!self.data.is_null() && self.len >= 5)
+                    // SAFETY: at least five bytes, by the contract above.
+                    .then(|| unsafe { *self.data.add(4) } != 0),
+            }),
             103 => Some(CoreEvent::Disconnected(eresult())),
+            id if LIBRARY_CHANGED.contains(&id) => Some(CoreEvent::LibraryChanged),
             _ => None,
         }
     }
@@ -392,7 +496,15 @@ impl Core for SteamCore {
         self.trust
     }
 
+    fn signature_ms(&self) -> Option<u32> {
+        Some(self.signature_ms)
+    }
+
     fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError> {
+        if self.logging_off {
+            // Before the frame, because the core may clear the value inside it.
+            self.session.look();
+        }
         let pipe = self.session.pipe;
         // SAFETY: pointers checked in `start`, used on the thread that created them.
         let state = unsafe {
@@ -409,6 +521,10 @@ impl Core for SteamCore {
                 }
                 // The payload is gone after the free, so read it first.
                 let event = msg.event();
+                #[cfg(feature = "attended")]
+                if !self.attended.callbacks.contains(&(msg.id, msg.len)) {
+                    self.attended.callbacks.push((msg.id, msg.len));
+                }
                 (self.free_callback)(pipe);
                 if let Some(event) = event {
                     on(event);
@@ -434,9 +550,73 @@ impl Core for SteamCore {
     }
 
     fn begin_log_off(&mut self) -> Result<(), CoreError> {
+        self.session.look();
         // SAFETY: as in `step`.
         unsafe { (self.log_off)(self.user) };
+        self.session.look();
+        self.logging_off = true;
         Ok(())
+    }
+
+    fn can_sign_in(&self) -> bool {
+        self.sign_in.is_some()
+    }
+
+    fn log_on(&mut self, login: &Login) -> Result<i32, CoreError> {
+        let (set_login_token, log_on) = self.sign_in.ok_or(CoreError::Os {
+            op: "sign_in",
+            code: ERROR_NOT_SUPPORTED,
+        })?;
+        // The core loads more files while it runs. None of them may see a token unchecked.
+        self.modules.check()?;
+        // A user seen during an earlier log-off says nothing about the next one.
+        self.logging_off = false;
+        self.session.witness = Witness::default();
+        // SAFETY: as in `step`. Both texts are zero-terminated and outlive the call.
+        unsafe {
+            set_login_token(self.user, login.token.as_ptr(), login.account.as_ptr());
+            Ok(log_on(self.user, login.steam_id))
+        }
+    }
+
+    fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.library.owned(out) }?;
+        #[cfg(feature = "attended")]
+        {
+            self.attended.tally = probe::Tally::new(out.len());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "attended"))]
+    fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.library.read_app(id, with) }
+    }
+
+    #[cfg(feature = "attended")]
+    fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.attended.tally.read_app(&self.library, id, with) }
+    }
+
+    #[cfg(feature = "attended")]
+    fn probe(&mut self, account: Option<&CStr>) -> Probe {
+        let a = &self.attended;
+        // SAFETY: as in `step`; both methods belong to these objects.
+        let (cached, installed) = unsafe {
+            (
+                probe::has_cached_credentials(self.user, a.has_cached_credentials, account),
+                a.num_installed_apps.map(|call| call(a.manager)),
+            )
+        };
+        Probe {
+            cached_credentials: cached,
+            installed_total_equal: a.tally.installed_total_equal(installed),
+            shares: a.tally.shares(),
+            callbacks: a.callbacks.clone(),
+        }
     }
 
     fn close(mut self: Box<Self>) -> CloseReport {
@@ -451,13 +631,15 @@ mod tests {
 
     use super::*;
     use crate::pe::fake::{Class, FakeImage};
-    use crate::testing::{unique_id, FakeProcess, KeyCleanup};
+    use crate::testing::{unique_id, FakeProcess, KeyCleanup, TempDir};
     use crate::wide;
+    use fasteam_ipc::{Kind, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED};
     use std::cell::RefCell;
-    use std::collections::VecDeque;
+    use std::collections::{HashMap, VecDeque};
 
     const PIPE: Pipe = 11;
     const USER: User = 22;
+    const STEAM_ID: u64 = 0x0110_0001 << 32 | 7;
 
     /// What the fake functions share with the test. Each test has its own thread.
     struct World {
@@ -469,6 +651,39 @@ mod tests {
         logon: i32,
         games: i32,
         callbacks: VecDeque<(i32, Vec<u8>)>,
+        /// When the core clears `ActiveUser`.
+        wipe: Wipe,
+        apps_iface: Obj,
+        manager_iface: Obj,
+        login: Vec<(String, String)>,
+        /// Ids that the core says are owned.
+        owned: Vec<u32>,
+        /// Returned instead of the number of ids written.
+        owned_count: Option<u32>,
+        data: HashMap<(u32, &'static str), Vec<u8>>,
+        /// Return value of `GetAppData`, whatever it wrote.
+        data_result: i32,
+        /// Bytes that the library methods write behind their buffers.
+        overrun: Overrun,
+        minutes: HashMap<u32, u32>,
+        played: HashMap<u32, u32>,
+        states: HashMap<u32, u32>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Overrun {
+        No,
+        Ids,
+        Text,
+        Total,
+        Recent,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Wipe {
+        OnRelease,
+        InLogOff,
+        InFrameAfterLogOff,
     }
 
     thread_local!(static WORLD: RefCell<Option<World>> = const { RefCell::new(None) });
@@ -516,6 +731,11 @@ mod tests {
     }
     extern "system" fn run_frame(this: Obj) {
         note("frame", is_engine(this));
+        world(|w| {
+            if w.wipe == Wipe::InFrameAfterLogOff {
+                w.key.write_user(0);
+            }
+        });
     }
     extern "system" fn release_user(this: Obj, pipe: Pipe, user: User) {
         note(
@@ -533,6 +753,102 @@ mod tests {
         note("shutdown", is_engine(this));
         1
     }
+    extern "system" fn get_apps_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        note("get apps", is_engine(this) && (user, pipe) == (USER, PIPE));
+        world(|w| w.apps_iface)
+    }
+    extern "system" fn get_manager_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        note(
+            "get manager",
+            is_engine(this) && (user, pipe) == (USER, PIPE),
+        );
+        world(|w| w.manager_iface)
+    }
+    extern "system" fn set_login_token(this: Obj, token: *const c_char, account: *const c_char) {
+        note("set token", is_user(this));
+        // SAFETY: C strings of the caller.
+        let text = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+        world(|w| w.login.push((text(token), text(account))));
+    }
+    extern "system" fn log_on(this: Obj, steam_id: u64) -> i32 {
+        note("log on", is_user(this) && steam_id == STEAM_ID);
+        1
+    }
+    extern "system" fn get_subscribed(this: Obj, out: *mut u32, capacity: u32, flag: u8) -> u32 {
+        note(
+            "subscribed",
+            is_user(this) && capacity == 65_536 && flag == 0,
+        );
+        world(|w| {
+            // SAFETY: the caller has at least `capacity` + 64 cells.
+            unsafe {
+                std::ptr::copy_nonoverlapping(w.owned.as_ptr(), out, w.owned.len());
+                if w.overrun == Overrun::Ids {
+                    *out.add(capacity as usize) = 0;
+                }
+            }
+            w.owned_count.unwrap_or(w.owned.len() as u32)
+        })
+    }
+    extern "system" fn get_minutes(this: Obj, id: u32, total: *mut u32, recent: *mut u32) -> u8 {
+        note("minutes", is_user(this));
+        world(|w| {
+            // SAFETY: out parameters of the caller, with room to spare.
+            unsafe {
+                *recent = 99;
+                *total = w.minutes.get(&id).copied().unwrap_or(77);
+                match w.overrun {
+                    Overrun::Total => *total.add(1) = 0,
+                    Overrun::Recent => *recent.add(1) = 0,
+                    _ => {}
+                }
+            }
+            w.minutes.contains_key(&id).into()
+        })
+    }
+    extern "system" fn get_last_played(this: Obj, id: u32) -> u32 {
+        note("last played", is_user(this));
+        world(|w| w.played.get(&id).copied().unwrap_or(0))
+    }
+    extern "system" fn get_app_data(
+        this: Obj,
+        id: u32,
+        key: *const c_char,
+        out: *mut u8,
+        size: i32,
+    ) -> i32 {
+        note("app data", world(|w| w.apps_iface == this) && size == 512);
+        // SAFETY: C string of the caller.
+        let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap();
+        world(|w| {
+            if let Some(value) = w.data.get(&(id, key)) {
+                assert!(value.len() <= 512);
+                // SAFETY: the caller has at least `size` + 256 bytes.
+                unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
+            }
+            if w.overrun == Overrun::Text {
+                // SAFETY: as above.
+                unsafe { *out.add(512) = 0 };
+            }
+            w.data_result
+        })
+    }
+    extern "system" fn get_install_state(this: Obj, id: u32) -> u32 {
+        note("install state", world(|w| w.manager_iface == this));
+        world(|w| w.states.get(&id).copied().unwrap_or(0))
+    }
+    #[cfg(feature = "attended")]
+    extern "system" fn has_cached_credentials(this: Obj, account: *const c_char) -> u8 {
+        // SAFETY: C string of the caller.
+        let ok = unsafe { CStr::from_ptr(account) } == c"ab";
+        note("cached", is_user(this) && ok);
+        1
+    }
+    #[cfg(feature = "attended")]
+    extern "system" fn num_installed(this: Obj) -> u32 {
+        note("installed", world(|w| w.manager_iface == this));
+        world(|w| w.states.values().filter(|s| **s & 4 != 0).count() as u32)
+    }
     extern "system" fn wrong_method() {
         note("wrong method", true);
     }
@@ -542,6 +858,11 @@ mod tests {
     }
     extern "system" fn log_off(this: Obj) {
         note("log off", is_user(this));
+        world(|w| {
+            if w.wipe == Wipe::InLogOff {
+                w.key.write_user(0);
+            }
+        });
     }
     extern "system" fn num_games_running(this: Obj) -> i32 {
         note("games", is_user(this));
@@ -579,6 +900,10 @@ mod tests {
         engine: Vec<(&'static str, usize)>,
         user_class: &'static str,
         user: Vec<(&'static str, usize)>,
+        apps_class: &'static str,
+        apps: Vec<(&'static str, usize)>,
+        manager_class: &'static str,
+        manager: Vec<(&'static str, usize)>,
         ids: (User, Pipe),
         missing_export: Option<&'static CStr>,
         /// Runs after the image is built.
@@ -597,23 +922,54 @@ mod tests {
                 (2, create_user as *const ()),
                 (6, release_user as *const ()),
                 (8, get_user_iface as *const ()),
+                (17, get_apps_iface as *const ()),
                 (19, run_frame as *const ()),
+                (43, get_manager_iface as *const ()),
                 (49, shutdown as *const ()),
             ] {
                 engine[slot].1 = function as usize;
             }
-            let user = vec![
-                ("LogOn", wrong_method as *const () as usize),
+            // The real interfaces have these too. None of them may ever be called.
+            let traps = NEVER_RESOLVED.map(|name| (name, unnamed.1));
+            let mut user = vec![
+                ("LogOn", log_on as *const () as usize),
                 ("LogOff", log_off as *const () as usize),
-                ("BLoggedOn", wrong_method as *const () as usize),
+                ("BLoggedOn", unnamed.1),
                 ("GetLogonState", get_logon_state as *const () as usize),
                 ("NumGamesRunning", num_games_running as *const () as usize),
+                ("SetLoginToken", set_login_token as *const () as usize),
+                ("GetSubscribedApps", get_subscribed as *const () as usize),
+                ("BGetAppMinutesPlayed", get_minutes as *const () as usize),
+                (
+                    "GetAppLastPlayedTime",
+                    get_last_played as *const () as usize,
+                ),
             ];
+            user.extend(traps);
+            let mut apps = vec![("GetAppData", get_app_data as *const () as usize)];
+            apps.extend(traps);
+            let mut manager = vec![(
+                "GetAppInstallState",
+                get_install_state as *const () as usize,
+            )];
+            manager.extend(traps);
+            #[cfg(feature = "attended")]
+            {
+                user.push((
+                    "BHasCachedCredentials",
+                    has_cached_credentials as *const () as usize,
+                ));
+                manager.push(("GetNumInstalledApps", num_installed as *const () as usize));
+            }
             Self {
                 engine_class: "CSteamClient",
                 engine,
                 user_class: "IClientUserMap",
                 user,
+                apps_class: "IClientAppsMap",
+                apps,
+                manager_class: "IClientAppManagerMap",
+                manager,
                 ids: (USER, PIPE),
                 missing_export: None,
                 damage: |_, _, _| {},
@@ -636,6 +992,8 @@ mod tests {
             let mut fake = FakeImage::new();
             let engine = fake.add_class(self.engine_class, &self.engine);
             let user = fake.add_class(self.user_class, &self.user);
+            let apps = fake.add_class(self.apps_class, &self.apps);
+            let manager = fake.add_class(self.manager_class, &self.manager);
             (self.damage)(&fake, engine, user);
             WORLD.set(Some(World {
                 engine: engine.obj,
@@ -646,6 +1004,18 @@ mod tests {
                 logon: 0,
                 games: 0,
                 callbacks: VecDeque::new(),
+                wipe: Wipe::OnRelease,
+                apps_iface: apps.obj,
+                manager_iface: manager.obj,
+                login: Vec::new(),
+                owned: Vec::new(),
+                owned_count: None,
+                data: HashMap::new(),
+                data_result: 0,
+                overrun: Overrun::No,
+                minutes: HashMap::new(),
+                played: HashMap::new(),
+                states: HashMap::new(),
             }));
             let export = |name: &CStr| {
                 let address = match name.to_str().unwrap() {
@@ -660,10 +1030,13 @@ mod tests {
             let lock = InstallLock::take(&site.lock).ok().unwrap();
             let saved = site.key.save().unwrap();
             let image = fake.image().ok().unwrap();
+            let steam_dir = TempDir::new();
+            let modules = Modules::new(&steam_dir);
             // SAFETY: `Test` keeps the image until the end of the test.
-            let core = unsafe { start(&image, &export, &site, lock, saved) };
+            let core = unsafe { start(&image, &export, &site, lock, saved, modules) };
             let test = Test {
                 site,
+                steam_dir,
                 _fake: fake,
                 _cleanup: KeyCleanup(id),
             };
@@ -684,6 +1057,8 @@ mod tests {
 
     struct Test {
         site: Site,
+        /// Stands for the folder of Steam. Nothing is loaded from it.
+        steam_dir: TempDir,
         _fake: FakeImage,
         _cleanup: KeyCleanup,
     }
@@ -696,7 +1071,16 @@ mod tests {
     fn full_life() {
         let (core, test) = Setup::good().start();
         let mut core: Box<dyn Core> = Box::new(core.ok().unwrap());
-        assert_eq!(calls(), ["interface", "create user", "get user"]);
+        assert_eq!(
+            calls(),
+            [
+                "interface",
+                "create user",
+                "get user",
+                "get apps",
+                "get manager"
+            ]
+        );
         assert_eq!(core.trust(), Trust::Compatible, "not a listed build");
 
         world(|w| {
@@ -714,9 +1098,13 @@ mod tests {
         core.step(&mut |e| {
             seen.push(match e {
                 CoreEvent::Connected => ("connected", 0),
-                CoreEvent::ConnectFailed(r) => ("failed", r),
+                CoreEvent::ConnectFailed { result, retrying } => {
+                    assert_eq!(retrying, None, "only four bytes");
+                    ("failed", result)
+                }
                 CoreEvent::Disconnected(r) => ("disconnected", r),
                 CoreEvent::Logon(l) => ("logon", l as i32),
+                CoreEvent::LibraryChanged => ("library", 0),
             });
         })
         .unwrap();
@@ -768,6 +1156,39 @@ mod tests {
         assert!(core.close().user_restored);
         let after = key.read().unwrap();
         assert!(after.pid == steam.pid() && after.user == 42);
+    }
+
+    #[test]
+    fn log_off_does_not_lose_the_user_of_another_steam() {
+        for wipe in [Wipe::InLogOff, Wipe::InFrameAfterLogOff] {
+            // 7 is what our own core published: the same account in both.
+            for user in [42, 7] {
+                let (core, test) = Setup::good().start();
+                let mut core: Box<dyn Core> = Box::new(core.ok().unwrap());
+                let key = &test.site.key;
+                let steam = FakeProcess::start(&test.site.stock.main);
+                assert!(key.write_pid(steam.pid()) && key.write_user(user));
+                world(|w| w.wipe = wipe);
+                core.begin_log_off().unwrap();
+                core.step(&mut |_| {}).unwrap();
+                assert_eq!(key.read().unwrap().user, 0, "{wipe:?}");
+                assert!(core.close().user_restored, "{wipe:?}");
+                let after = key.read().unwrap();
+                assert!(after.pid == steam.pid() && after.user == user);
+            }
+        }
+
+        // Published only after the log-off, then cleared by the next frame.
+        let (core, test) = Setup::good().start();
+        let mut core = core.ok().unwrap();
+        let key = &test.site.key;
+        core.begin_log_off().unwrap();
+        let steam = FakeProcess::start(&test.site.stock.main);
+        assert!(key.write_pid(steam.pid()) && key.write_user(42));
+        world(|w| w.wipe = Wipe::InFrameAfterLogOff);
+        core.step(&mut |_| {}).unwrap();
+        assert!(Box::new(core).close().user_restored);
+        assert_eq!(key.read().unwrap().user, 42);
     }
 
     #[test]
@@ -893,11 +1314,409 @@ mod tests {
         assert_eq!(offset_of!(CallbackMsg, len), 16);
     }
 
+    /// Must not appear in `USER`, `APPS` or `MANAGER` lists of this crate.
+    const NEVER_RESOLVED: [&str; 13] = [
+        "LaunchApp",
+        "InstallApp",
+        "UninstallApp",
+        "MoveApp",
+        "VerifyApp",
+        "SetAppConfigValue",
+        "GetAppStateInfo",
+        "RequestAppInfoUpdate",
+        "SetLoginInformation",
+        "GetCachedJWT",
+        "DestroyCachedCredentials",
+        "InvalidateCredentials",
+        "GetAppDataSection",
+    ];
+
+    /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs.
+    #[test]
+    fn only_the_listed_methods_are_resolved() {
+        use crate::library;
+        let user = [&NEEDED[..], &SIGN_IN, &library::USER_METHODS].concat();
+        assert_eq!(
+            user,
+            [
+                "GetLogonState",
+                "LogOff",
+                "NumGamesRunning",
+                "SetLoginToken",
+                "LogOn",
+                "GetSubscribedApps",
+                "BGetAppMinutesPlayed",
+                "GetAppLastPlayedTime",
+            ]
+        );
+        assert_eq!((GET_USER_IFACE, USER_CLASS), (8, "IClientUserMap"));
+        assert_eq!(library::APPS_METHODS, ["GetAppData"]);
+        assert_eq!(
+            (GET_APPS_IFACE, library::APPS_CLASS),
+            (17, "IClientAppsMap")
+        );
+        assert_eq!(library::MANAGER_METHODS, ["GetAppInstallState"]);
+        assert_eq!(
+            (GET_MANAGER_IFACE, library::MANAGER_CLASS),
+            (43, "IClientAppManagerMap")
+        );
+        #[cfg(feature = "attended")]
+        {
+            assert_eq!(probe::USER_METHODS, ["BHasCachedCredentials"]);
+            assert_eq!(probe::MANAGER_METHODS, ["GetNumInstalledApps"]);
+        }
+    }
+
+    /// Bind the result in this order: the image must outlive the core.
+    fn running(setup: Setup) -> (Test, SteamCore) {
+        let (core, test) = setup.start();
+        calls();
+        (test, core.ok().unwrap())
+    }
+
+    fn rename(methods: &mut [(&'static str, usize)], name: &str) {
+        methods.iter_mut().find(|m| m.0 == name).unwrap().0 = "Renamed";
+    }
+
+    const LOGIN: Login = Login {
+        steam_id: STEAM_ID,
+        account: c"ab",
+        token: c"a.b.c",
+    };
+
+    #[test]
+    fn log_on_hands_over_token_account_and_id() {
+        let (_test, mut core) = running(Setup::good());
+        assert!(core.can_sign_in());
+        assert_eq!(core.log_on(&LOGIN), Ok(1));
+        assert_eq!(calls(), ["set token", "log on"]);
+        let login = world(|w| std::mem::take(&mut w.login));
+        assert!(login == [("a.b.c".to_owned(), "ab".to_owned())]);
+    }
+
+    #[test]
+    fn no_token_for_a_process_with_a_foreign_module() {
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        let (test, mut core) = running(Setup::good());
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        let planted = test.steam_dir.join("planted.dll");
+        std::fs::copy(system.join("version.dll"), &planted).unwrap();
+        let name = wide(planted.to_str().unwrap());
+        // SAFETY: a copy of a system DLL.
+        let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), 0) };
+        assert!(!module.is_null());
+        for _ in 0..2 {
+            let refused = Err(CoreError::Refused(Refusal::Signature));
+            assert_eq!(core.log_on(&LOGIN), refused);
+        }
+        assert_eq!(calls(), [""; 0]);
+        // SAFETY: loaded above.
+        unsafe { FreeLibrary(module) };
+        assert_eq!(core.log_on(&LOGIN), Ok(1));
+    }
+
+    #[test]
+    fn without_a_sign_in_method_the_core_still_runs() {
+        for name in SIGN_IN {
+            let mut setup = Setup::good();
+            rename(&mut setup.user, name);
+            let (_test, mut core) = running(setup);
+            assert!(!core.can_sign_in());
+            assert!(matches!(core.log_on(&LOGIN), Err(CoreError::Os { .. })));
+            assert_eq!(calls(), [""; 0]);
+            assert!(core.step(&mut |_| {}).is_ok());
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_valves_are_refused_before_loading() {
+        let id = unique_id();
+        let _cleanup = KeyCleanup(id.clone());
+        let key = ActiveProcess::new(format!("Software\\fasteam-mock\\{id}\\ActiveProcess"));
+        key.create().unwrap();
+        let dir = TempDir::new();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        for name in [DLL, "tier0_s64.dll", "vstdlib_s64.dll"] {
+            std::fs::copy(system.join("version.dll"), dir.join(name)).unwrap();
+        }
+        let site = Site {
+            dir: Some(dir.to_path_buf()),
+            lock: format!("Global\\fasteam-core-mock-{id}"),
+            key,
+            stock: Stock {
+                main: format!("fasteam-fake-{id}.exe"),
+                helper: None,
+            },
+        };
+        let error = open(&site, &dir).err().unwrap();
+        assert_eq!(error.error, CoreError::Refused(Refusal::Signature));
+        assert_eq!((error.error.detail(), error.dirty), (9, false));
+        // Nothing of it was loaded or is still open.
+        std::fs::remove_file(dir.join(DLL)).unwrap();
+        assert!(InstallLock::take(&site.lock).is_ok());
+    }
+
+    /// A row that can be compared.
+    type Copied = (u32, Kind, u8, u32, u32, u32, String, String);
+
+    fn read(core: &mut SteamCore, id: u32) -> (Result<AppRead, CoreError>, Vec<Copied>) {
+        let mut rows = Vec::new();
+        let result = core.read_app(id, &mut |r| {
+            rows.push((
+                r.id,
+                r.kind,
+                r.flags,
+                r.minutes,
+                r.last_played,
+                r.art_time,
+                r.name.to_owned(),
+                r.art.to_owned(),
+            ));
+        });
+        (result, rows)
+    }
+
+    fn set(id: u32, key: &'static str, value: &[u8]) {
+        world(|w| w.data.insert((id, key), value.to_vec()));
+    }
+
+    const ALL_KNOWN: u8 = INSTALL_KNOWN | MINUTES_KNOWN | PLAYED_KNOWN;
+    const ART: &str = "common/library_assets_full/library_capsule/image/english";
+
+    #[test]
+    fn owned_ids() {
+        let (_test, mut core) = running(Setup::good());
+        let mut ids = vec![5];
+        core.owned(&mut ids).unwrap();
+        assert!(ids.is_empty());
+        world(|w| w.owned = vec![10, 20, 30]);
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids, [10, 20, 30]);
+        assert_eq!(calls(), ["subscribed", "subscribed"]);
+        // A count that cannot be true.
+        world(|w| w.owned_count = Some(u32::MAX));
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids.len(), 65_536);
+
+        world(|w| w.overrun = Overrun::Ids);
+        let overrun = core.owned(&mut ids).unwrap_err();
+        assert!(matches!(overrun, CoreError::Os { op: "overrun", .. }));
+        assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn a_complete_app() {
+        let (_test, mut core) = running(Setup::good());
+        let art = format!("{}/capsule.jpg", "0a".repeat(20));
+        set(10, "common/name", "Caf\u{e9}\u{202e} One\0rest".as_bytes());
+        set(10, "common/type", b"Game\0");
+        set(10, ART, art.as_bytes());
+        set(10, "common/store_asset_mtime", b"1700000001\0");
+        world(|w| {
+            w.minutes.insert(10, 90);
+            w.played.insert(10, 1_600_000_000);
+            w.states.insert(10, 4 | 2);
+        });
+        // Whatever number the core returns, the text is the same.
+        for result in [0, -1, 3, 9, i32::MAX] {
+            world(|w| w.data_result = result);
+            let (read, rows) = read(&mut core, 10);
+            assert_eq!(read, Ok(AppRead::Listed));
+            let flags = ALL_KNOWN | INSTALLED | UPDATE_NEEDED;
+            let name = "Caf\u{e9} One".to_owned();
+            let want = (
+                10,
+                Kind::Game,
+                flags,
+                90,
+                1_600_000_000,
+                1_700_000_001,
+                name,
+                art.clone(),
+            );
+            assert!(rows == [want]);
+            assert!(!calls().contains(&"bad arguments"));
+        }
+    }
+
+    #[test]
+    fn incomplete_and_unlisted_apps() {
+        let (_test, mut core) = running(Setup::good());
+        assert_eq!(read(&mut core, 1).0, Ok(AppRead::NoInfo));
+        set(2, "common/name", b"Only a name");
+        assert_eq!(read(&mut core, 2).0, Ok(AppRead::NoInfo));
+        set(3, "common/type", b"Music");
+        assert_eq!(read(&mut core, 3).0, Ok(AppRead::Skipped));
+
+        // Only a type, a refused art path, a time that is no number, and never played.
+        set(4, "common/type", b"tool");
+        set(4, ART, b"../../a.jpg");
+        set(4, "common/store_asset_mtime", b"-5");
+        world(|w| w.states.insert(4, 1));
+        let (read4, rows) = read(&mut core, 4);
+        assert_eq!(read4, Ok(AppRead::Listed));
+        let flags = INSTALL_KNOWN | PLAYED_KNOWN;
+        assert!(rows == [(4, Kind::Tool, flags, 0, 0, 0, String::new(), String::new())]);
+
+        // No zero at the end, and cut inside a character.
+        let mut long = vec![b'x'; 511];
+        long.push(0xC3);
+        set(5, "common/type", b"demo");
+        set(5, "common/name", &long);
+        let (_, rows) = read(&mut core, 5);
+        assert!(rows[0].6 == format!("{}\u{fffd}", "x".repeat(511)));
+    }
+
+    #[test]
+    fn an_overrun_is_an_error_and_gives_no_row() {
+        for overrun in [Overrun::Text, Overrun::Total, Overrun::Recent] {
+            let (_test, mut core) = running(Setup::good());
+            set(10, "common/type", b"game");
+            world(|w| w.overrun = overrun);
+            let (result, rows) = read(&mut core, 10);
+            assert!(matches!(result, Err(CoreError::Os { op: "overrun", .. })));
+            assert!(rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_missing_method_makes_one_value_unknown() {
+        let known = |setup: Setup| {
+            let (_test, mut core) = running(setup);
+            set(10, "common/type", b"game");
+            world(|w| w.minutes.insert(10, 5));
+            assert!(core.owned(&mut Vec::new()).is_ok());
+            let (result, rows) = read(&mut core, 10);
+            assert_eq!(result, Ok(AppRead::Listed));
+            assert!(core.can_sign_in());
+            rows[0].2
+        };
+        assert_eq!(known(Setup::good()), ALL_KNOWN);
+        for (name, flag) in [
+            ("BGetAppMinutesPlayed", MINUTES_KNOWN),
+            ("GetAppLastPlayedTime", PLAYED_KNOWN),
+        ] {
+            let mut setup = Setup::good();
+            rename(&mut setup.user, name);
+            assert_eq!(known(setup), ALL_KNOWN & !flag);
+        }
+        let mut setup = Setup::good();
+        rename(&mut setup.manager, "GetAppInstallState");
+        assert_eq!(known(setup), ALL_KNOWN & !INSTALL_KNOWN);
+        let setup = Setup {
+            manager_class: "IClientOtherMap",
+            ..Setup::good()
+        };
+        assert_eq!(known(setup), ALL_KNOWN & !INSTALL_KNOWN);
+    }
+
+    #[test]
+    fn without_ids_or_app_data_there_is_no_library() {
+        let mut no_ids = Setup::good();
+        rename(&mut no_ids.user, "GetSubscribedApps");
+        let mut no_data = Setup::good();
+        rename(&mut no_data.apps, "GetAppData");
+        let other_class = Setup {
+            apps_class: "IClientOtherMap",
+            ..Setup::good()
+        };
+        for setup in [no_ids, no_data, other_class] {
+            let (_test, mut core) = running(setup);
+            let error = core.owned(&mut Vec::new()).unwrap_err();
+            assert_eq!(error.park(), fasteam_ipc::ParkReason::Failed);
+            assert!(core.can_sign_in());
+            assert_eq!(calls(), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn retry_byte_and_library_hints() {
+        let (_test, mut core) = running(Setup::good());
+        let with = |byte: &[u8]| [&5i32.to_le_bytes()[..], byte].concat();
+        world(|w| {
+            w.callbacks = [
+                (102, with(&[])),
+                (102, with(&[0])),
+                (102, with(&[1])),
+                (102, with(&[2, 9, 9, 9])),
+                (102, vec![1, 0, 0]),
+            ]
+            .into();
+        });
+        let mut seen = Vec::new();
+        core.step(&mut |e| {
+            if let CoreEvent::ConnectFailed { result, retrying } = e {
+                seen.push((result, retrying));
+            }
+        })
+        .unwrap();
+        let (no, yes) = (Some(false), Some(true));
+        assert_eq!(seen, [(5, None), (5, no), (5, yes), (5, yes), (0, None)]);
+
+        // Both numberings of the public sources, with and without a payload.
+        let ids = [
+            1020094, 1020046, 1020070, 1280003, 1270006, 1280006, 1270010, 1280010,
+        ];
+        for id in ids {
+            world(|w| w.callbacks = [(id, vec![]), (id, vec![1; 40]), (id + 1, vec![])].into());
+            let mut hints = 0;
+            core.step(&mut |e| hints += u32::from(matches!(e, CoreEvent::LibraryChanged)))
+                .unwrap();
+            assert_eq!(hints, 2, "{id}");
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn probe_reports_shares_and_callbacks() {
+        let (_test, mut core) = running(Setup::good());
+        assert_eq!(core.probe(None), Probe::default());
+        assert_eq!(core.probe(Some(c"ab")).cached_credentials, Some(true));
+
+        world(|w| {
+            w.owned = vec![1, 2, 3, 4];
+            w.states = [(1, 4), (2, 6), (3, 1)].into();
+            w.minutes.insert(1, 5);
+            w.played.insert(1, 9);
+            w.callbacks = [(101, vec![]), (5, vec![0; 8]), (5, vec![0; 8])].into();
+        });
+        set(1, "common/type", b"game");
+        set(1, "common/name", b"One");
+        set(1, ART, b"capsule.jpg");
+        set(2, "common/type", b"music");
+        set(3, "common/type", b"tool");
+        set(3, ART, b"no");
+        core.step(&mut |_| {}).unwrap();
+        let mut ids = Vec::new();
+        core.owned(&mut ids).unwrap();
+        assert!(read(&mut core, 1).0.is_ok());
+        assert_eq!(core.probe(None).installed_total_equal, None, "not all read");
+        for id in 2..=4 {
+            assert!(read(&mut core, id).0.is_ok());
+        }
+        let probe = core.probe(None);
+        assert_eq!(probe.installed_total_equal, Some(true));
+        assert_eq!(probe.callbacks, [(101, 0), (5, 8)]);
+        let want = crate::Shares {
+            name: 25,
+            kind: 75,
+            minutes: 50,
+            last_played: 50,
+            art_hashed: 0,
+            art_plain: 50,
+            art_refused: 50,
+        };
+        assert_eq!(probe.shares, Some(want));
+        assert!(!calls().contains(&"bad arguments"));
+    }
+
     #[test]
     fn logon_states() {
         let want = [Logon::Out, Logon::Connecting, Logon::Connecting];
         assert_eq!([0, 1, 3].map(logon), want);
+        assert_eq!(logon(2), Logon::Connecting);
         assert_eq!(logon(4), Logon::In);
+        assert_eq!(logon(5), Logon::Leaving);
         assert_eq!(logon(-1), Logon::Connecting);
     }
 

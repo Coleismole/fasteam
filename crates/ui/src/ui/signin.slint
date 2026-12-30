@@ -1,0 +1,206 @@
+import { Button, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+import { SignIn } from "state.slint";
+import { Body, Heading, Hint, PasswordField } from "parts.slint";
+
+component QrStart inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+    Heading { text: "Sign in with your phone"; }
+    Body { text: "Show a code here and scan it with the Steam app."; }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Show QR code";
+            primary: true;
+            enabled: !SignIn.busy;
+            clicked => { SignIn.start-qr(); }
+            init => { self.focus(); }
+        }
+    }
+}
+
+component PasswordStart inherits VerticalLayout {
+    spacing: 8px;
+    alignment: start;
+
+    property <bool> ready: !SignIn.busy && SignIn.account != "" && password.filled;
+
+    function submit() {
+        if ready {
+            SignIn.start-password(SignIn.account, password.take());
+        }
+    }
+
+    Heading { text: "Sign in with your password"; }
+    Text { text: "Account name"; accessible-role: none; }
+    LineEdit {
+        text <=> SignIn.account;
+        accessible-label: "Account name";
+        accepted => { password.focus(); }
+    }
+    Text { text: "Password"; accessible-role: none; }
+    password := PasswordField {
+        label: "Password";
+        accepted => { submit(); }
+    }
+    HorizontalLayout {
+        padding-top: 4px;
+        alignment: start;
+        Button {
+            text: "Sign in";
+            enabled: ready;
+            clicked => { submit(); }
+        }
+    }
+}
+
+export component SignInPage inherits ScrollView {
+    property <bool> wide: root.width >= 760px;
+    property <length> gap: 24px;
+    property <length> inner: root.width - 2 * gap;
+    property <length> half: wide && SignIn.password-form ? (inner - 2 * gap) / 2 : min(inner, 520px);
+
+    content-width: root.width;
+    content-height: max(root.height, texts.y + texts.height + 8px);
+
+    // Placed by hand, so that a new width of the window does not make the fields anew.
+    left := QrStart {
+        x: gap;
+        y: 14px;
+        width: half;
+        height: self.preferred-height;
+    }
+    if SignIn.password-form: PasswordStart {
+        x: wide ? 3 * gap + half : gap;
+        y: wide ? left.y : left.y + left.height + 14px;
+        width: half;
+        height: self.preferred-height;
+        init => { form-height = self.preferred-height; }
+        changed preferred-height => { form-height = self.preferred-height; }
+    }
+    property <length> form-height;
+    property <length> end-of-forms: !SignIn.password-form ? left.y + left.height
+        : wide ? left.y + max(left.height, form-height)
+        : left.y + left.height + 14px + form-height;
+
+    texts := VerticalLayout {
+        x: gap;
+        y: end-of-forms + 14px;
+        width: inner;
+        height: self.preferred-height;
+        spacing: 4px;
+        Hint {
+            text: SignIn.password-form
+                ? "fasteam is unofficial. Your password goes only to Steam and is never saved."
+                : "fasteam is unofficial.";
+        }
+        Hint { text: "You stay signed in on this PC until you sign out."; }
+    }
+}
+
+export component WorkingPage inherits VerticalLayout {
+    padding: 24px;
+    spacing: 16px;
+    alignment: start;
+    Heading { text: "Contacting Steam..."; }
+    HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Cancel";
+            clicked => { SignIn.cancel(); }
+            init => { self.focus(); }
+        }
+    }
+}
+
+export component QrPage inherits HorizontalLayout {
+    padding: 24px;
+    spacing: 24px;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            // A whole number of pixels for each module, so that all have the same size.
+            property <int> modules: max(1, SignIn.qr.width);
+            width: modules * max(2, floor(260 / modules)) * 1px;
+            height: self.width;
+            background: white;
+            Image {
+                width: 100%;
+                height: 100%;
+                source: SignIn.qr;
+                image-rendering: pixelated;
+                accessible-label: "QR code for the Steam app";
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 16px;
+        alignment: start;
+        Heading { text: "Scan this code"; }
+        Body {
+            text: SignIn.seen ? SignIn.guard-text
+                : "Open the Steam app, choose Steam Guard, then scan. Scan only with the Steam app.";
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Cancel";
+                clicked => { SignIn.cancel(); }
+                init => { self.focus(); }
+            }
+        }
+    }
+}
+
+export component GuardPage inherits VerticalLayout {
+    padding: 24px;
+    spacing: 16px;
+    alignment: start;
+
+    Heading { text: "Confirm your sign-in"; }
+    Body { text: SignIn.guard-text; }
+    if SignIn.code-entry: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+
+        function submit() {
+            if !SignIn.busy && code.text != "" {
+                SignIn.send-code(code.text);
+                code.text = "";
+            }
+        }
+
+        code := LineEdit {
+            width: 200px;
+            font-size: 18px;
+            accessible-label: "Code";
+            edited(text) => {
+                let clean = SignIn.clean-code(text);
+                if clean != text {
+                    self.text = clean;
+                    self.set-selection-offsets(clean.character-count, clean.character-count);
+                }
+            }
+            accepted => { submit(); }
+            init => { self.focus(); }
+        }
+        Button {
+            text: "Continue";
+            primary: true;
+            enabled: !SignIn.busy && code.text != "";
+            clicked => { submit(); }
+        }
+        Button {
+            text: "Cancel";
+            clicked => { SignIn.cancel(); }
+        }
+    }
+    if !SignIn.code-entry: HorizontalLayout {
+        alignment: start;
+        Button {
+            text: "Cancel";
+            clicked => { SignIn.cancel(); }
+            init => { self.focus(); }
+        }
+    }
+}

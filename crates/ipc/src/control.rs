@@ -35,6 +35,8 @@ pub const MSG_QUERY: &str = "fasteam.query";
 pub const QUERY_WAKES: usize = 0;
 /// Result: `u64::from_le_bytes(snapshot.to_bytes())`.
 pub const QUERY_SNAPSHOT: usize = 1;
+/// Result: 1 if a complete library was handed to the current window, else 0.
+pub const QUERY_LIBRARY: usize = 2;
 
 #[cfg(test)]
 mod tests {

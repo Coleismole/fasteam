@@ -9,12 +9,12 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
+use fasteam_ipc::{control, CoreState, Logon, ParkReason, Snapshot};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, MSG, WM_DESTROY, WNDCLASSW,
-    WS_OVERLAPPED, WS_VISIBLE,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, MSG, WM_DESTROY, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WNDCLASSW, WS_EX_NOACTIVATE, WS_OVERLAPPED, WS_VISIBLE,
 };
 
 fn main() {
@@ -30,6 +30,8 @@ fn main() {
 
 struct Case {
     name: &'static str,
+    /// Measure an open window with a library instead of the tray.
+    signed_in: bool,
     extra: &'static str,
     expect_fail: &'static str,
     exit: i32,
@@ -37,9 +39,10 @@ struct Case {
     says: &'static str,
 }
 
-const CASES: [Case; 9] = [
+const CASES: [Case; 15] = [
     Case {
         name: "healthy",
+        signed_in: false,
         extra: "games=0",
         expect_fail: "private",
         exit: 1,
@@ -47,6 +50,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "ballast",
+        signed_in: false,
         extra: "ballast_mb=64",
         expect_fail: "private",
         exit: 0,
@@ -54,6 +58,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "spin",
+        signed_in: false,
         extra: "spin_pct=20",
         expect_fail: "cpu",
         exit: 0,
@@ -61,6 +66,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "tick",
+        signed_in: false,
         extra: "tick_ms=50",
         expect_fail: "wakes",
         exit: 0,
@@ -69,6 +75,7 @@ const CASES: [Case; 9] = [
     // A thread without one of our names, and outside the loop counter.
     Case {
         name: "stray",
+        signed_in: false,
         extra: "stray_ms=50",
         expect_fail: "wakes",
         exit: 0,
@@ -76,6 +83,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "dies",
+        signed_in: false,
         extra: "die_ms=12000",
         expect_fail: "private",
         exit: 2,
@@ -83,6 +91,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "parked",
+        signed_in: false,
         extra: "parked=1",
         expect_fail: "private",
         exit: 2,
@@ -90,6 +99,7 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "unnamed",
+        signed_in: false,
         extra: "unnamed=1",
         expect_fail: "private",
         exit: 2,
@@ -97,10 +107,59 @@ const CASES: [Case; 9] = [
     },
     Case {
         name: "stuck",
+        signed_in: false,
         extra: "ignore_quit=1",
         expect_fail: "private",
         exit: 2,
         says: "--quit ended with code 3",
+    },
+    Case {
+        name: "surprise",
+        signed_in: false,
+        extra: "signed_in=1",
+        expect_fail: "private",
+        exit: 2,
+        says: "the core signs in, but this run is about a signed-out core",
+    },
+    Case {
+        name: "library",
+        signed_in: true,
+        extra: "apps=300",
+        expect_fail: "cpu",
+        exit: 1,
+        says: "expected failure of cpu: was NOT caught",
+    },
+    Case {
+        name: "library-spin",
+        signed_in: true,
+        extra: "apps=300,spin_pct=20",
+        expect_fail: "cpu",
+        exit: 0,
+        says: "expected failure of cpu: was caught",
+    },
+    Case {
+        name: "no-covers",
+        signed_in: true,
+        extra: "apps=300,no_covers=1",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "the window did not grow by 1 MB",
+    },
+    Case {
+        name: "no-library",
+        signed_in: true,
+        extra: "apps=300,no_library=1",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "the library did not arrive in time",
+    },
+    Case {
+        name: "no-sign-in",
+        signed_in: true,
+        extra: "apps=300,signed_in=0",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "the core did not sign in in time",
     },
 ];
 
@@ -133,6 +192,7 @@ fn check(case: &Case, dir: &Path) -> Result<(), String> {
     let out = Command::new(env!("CARGO_BIN_EXE_fasteam-bench"))
         .args(["run", "--core", "mock", "--mock-extra", case.extra])
         .args(["--expect-fail", case.expect_fail])
+        .args(case.signed_in.then_some("--signed-in"))
         .arg("--dir")
         .arg(dir)
         .arg("--json")
@@ -158,10 +218,22 @@ fn check(case: &Case, dir: &Path) -> Result<(), String> {
     let private = number(&json, "private_mb");
     let expected = match case.name {
         "ballast" => 64.0..80.0,
+        // The window is part of it, with its 2 MB of pretended covers.
+        _ if case.signed_in => 2.0..12.0,
         _ => 0.1..5.0,
     };
     if !expected.contains(&private) {
         return fail(&format!("private_mb is {private}"));
+    }
+    let state = if case.signed_in { "in" } else { "out" };
+    if !json.contains(&format!("\"logon\": \"{state}\"")) {
+        return fail("wrong logon in the JSON");
+    }
+    if case.signed_in && !(1.0..20_000.0).contains(&number(&json, "ms_to_library")) {
+        return fail("wrong time to the library");
+    }
+    if number(&json, "fs-core") <= 0.0 {
+        return fail("no switches of fs-core");
     }
     // Only the count of all threads sees that one.
     if case.name == "stray" {
@@ -202,6 +274,10 @@ static WAKES_MAIN: AtomicU32 = AtomicU32::new(0);
 static WAKES_CORE: AtomicU32 = AtomicU32::new(0);
 static SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 static MSG_IDS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+static LIBRARY: AtomicU32 = AtomicU32::new(0);
+static NO_LIBRARY: AtomicU32 = AtomicU32::new(0);
+/// Tells the stand-in window to ignore the mouse wheel.
+const NO_COVERS: &str = "FASTEAM_BENCH_TEST_NO_COVERS";
 static IGNORE_QUIT: AtomicU32 = AtomicU32::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
@@ -212,8 +288,8 @@ fn host(exe: &Path) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let spec = args.iter().find_map(|a| a.strip_prefix("--mock=")).unwrap();
     let value = |key: &str| {
-        let part = spec.split(',').find_map(|p| p.strip_prefix(key));
-        part.and_then(|v| v.strip_prefix('=')).map(str::to_owned)
+        let find = |part: &str| Some(part.strip_prefix(key)?.strip_prefix('=')?.to_owned());
+        spec.rsplit(',').find_map(find) // the last one counts, as in the product
     };
     let count = |key: &str| value(key).map_or(0, |v| v.parse::<u32>().unwrap());
     let class = control::window_class(Some(&format!("mock-{}", value("id").unwrap())));
@@ -247,12 +323,19 @@ fn host(exe: &Path) {
 
     let mut state = Snapshot::START;
     state.state = CoreState::Ready;
+    if count("signed_in") == 1 {
+        state.logon = Logon::In;
+    }
     if count("parked") == 1 {
         state.state = CoreState::Parked;
         state.park = ParkReason::Refused;
         state.detail = 5;
     }
     SNAPSHOT.store(u64::from_le_bytes(state.to_bytes()), Ordering::SeqCst);
+    NO_LIBRARY.store(count("no_library"), Ordering::SeqCst);
+    if count("no_covers") == 1 {
+        std::env::set_var(NO_COVERS, "1"); // inherited by the window
+    }
     IGNORE_QUIT.store(count("ignore_quit"), Ordering::SeqCst);
 
     // Kept to the end of the process.
@@ -302,6 +385,8 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> std::thread::JoinHand
     builder.spawn(f).unwrap()
 }
 
+static POINTED_AT: AtomicU32 = AtomicU32::new(0);
+static COVERS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 static UI_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn ui() {
@@ -317,7 +402,7 @@ fn window_loop(class: &str, style: u32) {
         wc.lpszClassName = class.as_ptr();
         RegisterClassW(&wc);
         let window = CreateWindowExW(
-            0,
+            WS_EX_NOACTIVATE,
             class.as_ptr(),
             class.as_ptr(),
             WS_OVERLAPPED | style,
@@ -349,6 +434,20 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, a: WPARAM, b: LPARAM) ->
     if msg != 0 && msg == show {
         let mut ui = Command::new(UI_EXE.get().unwrap()).spawn().unwrap();
         std::thread::spawn(move || ui.wait());
+        LIBRARY.store(1 - NO_LIBRARY.load(Ordering::SeqCst), Ordering::SeqCst);
+        return 0;
+    }
+    // The window loads its covers when somebody points at the list and turns the wheel down.
+    if msg == WM_MOUSEMOVE {
+        POINTED_AT.store(b as u32, Ordering::SeqCst);
+        return 0;
+    }
+    if msg == WM_MOUSEWHEEL {
+        let down = ((a >> 16) as i16) < 0;
+        let pointed = POINTED_AT.load(Ordering::SeqCst) != 0;
+        if down && pointed && std::env::var_os(NO_COVERS).is_none() {
+            COVERS.get_or_init(|| vec![1; 2 * 1024 * 1024]);
+        }
         return 0;
     }
     if msg != 0 && msg == query {
@@ -359,6 +458,7 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, a: WPARAM, b: LPARAM) ->
             control::QUERY_WAKES => {
                 ((main as u64) << 32 | WAKES_CORE.load(Ordering::SeqCst) as u64) as LRESULT
             }
+            control::QUERY_LIBRARY => LIBRARY.load(Ordering::SeqCst) as LRESULT,
             _ => SNAPSHOT.load(Ordering::SeqCst) as LRESULT,
         };
     }

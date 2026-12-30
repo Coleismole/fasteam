@@ -9,7 +9,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use fasteam_ipc::{read_ui, write_host, HostMsg, UiMsg, BUILD_ID, PROTO};
+use fasteam_ipc::{read_ui, write_host, HostMsg, LibraryLoad, UiMsg, BUILD_ID, PROTO};
 use fasteam_log::{log, Os, Pid};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
@@ -26,6 +26,12 @@ pub const WM_UI: u32 = WM_APP + 2;
 /// More than this many unsent messages means that the window hangs.
 const QUEUE: usize = 16;
 
+/// One item of the queue. A library counts as one, or its many frames would look like a hang.
+pub enum Outgoing {
+    Msg(HostMsg),
+    Load(LibraryLoad),
+}
+
 pub enum Incoming {
     Msg(UiMsg),
     /// The window sent something malformed.
@@ -37,7 +43,11 @@ pub struct UiLink {
     pub pid: u32,
     /// The window has said hello.
     pub greeted: bool,
-    to_ui: Option<SyncSender<HostMsg>>,
+    /// The window has sent a password, and its toolkit may keep copies of it.
+    pub knows_password: bool,
+    /// The window was told to end, so that a fresh one can take its place.
+    pub refreshing: bool,
+    to_ui: Option<SyncSender<Outgoing>>,
     from_ui: Option<Receiver<Incoming>>,
     threads: Vec<JoinHandle<()>>,
 }
@@ -58,6 +68,8 @@ impl UiLink {
             process: child.process,
             pid: child.pid,
             greeted: false,
+            knows_password: false,
+            refreshing: false,
             to_ui: Some(to_ui),
             from_ui: Some(from_ui),
             threads: Vec::new(),
@@ -66,11 +78,11 @@ impl UiLink {
         // If a thread cannot start, dropping `link` also ends the window.
         link.spawn("fs-ui-tx", move || write_loop(to_ui_pipe, outgoing))?;
         link.spawn("fs-ui-rx", move || read_loop(from_ui_pipe, incoming, hwnd))?;
-        link.send(HostMsg::Hello {
+        link.send(Outgoing::Msg(HostMsg::Hello {
             proto: PROTO,
             build: BUILD_ID,
             mock: instance.is_some(),
-        });
+        }));
         Ok(link)
     }
 
@@ -85,10 +97,10 @@ impl UiLink {
     }
 
     /// False if the window no longer takes messages.
-    pub fn send(&self, msg: HostMsg) -> bool {
+    pub fn send(&self, item: Outgoing) -> bool {
         self.to_ui
             .as_ref()
-            .is_some_and(|tx| tx.try_send(msg).is_ok())
+            .is_some_and(|tx| tx.try_send(item).is_ok())
     }
 
     pub fn receive(&self) -> Option<Incoming> {
@@ -104,6 +116,11 @@ impl UiLink {
         })
     }
 
+    /// The process handle reports the end.
+    pub fn terminate(&self) {
+        unsafe { TerminateProcess(self.process(), 1) };
+    }
+
     pub fn exited_within(&self, limit: Duration) -> bool {
         unsafe { WaitForSingleObject(self.process(), limit.as_millis() as u32) == WAIT_OBJECT_0 }
     }
@@ -115,7 +132,7 @@ impl Drop for UiLink {
         match self.exit_code() {
             Some(code) => log!(Info, "ui.exited", code = Os(code)),
             None => {
-                unsafe { TerminateProcess(self.process(), 1) };
+                self.terminate();
                 let gone = self.exited_within(Duration::from_secs(1));
                 log!(Warn, "ui.terminated", gone = gone);
             }
@@ -141,9 +158,13 @@ impl Drop for UiLink {
     }
 }
 
-fn write_loop(mut pipe: PipeWriter, messages: Receiver<HostMsg>) {
-    for msg in messages {
-        if write_host(&mut pipe, &msg).is_err() {
+fn write_loop(mut pipe: PipeWriter, messages: Receiver<Outgoing>) {
+    for item in messages {
+        let sent = match item {
+            Outgoing::Msg(msg) => write_host(&mut pipe, &msg),
+            Outgoing::Load(load) => load.write_to(&mut pipe),
+        };
+        if sent.is_err() {
             return;
         }
     }

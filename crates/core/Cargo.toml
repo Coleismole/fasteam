@@ -8,11 +8,20 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Only for the live tests with the owner. Never in a shipped build.
+attended = []
+
 [dependencies]
 fasteam-ipc.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
+  "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader",

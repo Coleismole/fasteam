@@ -1,8 +1,10 @@
-//! The benchmark gate of SPEC 9. Exit codes: 0 pass, 1 over budget or a broken `pe` rule,
+//! The benchmark gate of SPEC 9 (Phase 1) and 10 (Phase 2). Exit codes: 0 pass, 1 over budget or a broken `pe` rule,
 //! 2 invalid measurement or wrong use.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod budgets;
+mod covers;
+mod effect;
 mod host;
 mod pe;
 mod sample;
@@ -12,17 +14,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use budgets::{CoreKind, Metric};
+use effect::Measured;
 use scenario::{Options, Outcome, Report};
 
 const USAGE: &str = "\
-fasteam-bench run --dir <folder> --core mock|real [--mock-extra <k=v,..>]
+fasteam-bench run --dir <folder> --core mock|real [--signed-in] [--mock-extra <k=v,..>]
                   [--expect-fail private|commit|cpu|wakes] [--json <file>]
+fasteam-bench window-effect --dir <folder> [--json <file>]   (starts Valve's core)
 fasteam-bench no-steam --dir <folder>
 fasteam-bench pe <exe>...";
 
 enum Command {
     Run {
         options: Options,
+        json: Option<PathBuf>,
+    },
+    WindowEffect {
+        dir: PathBuf,
         json: Option<PathBuf>,
     },
     NoSteam {
@@ -36,6 +44,7 @@ fn main() -> ExitCode {
     let result = match parse(&args) {
         None => Err(USAGE.to_owned()),
         Some(Command::Run { options, json }) => run(&options, json.as_deref()),
+        Some(Command::WindowEffect { dir, json }) => window_effect(&dir, json.as_deref()),
         Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|()| {
             println!("no-steam: parked and quit as expected");
             true
@@ -60,6 +69,10 @@ fn parse(args: &[String]) -> Option<Command> {
     }
     let (mut dir, mut core, mut mock_extra, mut expect_fail, mut json) =
         (None, None, None, None, None);
+    let mut rest = rest.to_vec();
+    let count = rest.len();
+    rest.retain(|arg| arg != "--signed-in");
+    let signed_in = rest.len() < count;
     let (pairs, odd) = rest.as_chunks::<2>();
     if !odd.is_empty() {
         return None;
@@ -87,12 +100,17 @@ fn parse(args: &[String]) -> Option<Command> {
             let options = Options {
                 dir,
                 core,
+                signed_in,
                 mock_extra,
                 expect_fail,
             };
             Some(Command::Run { options, json })
         }
-        "no-steam" if rest.len() == 2 => Some(Command::NoSteam { dir }),
+        // It has no `--core`, because it only makes sense with the real one.
+        "window-effect" if core.is_none() && !signed_in && mock_extra.is_none() => expect_fail
+            .is_none()
+            .then_some(Command::WindowEffect { dir, json }),
+        "no-steam" if count == 2 => Some(Command::NoSteam { dir }),
         _ => None,
     }
 }
@@ -100,10 +118,7 @@ fn parse(args: &[String]) -> Option<Command> {
 fn run(options: &Options, json: Option<&Path>) -> Result<bool, String> {
     let report = scenario::run(options)?;
     print!("{}", to_table(options.core, &report));
-    if let Some(path) = json {
-        std::fs::write(path, to_json(options.core, &report))
-            .map_err(|e| format!("cannot write the JSON file: {e}"))?;
-    }
+    write_json(json, || to_json(options.core, &report))?;
     let failed: Vec<Metric> = report
         .outcomes
         .iter()
@@ -118,6 +133,18 @@ fn run(options: &Options, json: Option<&Path>) -> Result<bool, String> {
             seen
         }
     })
+}
+
+fn write_json(path: Option<&Path>, text: impl Fn() -> String) -> Result<(), String> {
+    let written = path.map_or(Ok(()), |path| std::fs::write(path, text()));
+    written.map_err(|e| format!("cannot write the JSON file: {e}"))
+}
+
+fn window_effect(dir: &Path, json: Option<&Path>) -> Result<bool, String> {
+    let phases = effect::run(dir)?;
+    print!("{}", effect_table(&phases));
+    write_json(json, || effect_json(&phases))?;
+    Ok(true)
 }
 
 fn check_files(files: &[PathBuf]) -> Result<bool, String> {
@@ -157,11 +184,95 @@ fn to_table(core: CoreKind, report: &Report) -> String {
             failed_names(o).join(" "),
         );
     }
+    for o in &report.outcomes {
+        if let Some(ms) = o.ms_to_library {
+            out += &format!(
+                "{}: the library was there after {ms} ms\n",
+                o.scenario.name()
+            );
+        }
+    }
+    out
+}
+
+fn effect_table(phases: &[Measured]) -> String {
+    let mut out = "Real core, signed out\n".to_owned();
+    out += "phase                    CPU %  CPU % host  wakes/s loop  switches/s all\n";
+    for m in phases {
+        let t = &m.window.totals;
+        out += &format!(
+            "{:<23} {:>6.3} {:>11.3} {:>13.2} {:>15.2}\n",
+            m.phase.name(),
+            t.cpu_pct_cycles,
+            m.window.host_cpu_pct,
+            t.wakes_loop,
+            t.switches_all
+        );
+    }
+    out += "busiest threads of fasteam.exe, switches/s\n";
+    for m in phases {
+        let threads: Vec<String> = m
+            .host_threads
+            .iter()
+            .take(6)
+            .map(|(name, rate)| format!("{name} {rate:.1}"))
+            .collect();
+        out += &format!("  {}: {}\n", m.phase.name(), threads.join(", "));
+    }
     out
 }
 
 fn failed_names(o: &Outcome) -> Vec<&'static str> {
     o.failed.iter().map(|m| m.name()).collect()
+}
+
+/// The first lines of every result.
+fn json_head(core: CoreKind) -> String {
+    format!(
+        "{{\n  \"tool_version\": \"{}\",\n  \"commit\": \"{}\",\n  \"windows_build\": \"{}\",\n  \
+         \"core\": \"{}\",\n",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("FASTEAM_BUILD").unwrap_or("local"),
+        windows_build(),
+        core.name()
+    )
+}
+
+/// Thread names come from `report_name`, so they need no escaping either.
+fn json_rates<'a>(rates: impl Iterator<Item = (&'a str, f64)>) -> String {
+    let pairs: Vec<String> = rates
+        .map(|(name, v)| format!("\"{name}\": {v:.3}"))
+        .collect();
+    format!("{{ {} }}", pairs.join(", "))
+}
+
+fn effect_json(phases: &[Measured]) -> String {
+    let phases: Vec<String> = phases
+        .iter()
+        .map(|m| {
+            let (w, t) = (&m.window, &m.window.totals);
+            format!(
+                "    \"{}\": {{\n      \"seconds\": {:.2}, \"private_mb\": {:.3}, \
+                 \"commit_mb\": {:.3}, \"cpu_pct_cycles\": {:.4}, \"host_cpu_pct\": {:.4}, \
+                 \"switches_all\": {:.3}, \"wakes_loop\": {:.3},\n      \
+                 \"host_threads\": {}\n    }}",
+                m.phase.name(),
+                w.seconds,
+                t.private_mb,
+                t.commit_mb,
+                t.cpu_pct_cycles,
+                w.host_cpu_pct,
+                t.switches_all,
+                t.wakes_loop,
+                json_rates(m.host_threads.iter().map(|(name, v)| (name.as_str(), *v)))
+            )
+        })
+        .collect();
+    format!(
+        "{}  \"phases\": {{\n{}\n  }}\n}}\n",
+        json_head(CoreKind::Real),
+        phases.join(",\n")
+    )
 }
 
 /// Every value is a number or one of our own fixed words, so nothing needs escaping. No paths,
@@ -191,20 +302,23 @@ fn to_json(core: CoreKind, report: &Report) -> String {
                 .iter()
                 .map(|w| {
                     format!(
-                        "        {{ \"seconds\": {:.2}, {} }}",
+                        "        {{ \"seconds\": {:.2}, {}, \"threads\": {} }}",
                         w.seconds,
-                        totals(&w.totals)
+                        totals(&w.totals),
+                        json_rates(w.switches_by_name().into_iter())
                     )
                 })
                 .collect();
             let l = &o.limits;
             let failed: Vec<String> = failed_names(o).iter().map(|n| format!("\"{n}\"")).collect();
             format!(
-                "    \"{}\": {{\n      {},\n      \"windows\": [\n{}\n      ],\n      \
+                "    \"{}\": {{\n      {},\n      \"logon\": \"{}\", \"ms_to_library\": {},\n      \"windows\": [\n{}\n      ],\n      \
                  \"limits\": {{ \"private_mb\": {}, \"commit_mb\": {}, \"cpu_pct\": {}, \
                  \"wakes_threads\": {}, \"switches_all\": {}, \"wakes_loop\": {} }},\n      \"failed\": [{}]\n    }}",
                 o.scenario.name(),
                 totals(&o.totals),
+                o.logon.code(),
+                o.ms_to_library.map_or("null".to_owned(), |ms| ms.to_string()),
                 windows.join(",\n"),
                 l.private_mb,
                 l.commit_mb,
@@ -217,12 +331,8 @@ fn to_json(core: CoreKind, report: &Report) -> String {
         })
         .collect();
     format!(
-        "{{\n  \"tool_version\": \"{}\",\n  \"commit\": \"{}\",\n  \"windows_build\": \"{}\",\n  \
-         \"core\": \"{}\",\n  \"trust\": \"{}\",\n  \"scenarios\": {{\n{}\n  }}\n}}\n",
-        env!("CARGO_PKG_VERSION"),
-        option_env!("FASTEAM_BUILD").unwrap_or("local"),
-        windows_build(),
-        core.name(),
+        "{}  \"trust\": \"{}\",\n  \"scenarios\": {{\n{}\n  }}\n}}\n",
+        json_head(core),
         report.trust.code(),
         scenarios.join(",\n")
     )
@@ -257,6 +367,10 @@ mod tests {
             "run --dir x --core mock",
             "run --core real --dir x --json out.json",
             "run --dir x --core mock --mock-extra spin_pct=5 --expect-fail cpu",
+            "run --signed-in --dir x --core real --json out.json",
+            "run --dir x --core mock --mock-extra churn=1 --expect-fail cpu --signed-in",
+            "window-effect --dir x",
+            "window-effect --json out.json --dir x",
             "no-steam --dir x",
             "pe a.exe b.exe",
         ] {
@@ -269,6 +383,12 @@ mod tests {
             "run --dir x --core fake",
             "run --dir x --core mock --expect-fail ram",
             "run --dir x --core real --mock-extra games=1",
+            "run --dir --signed-in x",
+            "window-effect",
+            "window-effect --dir x --core mock",
+            "window-effect --dir x --signed-in",
+            "window-effect --dir x --expect-fail cpu",
+            "no-steam --dir x --signed-in",
             "run --dir x --core mock --json",
             "no-steam",
             "no-steam --dir x --core real",

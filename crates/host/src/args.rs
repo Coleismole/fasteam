@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use fasteam_core::{MockSpec, Mode};
 use fasteam_ipc::ParkReason;
 
+pub const NO_LIBRARY: &str = "--no-library";
+
 #[derive(Default)]
 pub struct Args {
     /// Start without a window.
@@ -15,6 +17,8 @@ pub struct Args {
     /// Start without opening the core, and say why.
     pub parked: Option<(ParkReason, u16)>,
     pub mock: Option<Mock>,
+    /// Never read the library. Only for the live tests with the owner.
+    pub no_library: bool,
 }
 
 pub struct Mock {
@@ -32,6 +36,7 @@ impl Args {
                 None if arg == "--tray" => out.tray = true,
                 None if arg == "--quit" => out.quit = true,
                 None if arg == "--version" => out.version = true,
+                None if cfg!(feature = "attended") && arg == NO_LIBRARY => out.no_library = true,
                 Some(("--parked", value)) if out.parked.is_none() => {
                     out.parked = Some(parse_parked(value)?);
                 }
@@ -102,6 +107,13 @@ mod tests {
         for bad in ["--mock", "--mock=", "--mock=nonsense", "--mock=id=a,x=1"] {
             assert!(parse(&[bad]).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn no_library_needs_the_attended_build() {
+        let args = parse(&[NO_LIBRARY]).map(|args| args.no_library);
+        let attended = cfg!(feature = "attended");
+        assert_eq!(args, if attended { Ok(true) } else { Err(()) });
     }
 
     #[test]

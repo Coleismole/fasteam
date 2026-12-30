@@ -42,6 +42,25 @@ pub(crate) struct Reading {
     pub user: u32,
 }
 
+/// Remembers which user another Steam has published, because our core clears that value when it logs
+/// off or releases its user, whoever owns the key by then. No `Debug`.
+#[derive(Default)]
+pub(crate) struct Witness {
+    /// The last reading with a live foreign pid and a user that is not 0.
+    foreign: Option<Reading>,
+}
+
+impl Witness {
+    pub fn look(&mut self, key: &ActiveProcess) {
+        let Some(now) = key.read() else { return };
+        let foreign = now.pid != 0 && now.pid != std::process::id();
+        // The process check comes last: it is the only part that costs anything.
+        if foreign && now.user != 0 && is_alive(now.pid) {
+            self.foreign = Some(now);
+        }
+    }
+}
+
 /// Values from before our core wrote its own. `None` means that the value did not exist.
 pub(crate) struct Saved([Option<Value>; RESTORED.len()]);
 
@@ -61,9 +80,9 @@ enum Repair {
     Nothing,
 }
 
-/// The table of section 6.4 of the spec.
+/// The table of section 6.4 of the Phase 1 spec, with the witness of Phase 2 as `seen`.
 fn plan(
-    before: Option<Reading>,
+    seen: Option<Reading>,
     after: Reading,
     our_pid: u32,
     foreign_alive: bool,
@@ -76,11 +95,11 @@ fn plan(
             Repair::Restore
         };
     }
-    match before {
-        Some(b) if foreign_alive && b.pid == after.pid && b.user != 0 && after.user == 0 => {
+    match seen {
+        Some(s) if foreign_alive && s.pid == after.pid && s.user != 0 && after.user == 0 => {
             Repair::GiveBack {
-                pid: b.pid,
-                user: b.user,
+                pid: s.pid,
+                user: s.user,
             }
         }
         _ => Repair::Nothing,
@@ -219,9 +238,9 @@ impl ActiveProcess {
         still_ours() && self.write_user(0) && still_ours() && self.write_pid(0)
     }
 
-    /// Leaves the key consistent after our core has shut down. `before` was read just before the
-    /// core released its user. True if another Steam's user was written back.
-    pub fn repair(&self, before: Option<Reading>, saved: &Saved, stock: &Stock) -> bool {
+    /// Leaves the key consistent after our core has shut down. `witness` must have looked just
+    /// before the core released its user. True if another Steam's user was written back.
+    pub fn repair(&self, witness: &Witness, saved: &Saved, stock: &Stock) -> bool {
         let Some(after) = self.read() else {
             return false;
         };
@@ -229,7 +248,8 @@ impl ActiveProcess {
         // If the scan fails, assume that Steam runs: that is the case with fewer writes.
         let stock_running = stock.running().unwrap_or(true);
         let ours = |pid| pid == 0 || pid == our_pid;
-        match plan(before, after, our_pid, is_alive(after.pid), stock_running) {
+        let alive = is_alive(after.pid);
+        match plan(witness.foreign, after, our_pid, alive, stock_running) {
             Repair::Restore => {
                 for (name, value) in RESTORED.iter().zip(&saved.0) {
                     if !self.number(PID).is_some_and(ours) {
@@ -250,8 +270,8 @@ impl ActiveProcess {
                 false
             }
             Repair::GiveBack { pid, user } => {
-                let unchanged = self.read().is_some_and(|r| r.pid == pid && r.user == 0);
-                unchanged && self.write_user(user)
+                let wiped = |r: Reading| r.pid == pid && r.user == 0;
+                is_alive(pid) && self.read().is_some_and(wiped) && self.write_user(user)
             }
             Repair::Nothing => false,
         }
@@ -415,7 +435,7 @@ mod tests {
             pid: FOREIGN,
             user: 7,
         };
-        // before (pid, user), after (pid, user), foreign alive, stock running
+        // seen (pid, user), after (pid, user), foreign alive, stock running
         let table = [
             // Ours or nobody's, no stock Steam.
             ((OURS, 7), (0, 0), false, false, Restore),
@@ -436,9 +456,9 @@ mod tests {
             ((OURS, 7), (FOREIGN, 0), true, true, Nothing),
             ((OURS, 7), (FOREIGN, 0), true, false, Nothing),
         ];
-        for (i, (before, after, alive, stock, want)) in table.into_iter().enumerate() {
+        for (i, (seen, after, alive, stock, want)) in table.into_iter().enumerate() {
             let reading = |(pid, user)| Reading { pid, user };
-            let got = plan(Some(reading(before)), reading(after), OURS, alive, stock);
+            let got = plan(Some(reading(seen)), reading(after), OURS, alive, stock);
             assert_eq!(got, want, "row {i}");
         }
         let after = Reading {
@@ -477,6 +497,12 @@ mod tests {
             let r = self.key.read().unwrap();
             (r.pid, r.user)
         }
+        /// A witness that has looked once, now.
+        fn witness(&self) -> Witness {
+            let mut witness = Witness::default();
+            witness.look(&self.key);
+            witness
+        }
         fn value(&self, name: &str) -> Option<Value> {
             read_value(&self.key.path, name).unwrap()
         }
@@ -500,7 +526,7 @@ mod tests {
         }
         for pid in [std::process::id(), 0] {
             f.set(pid, 7);
-            assert!(!f.key.repair(f.key.read(), &saved, &f.stock));
+            assert!(!f.key.repair(&f.witness(), &saved, &f.stock));
             assert_eq!(f.get(), (0, 0));
             assert_eq!(f.value(RESTORED[0]).as_ref(), Some(&long));
             assert_eq!(f.value(RESTORED[1]).as_ref(), Some(&expand));
@@ -518,28 +544,68 @@ mod tests {
 
         // It has not published itself yet: clear ours, leave the rest.
         f.set(std::process::id(), 7);
-        assert!(!f.key.repair(f.key.read(), &saved, &f.stock));
+        assert!(!f.key.repair(&f.witness(), &saved, &f.stock));
         assert_eq!(f.get(), (0, 0));
         assert_eq!(f.value(RESTORED[0]).as_ref(), Some(&theirs));
 
         // It has, and our core wiped its user.
         f.set(steam.pid(), 9);
-        let before = f.key.read();
+        let seen = f.witness();
         f.set(steam.pid(), 0);
-        assert!(f.key.repair(before, &saved, &f.stock));
+        assert!(f.key.repair(&seen, &saved, &f.stock));
         assert_eq!(f.get(), (steam.pid(), 9));
 
         // It published a different user meanwhile: hands off.
         f.set(steam.pid(), 8);
-        assert!(!f.key.repair(before, &saved, &f.stock));
+        assert!(!f.key.repair(&seen, &saved, &f.stock));
         assert_eq!(f.get(), (steam.pid(), 8));
         assert_eq!(f.value(RESTORED[0]).as_ref(), Some(&theirs));
 
         // It died after wiping: nothing to give back to.
         f.set(steam.pid(), 0);
         drop(steam);
-        assert!(!f.key.repair(before, &saved, &f.stock));
+        assert!(!f.key.repair(&seen, &saved, &f.stock));
         assert_eq!(f.get().1, 0);
+    }
+
+    #[test]
+    fn witness_keeps_the_last_live_foreign_user() {
+        let f = fixture();
+        let seen = |w: &Witness| w.foreign.map(|r| (r.pid, r.user));
+        let mut witness = f.witness();
+        assert_eq!(seen(&witness), None, "nothing published");
+        let steam = FakeProcess::start(&f.stock.main);
+        let mut dead = FakeProcess::start(&f.stock.main);
+        dead.stop();
+        for (pid, user) in [
+            (0, 5),
+            (std::process::id(), 5),
+            (dead.pid(), 5),
+            (steam.pid(), 0),
+        ] {
+            f.set(pid, user);
+            witness.look(&f.key);
+            assert_eq!(seen(&witness), None);
+        }
+
+        f.set(steam.pid(), 7);
+        witness.look(&f.key);
+        // The user changed meanwhile: the newer one counts.
+        f.set(steam.pid(), 8);
+        witness.look(&f.key);
+        // Later readings without a user do not make it forget.
+        for (pid, user) in [(steam.pid(), 0), (0, 0), (dead.pid(), 9)] {
+            f.set(pid, user);
+            witness.look(&f.key);
+            assert_eq!(seen(&witness), Some((steam.pid(), 8)));
+        }
+
+        // Another Steam took over since: its key is not touched.
+        let saved = f.key.save().unwrap();
+        let other = FakeProcess::start(&f.stock.main);
+        f.set(other.pid(), 0);
+        assert!(!f.key.repair(&witness, &saved, &f.stock));
+        assert_eq!(f.get(), (other.pid(), 0));
     }
 
     #[test]

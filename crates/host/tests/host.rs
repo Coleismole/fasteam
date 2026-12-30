@@ -5,9 +5,10 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    close_window, press_enter, wait_for, FakeSteam, Mock, Proc, LONG, MENU_QUIT, MENU_RESUME,
+    close_window, fake_steam_with_registry, message, press_enter, wait_for, Mock, Proc, LONG,
+    MENU_QUIT, MENU_RESUME,
 };
-use fasteam_ipc::{CoreState, ParkReason};
+use fasteam_ipc::{control, CoreState, ParkReason};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_ENDSESSION};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -18,14 +19,6 @@ fn fake_steam_child() {
     if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {
         std::thread::sleep(Duration::from_secs(120));
     }
-}
-
-/// Like stock Steam: a process, and its pid and user in the registry.
-fn fake_steam_with_registry(mock: &Mock) -> FakeSteam {
-    let steam = mock.start_fake_steam();
-    mock.set_value("ActiveUser", 42);
-    mock.set_value("pid", steam.0.pid);
-    steam
 }
 
 #[test]
@@ -350,6 +343,23 @@ fn fifty_windows_leak_nothing() {
         std::thread::sleep(SECOND / 10);
     }
     mock.quit();
+}
+
+/// The other library tests use a window that is played by the test.
+#[test]
+fn the_real_window_takes_a_library() {
+    let mock = Mock::new(",signed_in=1,apps=2000");
+    let host = mock.start_ready(&[]);
+    let (window, ui) = mock.wait_ui();
+    let sent = || mock.send(message(control::MSG_QUERY), control::QUERY_LIBRARY) == Some(1);
+    wait_for("library", LONG, || sent().then_some(()));
+    std::thread::sleep(3 * SECOND);
+    assert!(ui.alive() && host.alive() && sent());
+    close_window(window);
+    assert_eq!(ui.exit_code(LONG), Some(0));
+    wait_for("cleanup", LONG, || (!sent()).then_some(()));
+    mock.quit();
+    mock.assert_logs_clean();
 }
 
 #[test]

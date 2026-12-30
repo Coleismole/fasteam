@@ -1,0 +1,96 @@
+import { Palette } from "std-widgets.slint";
+
+// Takes the focus where a page has no control, so that the shortcuts of the window keep working.
+export component FocusHolder inherits FocusScope {
+    width: 0;
+    height: 0;
+    focus-on-tab-navigation: false;
+    init => { self.focus(); }
+}
+
+export component Heading inherits Text {
+    font-size: 18px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+export component Body inherits Text {
+    wrap: word-wrap;
+}
+
+export component Hint inherits Text {
+    font-size: 12px;
+    wrap: word-wrap;
+    opacity: 0.8;
+}
+
+// For the password only. The stock field has a button that shows it, and gives it to every program
+// that asks Windows for the content of the window.
+export component PasswordField inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> filled: input.text != "";
+
+    callback accepted();
+
+    public function take() -> string {
+        let text = input.text;
+        input.text = "";
+        return text;
+    }
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-set-value(value) => { input.text = value; }
+    forward-focus: input;
+
+    min-height: 32px;
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.border.with-alpha(0.1);
+    background: Palette.control-background;
+
+    // The same mark as on the stock field.
+    if input.has-focus: Rectangle {
+        y: parent.height - self.height;
+        width: parent.width - 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: Palette.accent-background;
+    }
+    Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        clip: true;
+
+        input := TextInput {
+            // Keeps the cursor in sight.
+            property <length> shift;
+            x: min(0px, max(parent.width - self.width, self.shift));
+            width: max(parent.width, self.preferred-width + self.text-cursor-width);
+            height: 100%;
+            vertical-alignment: center;
+            input-type: password;
+            enabled: root.enabled;
+            // The frame around it speaks for it, and does not tell the text.
+            accessible-role: none;
+            accepted => { root.accepted(); }
+            cursor-position-changed(position) => {
+                if position.x + self.shift < 0px {
+                    self.shift = -position.x;
+                } else if position.x + self.shift > parent.width - self.text-cursor-width {
+                    self.shift = parent.width - self.text-cursor-width - position.x;
+                }
+            }
+            key-pressed(event) => {
+                // Undo could bring a password back that was cleared.
+                if event.modifiers.control && (event.text == "z" || event.text == "y") {
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+}

@@ -6,7 +6,23 @@ const NX_COMPAT: u16 = 0x100;
 /// LOAD_LIBRARY_SEARCH_SYSTEM32, set by /DEPENDENTLOADFLAG.
 const SYSTEM32_ONLY: u16 = 0x800;
 
-const FORBIDDEN_TEXT: [&str; 3] = ["EmptyWorkingSet", "SetProcessWorkingSetSize", "LaunchApp"];
+/// Memory tricks, and Valve's methods that this program must never look up.
+const FORBIDDEN_TEXT: [&str; 12] = [
+    "EmptyWorkingSet",
+    "SetProcessWorkingSetSize",
+    "LaunchApp",
+    "InstallApp",
+    "UninstallApp",
+    "DestroyCachedCredentials",
+    "InvalidateCredentials",
+    "GetCachedJWT",
+    "SetLoginInformation",
+    // Only used by the `attended` build, so this also keeps that one out of the package.
+    "BHasCachedCredentials",
+    // The same for the window, which writes this to its log.
+    "ui.attended",
+    "GetAppStateInfo",
+];
 
 /// Names of keyboard keys in the window library. They only look like Valve's LaunchApp.
 const KEY_NAMES: [&str; 4] = [

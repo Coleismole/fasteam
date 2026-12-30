@@ -175,14 +175,23 @@ pub fn switch_delta(before: Option<&Thread>, after: &Thread) -> u32 {
     }
 }
 
+/// One thread between two readings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThreadUse {
+    pub pid: u32,
+    pub tid: u32,
+    pub per_second: f64,
+}
+
 /// Use of a group of processes between two readings.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Usage {
     pub cpu_pct_cycles: f64,
     pub cpu_pct_times: f64,
     /// Switches per second of the threads in `ours`, and of all threads of the group.
     pub wakes_ours: f64,
     pub wakes_all: f64,
+    pub threads: Vec<ThreadUse>,
 }
 
 pub fn usage(
@@ -193,6 +202,7 @@ pub fn usage(
     tsc: u64,
 ) -> Usage {
     let (mut cycles, mut time, mut own, mut all) = (0u64, 0u64, 0u64, 0u64);
+    let mut threads = Vec::new();
     for a in after {
         let b = before
             .iter()
@@ -203,6 +213,11 @@ pub fn usage(
             let old = b.and_then(|b| b.threads.iter().find(|o| o.tid == t.tid));
             let n = switch_delta(old, t) as u64;
             all += n;
+            threads.push(ThreadUse {
+                pid: a.pid,
+                tid: t.tid,
+                per_second: n as f64 / seconds,
+            });
             if ours.contains(&(a.pid, t.tid)) {
                 own += n;
             }
@@ -215,17 +230,38 @@ pub fn usage(
         cpu_pct_times: 100.0 * time as f64 / (seconds * 1e7),
         wakes_ours: own as f64 / seconds,
         wakes_all: all as f64 / seconds,
+        threads,
     }
 }
 
-/// The threads named by us, as (pid, tid, name).
-pub fn our_threads(group: &[Process]) -> Vec<(u32, u32, String)> {
+/// The threads that have a name, as (pid, tid, name).
+pub fn named_threads(group: &[Process]) -> Vec<(u32, u32, String)> {
     let mut out = Vec::new();
     for p in group {
         for t in &p.threads {
-            if let Some(name) = thread_name(t.tid).filter(|n| n.starts_with("fs-")) {
+            if let Some(name) = thread_name(t.tid).filter(|name| !name.is_empty()) {
                 out.push((p.pid, t.tid, name));
             }
+        }
+    }
+    out
+}
+
+/// Whether the name is one that we gave.
+pub fn is_ours(name: &str) -> bool {
+    name.starts_with("fs-")
+}
+
+/// A thread name as it may stand in a report. Valve and Windows choose some of the names, so digits
+/// go, because they could be an id, and so does everything that JSON would have to escape.
+pub fn report_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().take(40) {
+        match c {
+            '0'..='9' if out.ends_with('#') => {}
+            '0'..='9' => out.push('#'),
+            'a'..='z' | 'A'..='Z' | '-' | '_' | '.' | ':' | ' ' => out.push(c),
+            _ => out.push('?'),
         }
     }
     out
@@ -338,6 +374,8 @@ mod tests {
         assert_eq!(u.cpu_pct_times, 1.0);
         assert_eq!(u.wakes_ours, 2.0);
         assert_eq!(u.wakes_all, 3.0);
+        let rates: Vec<_> = u.threads.iter().map(|t| (t.tid, t.per_second)).collect();
+        assert_eq!(rates, [(1, 2.0), (2, 0.7), (3, 0.3)]);
     }
 
     #[test]
@@ -405,17 +443,29 @@ mod tests {
     }
 
     #[test]
+    fn report_names_hold_no_numbers() {
+        assert_eq!(report_name("fs-core"), "fs-core");
+        assert_eq!(report_name("Worker 1204:7"), "Worker #:#");
+        assert_eq!(report_name("a\"b\\c\n\u{e9}"), "a?b?c??");
+        assert_eq!(report_name(&"x".repeat(99)).len(), 40);
+    }
+
+    #[test]
     fn our_threads_are_found_by_name() {
         let named = std::thread::Builder::new().name("fs-probe".into());
         let found = named
             .spawn(|| {
                 let reading = Reading::take().unwrap();
-                our_threads(&reading.only(&[std::process::id()]))
+                named_threads(&reading.only(&[std::process::id()]))
             })
             .unwrap()
             .join()
             .unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].2, "fs-probe");
+        let ours: Vec<&str> = found
+            .iter()
+            .map(|(_, _, name)| name.as_str())
+            .filter(|name| is_ours(name))
+            .collect();
+        assert_eq!(ours, ["fs-probe"]);
     }
 }

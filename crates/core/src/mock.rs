@@ -1,16 +1,44 @@
 //! A core that behaves like the real one towards the host but touches nothing of Steam.
 //! It ships inside the product so that CI measures the exact release bytes.
 
-use crate::active_process::{ActiveProcess, Saved};
+use crate::active_process::{ActiveProcess, Saved, Witness};
+use crate::mock_apps::{mock_app, mock_app_id, MAX_APPS};
 use crate::stock::Stock;
-use crate::{CloseReport, Core, CoreError, CoreEvent, InstallLock, OpenError, Refusal, Site};
-use fasteam_ipc::Trust;
+use crate::{
+    AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login, OpenError, Refusal, Site,
+};
+use fasteam_ipc::{Logon, Row, Trust};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::ERROR_REGISTRY_IO_FAILED;
+use windows_sys::Win32::Foundation::{ERROR_NOT_SUPPORTED, ERROR_REGISTRY_IO_FAILED};
+
+/// How reading the library goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockLibrary {
+    Ok,
+    Fail,
+    Slow,
+}
+
+/// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
+/// not depend on that one.
+const SIGN_INS: [&str; 12] = [
+    "ok",
+    "qr-rotate",
+    "declined",
+    "expired",
+    "bad-password",
+    "email",
+    "app-and-phone",
+    "wrong-once",
+    "limited",
+    "agreement",
+    "garbage",
+    "offline",
+];
 
 #[derive(Clone)]
 pub struct MockSpec {
@@ -32,6 +60,23 @@ pub struct MockSpec {
     pub tick_ms: Option<u32>,
     /// Image name treated as stock Steam, in lower case.
     pub stock: String,
+    /// Store a made-up session at start if there is none.
+    pub signed_in: bool,
+    /// Scenario for `MockService::new`.
+    pub signin: &'static str,
+    /// EResult of the logon.
+    pub logon: i32,
+    /// Time until `In` or the failure.
+    pub logon_ms: u32,
+    /// EResult of a disconnect 2 s after `In`, or 0.
+    pub kick: i32,
+    /// `LogOff` clears `ActiveUser`, whoever owns the key.
+    pub wipe_user: bool,
+    /// Number of owned apps.
+    pub apps: u32,
+    pub lib: MockLibrary,
+    /// `LibraryChanged` in every step.
+    pub churn: bool,
 }
 
 impl MockSpec {
@@ -50,6 +95,15 @@ impl MockSpec {
             spin_pct: 0,
             tick_ms: None,
             stock: "fasteam-fake-steam.exe".to_owned(),
+            signed_in: false,
+            signin: SIGN_INS[0],
+            logon: 1,
+            logon_ms: 200,
+            kick: 0,
+            wipe_user: true,
+            apps: 0,
+            lib: MockLibrary::Ok,
+            churn: false,
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -60,7 +114,7 @@ impl MockSpec {
             match key {
                 "id" => spec.id = value.to_owned(),
                 "open_ms" => spec.open_ms = number(0, u32::MAX)?,
-                "refuse" => spec.refuse = number(0, Refusal::NoUser as u32)? as u16,
+                "refuse" => spec.refuse = number(0, Refusal::Signature as u32)? as u16,
                 "games" => spec.games = number(0, u32::MAX)?,
                 "step_hang_after" => spec.step_hang_after = Some(number(1, u32::MAX)?),
                 "close_hang" => spec.close_hang = number(0, 1)? == 1,
@@ -68,6 +122,25 @@ impl MockSpec {
                 "spin_pct" => spec.spin_pct = number(0, 100)?,
                 "tick_ms" => spec.tick_ms = Some(number(1, u32::MAX - 1)?), // MAX is INFINITE
                 "stock" => spec.stock = stock_name(value)?,
+                "signed_in" => spec.signed_in = number(0, 1)? == 1,
+                "signin" => {
+                    let known = SIGN_INS.into_iter().find(|name| *name == value);
+                    spec.signin = known.ok_or(())?;
+                }
+                "logon" => spec.logon = number(0, i32::MAX as u32)? as i32,
+                "logon_ms" => spec.logon_ms = number(0, u32::MAX)?,
+                "kick" => spec.kick = number(0, i32::MAX as u32)? as i32,
+                "wipe_user" => spec.wipe_user = number(0, 1)? == 1,
+                "apps" => spec.apps = number(0, MAX_APPS)?,
+                "lib" => {
+                    spec.lib = match value {
+                        "ok" => MockLibrary::Ok,
+                        "fail" => MockLibrary::Fail,
+                        "slow" => MockLibrary::Slow,
+                        _ => return Err(()),
+                    }
+                }
+                "churn" => spec.churn = number(0, 1)? == 1,
                 _ => return Err(()),
             }
         }
@@ -108,6 +181,7 @@ fn refusal(number: u16) -> Option<Refusal> {
         Refusal::IfaceClass,
         Refusal::MethodMissing,
         Refusal::NoUser,
+        Refusal::Signature,
     ]
     .into_iter()
     .find(|&r| r as u16 == number)
@@ -161,7 +235,11 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
         spec: spec.clone(),
         site: site.clone(),
         saved,
+        witness: Witness::default(),
         steps: 0,
+        session: Session::Out,
+        logon: Logon::Out,
+        logging_off: false,
         // Not zero, so that every page is really written.
         _ballast: std::hint::black_box(vec![1; spec.ballast_mb as usize * 1024 * 1024]),
         _spinner: (spec.spin_pct > 0).then(|| Spinner::start(spec.spin_pct)),
@@ -170,16 +248,80 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
     }))
 }
 
+/// How long a signed-in mock stays connected with the key `kick`.
+const KICK_AFTER: Duration = Duration::from_secs(2);
+/// Time per app with `lib=slow`.
+const SLOW_READ: Duration = Duration::from_millis(5);
+
+/// What the pretended sign-in does next.
+#[derive(Clone, Copy)]
+enum Session {
+    Out,
+    Connecting {
+        until: Instant,
+        account: u32,
+    },
+    In {
+        kick: Option<Instant>,
+    },
+    /// Reported once before `Out`, as the real core does.
+    Leaving,
+}
+
 struct MockCore {
     spec: MockSpec,
     site: Site,
     saved: Saved,
+    witness: Witness,
     steps: u32,
+    session: Session,
+    /// The state reported last.
+    logon: Logon,
+    logging_off: bool,
     _ballast: Vec<u8>,
     _spinner: Option<Spinner>,
     _lock: InstallLock,
     /// `!Send`, like the real core.
     _one_thread: PhantomData<*const ()>,
+}
+
+impl MockCore {
+    /// Moves the sign-in on and returns the state to report.
+    fn advance(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Logon {
+        let now = Instant::now();
+        match self.session {
+            Session::Out => Logon::Out,
+            Session::Connecting { until, .. } if now < until => Logon::Connecting,
+            Session::Connecting { account, .. } if self.spec.logon == 1 => {
+                let kick = (self.spec.kick != 0).then(|| now + KICK_AFTER);
+                self.session = Session::In { kick };
+                let key = &self.site.key;
+                if key.read().is_some_and(|r| r.pid == std::process::id()) {
+                    key.write_user(account);
+                }
+                on(CoreEvent::Connected);
+                Logon::In
+            }
+            Session::Connecting { .. } => {
+                self.session = Session::Out;
+                on(CoreEvent::ConnectFailed {
+                    result: self.spec.logon,
+                    retrying: Some(false),
+                });
+                Logon::Out
+            }
+            Session::In { kick: Some(at) } if now >= at => {
+                self.session = Session::Out;
+                on(CoreEvent::Disconnected(self.spec.kick));
+                Logon::Out
+            }
+            Session::In { .. } => Logon::In,
+            Session::Leaving => {
+                self.session = Session::Out;
+                Logon::Leaving
+            }
+        }
+    }
 }
 
 impl Core for MockCore {
@@ -188,13 +330,28 @@ impl Core for MockCore {
         Trust::Unknown
     }
 
+    fn signature_ms(&self) -> Option<u32> {
+        None
+    }
+
     fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError> {
         self.steps = self.steps.saturating_add(1);
         if self.spec.step_hang_after == Some(self.steps) {
             hang();
         }
+        if self.logging_off {
+            self.witness.look(&self.site.key);
+        }
         if self.steps == 1 {
             on(CoreEvent::Connected);
+        }
+        if self.spec.churn {
+            on(CoreEvent::LibraryChanged);
+        }
+        let logon = self.advance(on);
+        if logon != self.logon {
+            self.logon = logon;
+            on(CoreEvent::Logon(logon));
         }
         Ok(())
     }
@@ -204,17 +361,67 @@ impl Core for MockCore {
     }
 
     fn begin_log_off(&mut self) -> Result<(), CoreError> {
+        self.witness.look(&self.site.key);
+        if !matches!(self.session, Session::Out) {
+            self.session = Session::Leaving;
+        }
+        if self.spec.wipe_user {
+            self.site.key.write_user(0);
+        }
+        self.witness.look(&self.site.key);
+        self.logging_off = true;
         Ok(())
     }
 
-    fn close(self: Box<Self>) -> CloseReport {
+    fn can_sign_in(&self) -> bool {
+        true
+    }
+
+    fn log_on(&mut self, login: &Login) -> Result<i32, CoreError> {
+        self.witness = Witness::default();
+        self.logging_off = false;
+        self.session = Session::Connecting {
+            until: Instant::now() + Duration::from_millis(self.spec.logon_ms.into()),
+            account: login.steam_id as u32,
+        };
+        Ok(1)
+    }
+
+    fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError> {
+        out.clear();
+        if self.spec.lib == MockLibrary::Fail {
+            return Err(CoreError::Os {
+                op: "library",
+                code: ERROR_NOT_SUPPORTED,
+            });
+        }
+        if matches!(self.session, Session::In { .. }) {
+            out.extend((0..self.spec.apps).map(mock_app_id));
+        }
+        Ok(())
+    }
+
+    fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError> {
+        if self.spec.lib == MockLibrary::Slow {
+            std::thread::sleep(SLOW_READ);
+        }
+        Ok(mock_app(id, with))
+    }
+
+    #[cfg(feature = "attended")]
+    fn probe(&mut self, _account: Option<&std::ffi::CStr>) -> crate::Probe {
+        crate::Probe::default()
+    }
+
+    fn close(mut self: Box<Self>) -> CloseReport {
         if self.spec.close_hang {
             hang();
         }
-        let before = self.site.key.read();
+        self.witness.look(&self.site.key);
         // The real core does this even when another Steam owns the key by now.
         self.site.key.write_user(0);
-        let user_restored = self.site.key.repair(before, &self.saved, &self.site.stock);
+        let site = &self.site;
+        let user_restored = site.key.repair(&self.witness, &self.saved, &site.stock);
         CloseReport {
             pipe_released: true,
             shut_down: true,
@@ -279,6 +486,10 @@ mod tests {
         assert_eq!((s.games, s.step_hang_after, s.close_hang), (0, None, false));
         assert_eq!((s.ballast_mb, s.spin_pct, s.tick_ms), (0, 0, None));
         assert_eq!(s.stock, "fasteam-fake-steam.exe");
+        assert_eq!((s.signed_in, s.signin), (false, "ok"));
+        assert_eq!((s.logon, s.logon_ms, s.kick), (1, 200, 0));
+        assert_eq!((s.wipe_user, s.apps, s.churn), (true, 0, false));
+        assert_eq!(s.lib, MockLibrary::Ok);
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -287,7 +498,8 @@ mod tests {
     fn parse_every_key() {
         let s = MockSpec::parse(
             "open_ms=1,refuse=5,games=2,step_hang_after=3,close_hang=1,ballast_mb=64,\
-             spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z",
+             spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z,signed_in=1,signin=wrong-once,\
+             logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -295,6 +507,17 @@ mod tests {
         assert_eq!((s.close_hang, s.ballast_mb), (true, 64));
         assert_eq!((s.spin_pct, s.tick_ms), (6, Some(50)));
         assert_eq!(s.stock, "fake-2.exe");
+        assert_eq!((s.signed_in, s.signin), (true, "wrong-once"));
+        assert_eq!((s.logon, s.logon_ms, s.kick), (84, 7, 6));
+        assert_eq!((s.wipe_user, s.apps, s.churn), (false, 20_000, true));
+        assert_eq!(s.lib, MockLibrary::Slow);
+
+        for name in SIGN_INS {
+            let s = MockSpec::parse(&format!("id=a,signin={name}")).unwrap();
+            assert_eq!(s.signin, name);
+        }
+        let s = MockSpec::parse("id=a,lib=fail,refuse=9").unwrap();
+        assert_eq!((s.lib, s.refuse), (MockLibrary::Fail, 9));
     }
 
     #[test]
@@ -317,7 +540,17 @@ mod tests {
             "id=a,games=",
             "id=a,games=-1",
             "id=a,games=4294967296",
-            "id=a,refuse=9",
+            "id=a,refuse=10",
+            "id=a,signed_in=2",
+            "id=a,signin=",
+            "id=a,signin=Ok",
+            "id=a,logon=-1",
+            "id=a,logon=2147483648",
+            "id=a,kick=x",
+            "id=a,wipe_user=2",
+            "id=a,apps=20001",
+            "id=a,lib=no",
+            "id=a,churn=2",
             "id=a,close_hang=2",
             "id=a,spin_pct=101",
             "id=a,ballast_mb=4097",
@@ -373,7 +606,7 @@ mod tests {
 
     #[test]
     fn refusal_is_dirty_and_leaves_nothing_behind() {
-        for number in 1..=8u16 {
+        for number in 1..=9u16 {
             let (mode, site, _, _cleanup) = setup(&format!(",refuse={number}"));
             for _ in 0..2 {
                 let e = crate::open(&site, &mode).err().unwrap();
@@ -406,6 +639,149 @@ mod tests {
         assert!(core.close().user_restored);
         let after = site.key.read().unwrap();
         assert!(after.pid == steam.pid() && after.user == 42);
+    }
+
+    const ACCOUNT: u32 = 7;
+
+    fn log_on(core: &mut dyn Core) {
+        let login = Login {
+            steam_id: 0x0110_0001 << 32 | u64::from(ACCOUNT),
+            account: c"ab",
+            token: c"a.b.c",
+        };
+        assert!(core.can_sign_in());
+        assert_eq!(core.log_on(&login), Ok(1));
+    }
+
+    /// Steps until the state is `want` and returns everything reported on the way.
+    fn step_until(core: &mut dyn Core, want: Logon) -> Vec<String> {
+        let mut seen = Vec::new();
+        let start = Instant::now();
+        loop {
+            let mut state = None;
+            core.step(&mut |e| {
+                seen.push(match e {
+                    CoreEvent::Connected => "connected".to_owned(),
+                    CoreEvent::ConnectFailed { result, retrying } => {
+                        format!("failed {result} {retrying:?}")
+                    }
+                    CoreEvent::Disconnected(r) => format!("disconnected {r}"),
+                    CoreEvent::Logon(l) => {
+                        state = Some(l);
+                        l.code().to_owned()
+                    }
+                    CoreEvent::LibraryChanged => "library".to_owned(),
+                });
+            })
+            .unwrap();
+            if state == Some(want) {
+                return seen;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "stuck: {seen:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn sign_in_library_and_sign_out() {
+        let (mode, site, _, _cleanup) = setup(",logon_ms=50,apps=60");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        let mut ids = vec![1];
+        core.owned(&mut ids).unwrap();
+        assert!(ids.is_empty(), "nothing before the sign-in");
+
+        log_on(core.as_mut());
+        let seen = step_until(core.as_mut(), Logon::In);
+        assert_eq!(seen, ["connected", "connecting", "connected", "in"]);
+        assert!(site.key.read().unwrap().user == ACCOUNT);
+
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids.len(), 60);
+        let mut rows = 0;
+        for &id in &ids {
+            let read = core.read_app(id, &mut |row| {
+                assert!(row.id == id);
+                rows += 1;
+            });
+            assert!(read.is_ok());
+        }
+        assert_eq!(rows, 58);
+
+        core.begin_log_off().unwrap();
+        assert!(site.key.read().unwrap().user == 0);
+        assert_eq!(step_until(core.as_mut(), Logon::Out), ["leaving", "out"]);
+
+        // Again in the same process.
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        core.close();
+        let after = site.key.read().unwrap();
+        assert!(after.pid == 0 && after.user == 0);
+    }
+
+    #[test]
+    fn refused_and_kicked() {
+        let (mode, site, _, _cleanup) = setup(",logon_ms=0,logon=84");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        core.step(&mut |_| {}).unwrap();
+        log_on(core.as_mut());
+        let mut seen = Vec::new();
+        core.step(&mut |e| {
+            if let CoreEvent::ConnectFailed { result, retrying } = e {
+                seen.push((result, retrying));
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, [(84, Some(false))]);
+        assert!(site.key.read().unwrap().user == 0);
+
+        let (mode, site, _, _cleanup) = setup(",logon_ms=0,kick=6");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        log_on(core.as_mut());
+        let start = Instant::now();
+        step_until(core.as_mut(), Logon::In);
+        let seen = step_until(core.as_mut(), Logon::Out);
+        assert_eq!(seen, ["disconnected 6", "out"]);
+        assert!(start.elapsed() >= KICK_AFTER);
+    }
+
+    #[test]
+    fn churn_and_broken_libraries() {
+        let (mode, site, _, _cleanup) = setup(",logon_ms=0,churn=1,lib=fail,apps=5");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        for _ in 0..3 {
+            let mut changed = 0;
+            core.step(&mut |e| changed += u32::from(matches!(e, CoreEvent::LibraryChanged)))
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        assert!(core.owned(&mut Vec::new()).is_err());
+
+        let (mode, site, _, _cleanup) = setup(",lib=slow");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        let start = Instant::now();
+        assert_eq!(core.read_app(0, &mut |_| {}), Ok(AppRead::NoInfo));
+        assert!(start.elapsed() >= SLOW_READ);
+    }
+
+    #[test]
+    fn log_off_wipes_the_user_of_a_foreign_steam_and_close_gives_it_back() {
+        for (extra, wiped) in [("", true), (",wipe_user=0", false)] {
+            let (mode, site, stock, _cleanup) = setup(&format!(",logon_ms=0{extra}"));
+            let mut core = crate::open(&site, &mode).ok().unwrap();
+            log_on(core.as_mut());
+            step_until(core.as_mut(), Logon::In);
+            let steam = FakeProcess::start(&stock);
+            assert!(site.key.write_pid(steam.pid()) && site.key.write_user(42));
+            core.begin_log_off().unwrap();
+            assert_eq!(site.key.read().unwrap().user == 0, wiped);
+            step_until(core.as_mut(), Logon::Out);
+            assert!(core.close().user_restored);
+            let after = site.key.read().unwrap();
+            assert!(after.pid == steam.pid() && after.user == 42);
+        }
     }
 
     #[test]

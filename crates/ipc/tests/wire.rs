@@ -3,10 +3,15 @@ use std::io::{self, Cursor, ErrorKind, Read, Write};
 use fasteam_ipc::*;
 
 const HELLO_GOLDEN: [u8; 15] = [
-    0x0B, 0x00, 0x01, 0x00, 0x01, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
+    0x0B, 0x00, 0x01, 0x00, 0x02, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
 ];
 const STATE_GOLDEN: [u8; 12] = [
     0x08, 0x00, 0x02, 0x00, 0x03, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00,
+];
+
+const ROWS_GOLDEN: [u8; 31] = [
+    0x1B, 0x00, 0x08, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x5A, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x04, 0x03, 0x02, 0x01, 0x02, 0x05, 0x41, 0x62, 0x61, 0x2E, 0x6A, 0x70, 0x67,
 ];
 
 /// Every variant with every enum value at least once.
@@ -43,13 +48,89 @@ fn host_messages() -> Vec<HostMsg> {
     all.extend((0..3).map(|v| {
         HostMsg::State(Snapshot {
             trust: Trust::from_u8(v).unwrap(),
+            ..start
+        })
+    }));
+    all.extend((0..4).map(|v| {
+        HostMsg::State(Snapshot {
             logon: Logon::from_u8(v).unwrap(),
             ..start
         })
     }));
     all.extend((0..2).map(|v| HostMsg::Denied(Denial::from_u8(v).unwrap())));
-    all.extend((0..2).map(|v| HostMsg::Bye(ByeReason::from_u8(v).unwrap())));
+    all.extend((0..3).map(|v| HostMsg::Bye(ByeReason::from_u8(v).unwrap())));
+    all.extend((0..9).map(|v| {
+        HostMsg::Auth(AuthView {
+            stage: Stage::from_u8(v).unwrap(),
+            ways: v,
+            ..no_view()
+        })
+    }));
+    all.extend((0..20).map(|v| {
+        HostMsg::Auth(AuthView {
+            note: Note::from_u8(v).unwrap(),
+            code: -i32::from(v),
+            ..no_view()
+        })
+    }));
+    all.push(HostMsg::Auth(longest_view()));
+    all.push(HostMsg::LibStart);
+    all.push(HostMsg::Rows(ROWS_GOLDEN[4..].to_vec()));
+    all.push(HostMsg::Rows(
+        [&ROWS_GOLDEN[4..], &ROWS_GOLDEN[4..]].concat(),
+    ));
+    all.push(HostMsg::LibEnd {
+        count: u32::MAX,
+        unknown: 7,
+        utc_offset_min: i16::MIN,
+    });
+    all.extend((0..3).map(|v| HostMsg::LibNone(LibGap::from_u8(v).unwrap())));
     all
+}
+
+fn no_view() -> AuthView {
+    AuthView {
+        attempt: 0,
+        stage: Stage::Unknown,
+        note: Note::None,
+        code: 0,
+        ways: 0,
+        seen: false,
+        expires_days: -1,
+        url: String::new(),
+        hint: String::new(),
+        account: String::new(),
+    }
+}
+
+/// Every text at its limit.
+fn longest_view() -> AuthView {
+    AuthView {
+        attempt: u32::MAX,
+        code: i32::MIN,
+        ways: WAY_EMAIL_CODE | WAY_APP_CODE | WAY_PHONE | WAY_EMAIL_LINK,
+        seen: true,
+        expires_days: i16::MAX,
+        url: "u".repeat(200),
+        hint: "\u{e9}".repeat(32),
+        account: "a".repeat(64),
+        ..no_view()
+    }
+}
+
+fn password(account: &str, password: &str) -> UiMsg {
+    UiMsg::StartPassword {
+        account: account.to_owned(),
+        password: Secret::from_vec(password.into()),
+    }
+}
+
+fn code(kind: CodeKind, code: &str) -> UiMsg {
+    UiMsg::GuardCode {
+        attempt: 7,
+        kind,
+        code: Secret::from_vec(code.into()),
+    }
 }
 
 fn ui_messages() -> Vec<UiMsg> {
@@ -64,6 +145,15 @@ fn ui_messages() -> Vec<UiMsg> {
         },
         UiMsg::Resume,
         UiMsg::Quit,
+        UiMsg::StartQr,
+        password("a", "p"),
+        password(&"a".repeat(64), &"\u{20ac}".repeat(81)),
+        password(&"\u{e9}".repeat(32), &"p".repeat(245)),
+        code(CodeKind::Email, "0"),
+        code(CodeKind::App, "0123456789ABCXYZ"),
+        UiMsg::CancelSignIn { attempt: u32::MAX },
+        UiMsg::SignOut,
+        UiMsg::UseSaved,
     ]
 }
 
@@ -153,7 +243,7 @@ fn every_message_round_trips() {
 #[test]
 fn golden_vectors() {
     let hello = HostMsg::Hello {
-        proto: 1,
+        proto: 2,
         build: 0x1122_3344_5566_7788,
         mock: true,
     };
@@ -170,6 +260,224 @@ fn golden_vectors() {
     });
     assert_eq!(host_bytes(&state), STATE_GOLDEN);
     assert_eq!(read_host(&mut &STATE_GOLDEN[..]).unwrap(), Some(state));
+}
+
+/// Spaces are only for reading.
+fn hex(text: &str) -> Vec<u8> {
+    text.split_whitespace()
+        .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn golden_vectors_of_the_sign_in_and_the_library() {
+    let qr = AuthView {
+        attempt: 7,
+        stage: Stage::Qr,
+        url: "https://s.team/q/1/2".to_owned(),
+        ..no_view()
+    };
+    let guard = AuthView {
+        attempt: 9,
+        stage: Stage::Guard,
+        note: Note::BadCode,
+        code: 88,
+        ways: WAY_APP_CODE | WAY_PHONE,
+        seen: true,
+        ..no_view()
+    };
+    let end = HostMsg::LibEnd {
+        count: 1,
+        unknown: 0,
+        utc_offset_min: -300,
+    };
+    for (msg, want) in [
+        (
+            HostMsg::Auth(qr),
+            "25 00 06 00 07 00 00 00 03 00 00 00 00 00 00 00 FF FF 14 68 74 74 70 73 3A 2F 2F 73 \
+             2E 74 65 61 6D 2F 71 2F 31 2F 32 00 00",
+        ),
+        (
+            HostMsg::Auth(guard),
+            "11 00 06 00 09 00 00 00 04 02 58 00 00 00 06 01 FF FF 00 00 00",
+        ),
+        (end, "0A 00 09 00 01 00 00 00 00 00 00 00 D4 FE"),
+        (HostMsg::LibNone(LibGap::Unavailable), "01 00 0A 00 02"),
+        (HostMsg::LibStart, "00 00 07 00"),
+    ] {
+        let want = hex(want);
+        assert_eq!(host_bytes(&msg), want);
+        assert_eq!(read_host(&mut &want[..]).unwrap(), Some(msg));
+    }
+    for (msg, want) in [
+        (password("ab", "c d"), "07 00 85 00 02 61 62 03 63 20 64"),
+        (
+            code(CodeKind::App, "AB12C"),
+            "0B 00 86 00 07 00 00 00 03 05 41 42 31 32 43",
+        ),
+        (
+            UiMsg::CancelSignIn { attempt: 7 },
+            "04 00 87 00 07 00 00 00",
+        ),
+        (UiMsg::StartQr, "00 00 84 00"),
+        (UiMsg::SignOut, "00 00 88 00"),
+        (UiMsg::UseSaved, "00 00 89 00"),
+    ] {
+        let want = hex(want);
+        assert_eq!(ui_bytes(&msg), want);
+        assert_eq!(read_ui(&mut &want[..]).unwrap(), Some(msg));
+    }
+}
+
+fn frame(kind: u8, body: &[u8]) -> Vec<u8> {
+    let len = (body.len() as u16).to_le_bytes();
+    [&[len[0], len[1], kind, 0], body].concat()
+}
+
+/// A length byte, then the text.
+fn str8(text: &[u8]) -> Vec<u8> {
+    [&[text.len() as u8], text].concat()
+}
+
+#[test]
+fn text_limits_hold_for_the_writer() {
+    let long = |n| "a".repeat(n);
+    let view = longest_view;
+    let bad_host = [
+        AuthView {
+            url: long(201),
+            ..view()
+        },
+        AuthView {
+            url: long(300),
+            ..view()
+        },
+        AuthView {
+            url: "\u{e9}".to_owned(),
+            ..view()
+        },
+        AuthView {
+            hint: long(65),
+            ..view()
+        },
+        AuthView {
+            account: long(65),
+            ..view()
+        },
+        AuthView { ways: 16, ..view() },
+    ];
+    for msg in bad_host.into_iter().map(HostMsg::Auth) {
+        refused(|out| write_host(out, &msg));
+    }
+    for body in [vec![], vec![0; 19], vec![0; MAX_BODY + 1]] {
+        refused(|out| write_host(out, &HostMsg::Rows(body.clone())));
+    }
+    for msg in [
+        password("", "p"),
+        password("a", ""),
+        password(&long(65), "p"),
+        password("a", &long(246)),
+        password("a", &long(5000)),
+        code(CodeKind::App, ""),
+        code(CodeKind::App, &long(17).to_uppercase()),
+        code(CodeKind::App, "ab12c"),
+        code(CodeKind::App, "A B"),
+    ] {
+        refused(|out| write_ui(out, &msg));
+    }
+    let not_text = UiMsg::StartPassword {
+        account: "a".to_owned(),
+        password: Secret::from_vec(vec![0xff]),
+    };
+    refused(|out| write_ui(out, &not_text));
+}
+
+/// An error, no output, and nothing about the content in the error.
+fn refused(write: impl Fn(&mut Vec<u8>) -> io::Result<()>) {
+    let mut out = Vec::new();
+    let error = write(&mut out).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidInput);
+    assert!(error.get_ref().is_none(), "carries a text");
+    assert!(out.is_empty());
+}
+
+#[test]
+fn text_limits_hold_for_the_reader() {
+    let auth = |url: &[u8], hint: &[u8], account: &[u8]| {
+        let fixed = [0; 14];
+        frame(
+            0x06,
+            &[&fixed[..], &str8(url), &str8(hint), &str8(account)].concat(),
+        )
+    };
+    assert!(!host_rejects(&auth(&[b'u'; 200], &[b'h'; 64], &[b'a'; 64])));
+    assert!(host_rejects(&auth(&[b'u'; 201], b"", b"")));
+    assert!(host_rejects(&auth("\u{e9}".as_bytes(), b"", b"")));
+    assert!(host_rejects(&auth(b"", &[b'h'; 65], b"")));
+    assert!(host_rejects(&auth(b"", &[0xff], b"")));
+    assert!(host_rejects(&auth(b"", b"", &[b'a'; 65])));
+
+    let password =
+        |account: &[u8], password: &[u8]| frame(0x85, &[str8(account), str8(password)].concat());
+    assert!(!ui_rejects(&password(&[b'a'; 64], &[b'p'; 245])));
+    assert!(ui_rejects(&password(b"", b"pp")));
+    assert!(ui_rejects(&password(b"aa", b"")));
+    assert!(ui_rejects(&password(&[b'a'; 65], b"p")));
+    assert!(ui_rejects(&password(b"a", &[b'p'; 246])));
+    assert!(ui_rejects(&password(b"a", &[0xff])));
+    assert!(ui_rejects(&password(&[0xff], b"p")));
+
+    let code =
+        |kind: u8, code: &[u8]| frame(0x86, &[&[7, 0, 0, 0, kind], &str8(code)[..]].concat());
+    assert!(!ui_rejects(&code(3, &[b'Z'; 16])));
+    assert!(ui_rejects(&code(3, b"")));
+    assert!(ui_rejects(&code(3, &[b'Z'; 17])));
+    for kind in [0, 1, 4, 255] {
+        assert!(ui_rejects(&code(kind, b"AB12C")), "kind {kind}");
+    }
+    for byte in 0..=u8::MAX {
+        let good = byte.is_ascii_digit() || byte.is_ascii_uppercase();
+        assert_eq!(ui_rejects(&code(2, &[byte])), !good, "byte {byte}");
+    }
+
+    // A text that says it is longer than the rest of the body.
+    assert!(ui_rejects(&frame(0x85, &[1, b'a', 3, b'p', b'p'])));
+}
+
+#[test]
+fn debug_shows_no_content() {
+    let marks = ["ACCNT", "PASSW", "C0DE", "https", "example", "GAME"];
+    let view = AuthView {
+        note: Note::BadCode,
+        url: marks[3].to_owned(),
+        hint: marks[4].to_owned(),
+        account: marks[0].to_owned(),
+        attempt: 98765,
+        ..no_view()
+    };
+    assert_eq!(
+        format!("{view:?}"),
+        "AuthView { stage: Unknown, note: BadCode, .. }"
+    );
+    let mut row = ROWS_GOLDEN[4..].to_vec();
+    row[18] = 4; // length of the name
+    row.splice(20..22, *b"GAME");
+    let texts = [
+        format!("{:?}", HostMsg::Auth(view)),
+        format!("{:?}", HostMsg::Rows(row)),
+        format!("{:?}", password(marks[0], marks[1])),
+        format!("{:?}", code(CodeKind::App, marks[2])),
+    ];
+    assert_eq!(texts, ["Auth", "Rows", "StartPassword", "GuardCode"]);
+
+    for msg in host_messages() {
+        let text = format!("{msg:?}");
+        assert!(text.bytes().all(|b| b.is_ascii_alphabetic()), "{text}");
+    }
+    for msg in ui_messages() {
+        let text = format!("{msg:?}");
+        assert!(text.bytes().all(|b| b.is_ascii_alphabetic()), "{text}");
+    }
 }
 
 #[test]
@@ -209,8 +517,11 @@ fn random_buffers_never_panic() {
         let z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     };
-    let kinds = [0x01, 0x02, 0x03, 0x04, 0x05, 0x81, 0x82, 0x83];
-    let lengths = [11, 8, 0, 1, 1, 10, 0, 0];
+    let kinds = [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x81, 0x82, 0x83, 0x84, 0x85,
+        0x86, 0x87, 0x88, 0x89,
+    ];
+    let lengths = [11, 8, 0, 1, 1, 17, 0, 20, 10, 1, 10, 0, 0, 0, 4, 7, 4, 0, 0];
     let mut decoded = 0;
 
     for i in 0..100_000 {
@@ -219,18 +530,20 @@ fn random_buffers_never_panic() {
         // Pure noise almost never passes the header check, so give half of the
         // buffers a valid header.
         if i % 2 == 0 && buf.len() >= 4 {
-            let pick = (next() % 8) as usize;
+            let pick = (next() % kinds.len() as u64) as usize;
             buf[..4].copy_from_slice(&[lengths[pick], 0, kinds[pick], 0]);
         }
 
         let mut r = &buf[..];
         while let Ok(Some(m)) = read_host(&mut r) {
-            assert_eq!(read_host(&mut &host_bytes(&m)[..]).unwrap(), Some(m));
+            let again = read_host(&mut &host_bytes(&m)[..]).unwrap();
+            assert_eq!(again, Some(m));
             decoded += 1;
         }
         let mut r = &buf[..];
         while let Ok(Some(m)) = read_ui(&mut r) {
-            assert_eq!(read_ui(&mut &ui_bytes(&m)[..]).unwrap(), Some(m));
+            let again = read_ui(&mut &ui_bytes(&m)[..]).unwrap();
+            assert_eq!(again, Some(m));
             decoded += 1;
         }
     }
@@ -242,6 +555,11 @@ fn bad_lengths_are_rejected() {
     for good in host_messages().iter().map(host_bytes) {
         for len in 0..=u16::MAX {
             if usize::from(len) == good.len() - 4 {
+                continue;
+            }
+            // Fewer or more rows are valid, too. `rows_cut_at_every_byte_are_malformed` covers
+            // the lengths in between.
+            if good[2] == 0x08 && (20..=4096).contains(&len) {
                 continue;
             }
             // Enough bytes follow, so only the length itself can be the reason.
@@ -275,13 +593,13 @@ fn a_bad_header_is_rejected_without_reading_the_body() {
 #[test]
 fn unknown_kinds_and_the_wrong_direction_are_rejected() {
     for kind in 0..=u8::MAX {
-        for len in [0, 1, 8, 10, 11] {
+        for len in [0, 1, 4, 7, 8, 10, 11, 17, 20] {
             let mut frame = vec![len, 0, kind, 0];
             frame.resize(4 + usize::from(len), 0);
-            if !(0x01..=0x05).contains(&kind) {
+            if !(0x01..=0x0A).contains(&kind) {
                 assert!(host_rejects(&frame), "host kind {kind:#x}");
             }
-            if !(0x81..=0x83).contains(&kind) {
+            if !(0x81..=0x89).contains(&kind) {
                 assert!(ui_rejects(&frame), "ui kind {kind:#x}");
             }
         }
@@ -294,15 +612,25 @@ fn bad_enum_values_and_bools_are_rejected() {
     let hello = host_bytes(&host_messages()[0]);
     let denied = host_bytes(&HostMsg::Denied(Denial::GamesRunning));
     let bye = host_bytes(&HostMsg::Bye(ByeReason::Quit));
+    let auth = host_bytes(&HostMsg::Auth(no_view()));
+    let none = host_bytes(&HostMsg::LibNone(LibGap::Reading));
+    let row = ROWS_GOLDEN.to_vec();
     // Frame, offset of the value in it, number of valid values.
     let cases = [
         (&state, 4, 4),
         (&state, 5, 6),
         (&state, 8, 3),
-        (&state, 9, 3),
+        (&state, 9, 4),
         (&hello, 14, 2),
         (&denied, 4, 2),
-        (&bye, 4, 2),
+        (&bye, 4, 3),
+        (&auth, 8, 9),   // stage
+        (&auth, 9, 20),  // note
+        (&auth, 14, 16), // ways
+        (&auth, 15, 2),  // seen
+        (&none, 4, 3),
+        (&row, 8, 5),  // kind
+        (&row, 9, 32), // flags
     ];
     for (good, at, valid) in cases {
         for v in 0..=u8::MAX {
@@ -348,14 +676,16 @@ fn frames_split_anywhere_still_decode() {
     for m in host_messages() {
         let frame = host_bytes(&m);
         for at in 0..=frame.len() {
-            assert_eq!(read_host(&mut Split::new(&frame, at)).unwrap(), Some(m));
+            let read = read_host(&mut Split::new(&frame, at)).unwrap();
+            assert_eq!(read.as_ref(), Some(&m));
         }
         assert_eq!(read_host(&mut OneByte(&frame)).unwrap(), Some(m));
     }
     for m in ui_messages() {
         let frame = ui_bytes(&m);
         for at in 0..=frame.len() {
-            assert_eq!(read_ui(&mut Split::new(&frame, at)).unwrap(), Some(m));
+            let read = read_ui(&mut Split::new(&frame, at)).unwrap();
+            assert_eq!(read.as_ref(), Some(&m));
         }
         assert_eq!(read_ui(&mut OneByte(&frame)).unwrap(), Some(m));
     }

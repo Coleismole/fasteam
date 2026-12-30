@@ -1,4 +1,4 @@
-//! The limits of SPEC 9.3 and the comparison against them.
+//! The limits of SPEC 9.3 (Phase 1) and 10.3 (Phase 2), and the comparison against them.
 //!
 //! Raising a number here needs a reviewed reason. A missed real budget is reported, not raised.
 
@@ -25,16 +25,24 @@ pub enum Scenario {
     Tray,
     UiOpen,
     UiClosed,
+    InTray,
+    LibOpen,
+    LibClosed,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 3] = [Scenario::Tray, Scenario::UiOpen, Scenario::UiClosed];
+    /// The scenarios of one host lifetime, in order.
+    pub const SIGNED_OUT: [Scenario; 3] = [Scenario::Tray, Scenario::UiOpen, Scenario::UiClosed];
+    pub const SIGNED_IN: [Scenario; 3] = [Scenario::InTray, Scenario::LibOpen, Scenario::LibClosed];
 
     pub fn name(self) -> &'static str {
         match self {
             Scenario::Tray => "tray",
             Scenario::UiOpen => "ui-open",
             Scenario::UiClosed => "ui-closed",
+            Scenario::InTray => "in-tray",
+            Scenario::LibOpen => "lib-open",
+            Scenario::LibClosed => "lib-closed",
         }
     }
 }
@@ -95,7 +103,7 @@ const MOCK_SWITCHES: f64 = 5.0;
 
 pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
     match (core, scenario) {
-        (CoreKind::Mock, Scenario::Tray) => Limits {
+        (CoreKind::Mock, Scenario::Tray | Scenario::InTray) => Limits {
             private_mb: 5.0,
             commit_mb: 8.0,
             cpu_pct: Some(0.10),
@@ -103,7 +111,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             switches_all: Some(MOCK_SWITCHES),
             wakes_loop: Some(1.0),
         },
-        (CoreKind::Mock, Scenario::UiOpen) => Limits {
+        (CoreKind::Mock, Scenario::UiOpen | Scenario::LibOpen) => Limits {
             private_mb: 20.0,
             commit_mb: 28.0,
             cpu_pct: Some(0.20),
@@ -111,7 +119,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             switches_all: None,
             wakes_loop: None,
         },
-        (CoreKind::Mock, Scenario::UiClosed) => Limits {
+        (CoreKind::Mock, Scenario::UiClosed | Scenario::LibClosed) => Limits {
             private_mb: 6.0,
             commit_mb: 9.0,
             cpu_pct: Some(0.10),
@@ -121,7 +129,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
         },
         // fs-core also blocks inside Valve's code. Those switches are not ours, so only the loop
         // counter has a limit here.
-        (CoreKind::Real, Scenario::Tray) => Limits {
+        (CoreKind::Real, Scenario::Tray | Scenario::InTray) => Limits {
             private_mb: 100.0,
             commit_mb: 150.0,
             cpu_pct: Some(0.5),
@@ -129,7 +137,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             switches_all: None,
             wakes_loop: Some(1.0),
         },
-        (CoreKind::Real, Scenario::UiOpen | Scenario::UiClosed) => Limits {
+        (CoreKind::Real, _) => Limits {
             private_mb: 100.0,
             commit_mb: 150.0,
             cpu_pct: None,
@@ -169,6 +177,12 @@ pub fn judge(core: CoreKind, limits: &Limits, t: &Totals) -> Vec<Metric> {
 mod tests {
     use super::*;
 
+    fn all() -> impl Iterator<Item = Scenario> {
+        [Scenario::SIGNED_OUT, Scenario::SIGNED_IN]
+            .into_iter()
+            .flatten()
+    }
+
     const GOOD: Totals = Totals {
         private_mb: 1.0,
         commit_mb: 1.4,
@@ -185,7 +199,7 @@ mod tests {
     fn mock_budgets_leave_room_for_the_core() {
         const VALVE_PRIVATE_MB: f64 = 40.6;
         const VALVE_COMMIT_MB: f64 = 97.7;
-        for scenario in Scenario::ALL {
+        for scenario in all() {
             let mock = limits(CoreKind::Mock, scenario);
             let real = limits(CoreKind::Real, scenario);
             assert_eq!((real.private_mb, real.commit_mb), (100.0, 150.0));
@@ -216,7 +230,7 @@ mod tests {
     /// The loop counter is the budget, both switch counters are guards. Any of them is enough.
     #[test]
     fn wake_limits() {
-        for scenario in [Scenario::Tray, Scenario::UiClosed] {
+        for scenario in all().filter(|s| ![Scenario::UiOpen, Scenario::LibOpen].contains(s)) {
             let l = limits(CoreKind::Mock, scenario);
             let judge = |wakes_loop, wakes_threads, switches_all| {
                 let t = Totals {
@@ -234,28 +248,34 @@ mod tests {
             assert_eq!(judge(0.9, 0.9, 5.1), [Metric::Wakes]);
         }
         // With the window open the wakes are only reported.
-        let open = limits(CoreKind::Mock, Scenario::UiOpen);
         let busy = Totals {
             wakes_loop: 50.0,
             wakes_threads: 50.0,
             switches_all: 50.0,
             ..GOOD
         };
-        assert_eq!(super::judge(CoreKind::Mock, &open, &busy), []);
+        for scenario in [Scenario::UiOpen, Scenario::LibOpen] {
+            let open = limits(CoreKind::Mock, scenario);
+            assert_eq!(super::judge(CoreKind::Mock, &open, &busy), []);
+        }
     }
 
     #[test]
     fn real_core_rules() {
-        let tray = limits(CoreKind::Real, Scenario::Tray);
         let at_limit = Totals {
             cpu_pct_cycles: 0.5,
             wakes_threads: 50.0,
             switches_all: 50.0,
             ..GOOD
         };
-        assert_eq!(judge(CoreKind::Real, &tray, &at_limit), [Metric::Cpu]);
-        let open = limits(CoreKind::Real, Scenario::UiOpen);
-        assert_eq!(judge(CoreKind::Real, &open, &at_limit), []);
+        for scenario in all() {
+            let l = limits(CoreKind::Real, scenario);
+            let expected: &[Metric] = match scenario {
+                Scenario::Tray | Scenario::InTray => &[Metric::Cpu],
+                _ => &[],
+            };
+            assert_eq!(judge(CoreKind::Real, &l, &at_limit), expected);
+        }
     }
 
     #[test]

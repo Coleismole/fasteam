@@ -1,190 +1,61 @@
-//! `fasteam-ui.exe`: shows the state of the host and passes on the two buttons.
+//! `fasteam-ui.exe`: shows the state of the host, the sign-in and the library.
 //!
 //! The host starts this process with a pipe on stdin and stdout. Nothing else may print.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod covers;
+mod fonts;
+mod library;
+mod link;
+#[cfg(test)]
+mod tests;
+mod text;
+mod view;
+
+use std::cell::{OnceCell, RefCell};
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 use std::thread;
 
-use fasteam_ipc::{
-    read_host, write_ui, CoreState, Denial, HostMsg, ParkReason, ReadError, Snapshot, Trust, UiMsg,
-    BUILD_ID, PROTO,
+use fasteam_ipc::{Secret, UiMsg};
+use fasteam_log::{log, Os, Proc};
+use qrcode::{Color, EcLevel, QrCode};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, ModelRc, PlatformError, Rgb8Pixel, Rgba8Pixel,
+    SharedPixelBuffer, SharedString,
 };
-use fasteam_log::{log, Code, Os, Proc};
-use slint::{CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Weak};
+
+use covers::Covers;
+use library::{Filter, Games, Show, Sort, Table};
+use link::{Event, Link};
+use view::{Offer, State};
+
+slint::slint! {
+    #[edition = "1.19"]
+    export { GameRow, Library, Main, MainWindow, Page, Palette, SignIn } from "ui/main.slint";
+}
 
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_MISMATCH: u8 = 4;
 
+/// Sign-in by password against the real service is not proven yet, so only a mock and the attended
+/// build show it.
+const PASSWORD_SIGN_IN: bool = cfg!(feature = "attended");
+
+/// Limits of a message to the host, in bytes.
+const MAX_ACCOUNT: usize = 64;
+const MAX_PASSWORD: usize = 245;
+const MAX_CODE: usize = 16;
+
 /// Set before the event loop is asked to end.
 static EXIT: AtomicU8 = AtomicU8::new(0);
 
-slint::slint! {
-    #[edition = "1.19"]
-    import { AboutSlint, Button, TabWidget } from "std-widgets.slint";
-
-    export component MainWindow inherits Window {
-        in property <image> app-icon;
-        in property <string> app-title;
-        in property <string> status-tab;
-        in property <string> about-tab;
-        in property <string> version-text;
-        in property <string> notice-text;
-        in property <string> test-text;
-        in property <string> resume-text;
-        in property <string> quit-text;
-        in property <string> restart-text;
-
-        in property <bool> mock;
-        in property <string> state-text;
-        in property <string> detail-text;
-        in property <bool> can-resume;
-        // The host is gone, so only a restart makes sense.
-        in property <bool> lost;
-
-        callback resume();
-        callback quit();
-        callback restart();
-
-        title: app-title;
-        icon: app-icon;
-        min-width: 480px;
-        max-width: 480px;
-        min-height: 320px;
-        max-height: 320px;
-
-        VerticalLayout {
-            if mock: Rectangle {
-                height: 26px;
-                background: #b45309;
-                Text {
-                    text: test-text;
-                    color: white;
-                    font-weight: 700;
-                    accessible-role: text;
-                }
-            }
-            TabWidget {
-                Tab {
-                    title: status-tab;
-                    VerticalLayout {
-                        padding: 20px;
-                        spacing: 10px;
-                        Text {
-                            text: state-text;
-                            font-size: 18px;
-                            font-weight: 600;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: detail-text;
-                            wrap: word-wrap;
-                            vertical-stretch: 1;
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: end;
-                            if can-resume && !lost: Button {
-                                text: resume-text;
-                                primary: true;
-                                clicked => { root.resume(); }
-                                init => { self.focus(); }
-                            }
-                            if lost: Button {
-                                text: restart-text;
-                                primary: true;
-                                clicked => { root.restart(); }
-                                init => { self.focus(); }
-                            }
-                            if !lost: Button {
-                                text: quit-text;
-                                clicked => { root.quit(); }
-                            }
-                        }
-                    }
-                }
-                Tab {
-                    title: about-tab;
-                    VerticalLayout {
-                        padding: 16px;
-                        spacing: 4px;
-                        alignment: start;
-                        Text {
-                            text: app-title;
-                            font-size: 18px;
-                            font-weight: 600;
-                        }
-                        Text { text: version-text; }
-                        Text {
-                            text: notice-text;
-                            wrap: word-wrap;
-                        }
-                        AboutSlint { }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// All text of the window.
-mod text {
-    pub const TITLE: &str = "fasteam";
-    pub const STATUS_TAB: &str = "Status";
-    pub const ABOUT_TAB: &str = "About";
-    pub const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
-    pub const NOTICE: &str = "Unofficial. Not affiliated with or endorsed by Valve.";
-    pub const TEST_MODE: &str = "TEST MODE";
-    pub const RESUME: &str = "Resume";
-    pub const QUIT: &str = "Quit";
-    pub const RESTART: &str = "Restart";
-
-    pub const STARTING: &str = "Starting Steam core";
-    pub const READY: &str = "Steam core running, not signed in";
-    pub const WAITING_FOR_GAME: &str = "Waiting for a running game to close";
-    pub const STOPPING: &str = "Closing Steam core";
-    pub const STOCK_STEAM: &str =
-        "Paused because Steam was opened. Close Steam, then choose Resume";
-    pub const NO_INSTALL: &str = "Steam is not installed for this user";
-    pub const REFUSED: &str = "This Steam version is not supported";
-    pub const BUSY: &str = "Another user or program is using this Steam install";
-    pub const FAILED: &str = "The core could not start";
-    pub const LOST: &str = "The core has stopped";
-
-    pub const TRUST_TESTED: &str = "This Steam version was tested with fasteam.";
-    pub const TRUST_COMPATIBLE: &str =
-        "This Steam version is new to fasteam but passed all checks.";
-    pub const DENIED_GAME: &str = "A game is running. Close it first, then quit.";
-    pub const DENIED_NOW: &str = "That is not possible right now.";
-    pub const RESTART_FAILED: &str = "fasteam could not be started.";
-}
-
-fn state_text(s: &Snapshot) -> String {
-    let with_code = |text: &str| format!("{text} (code {})", s.detail);
-    match s.state {
-        CoreState::Starting => text::STARTING.into(),
-        CoreState::Ready => text::READY.into(),
-        CoreState::Stopping if s.games > 0 => text::WAITING_FOR_GAME.into(),
-        CoreState::Stopping => text::STOPPING.into(),
-        CoreState::Parked => match s.park {
-            ParkReason::StockSteam => text::STOCK_STEAM.into(),
-            ParkReason::NoInstall => text::NO_INSTALL.into(),
-            ParkReason::Refused => with_code(text::REFUSED),
-            ParkReason::Busy => text::BUSY.into(),
-            ParkReason::Failed | ParkReason::None => with_code(text::FAILED),
-        },
-    }
-}
-
-fn detail_text(s: &Snapshot) -> &'static str {
-    match (s.state, s.trust) {
-        (CoreState::Ready, Trust::Tested) => text::TRUST_TESTED,
-        (CoreState::Ready, Trust::Compatible) => text::TRUST_COMPATIBLE,
-        _ => "",
-    }
+thread_local! {
+    /// Set on the UI thread only, so that the other threads can reach it through the event loop.
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
 }
 
 struct Args {
@@ -223,8 +94,16 @@ fn main() -> ExitCode {
         };
     }
     fasteam_log::init(Proc::Ui, args.instance.as_deref());
+    // The benchmark tool looks for this name to keep the attended build out of the package.
+    #[cfg(feature = "attended")]
+    log!(Warn, "ui.attended");
     match run(args.instance) {
         Ok(()) => {
+            APP.with(|app| {
+                if let Some(app) = app.get() {
+                    app.games.covers().stop();
+                }
+            });
             let code = EXIT.load(SeqCst);
             log!(Info, "ui.end", code = Os(code.into()));
             // Not a return: the reader thread may still wait on stdin.
@@ -237,44 +116,377 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(instance: Option<String>) -> Result<(), slint::PlatformError> {
-    let window = MainWindow::new()?;
-    window.set_app_icon(app_icon());
-    window.set_app_title(text::TITLE.into());
-    window.set_status_tab(text::STATUS_TAB.into());
-    window.set_about_tab(text::ABOUT_TAB.into());
-    window.set_version_text(text::VERSION.into());
-    window.set_notice_text(text::NOTICE.into());
-    window.set_test_text(text::TEST_MODE.into());
-    window.set_resume_text(text::RESUME.into());
-    window.set_quit_text(text::QUIT.into());
-    window.set_restart_text(text::RESTART.into());
+fn run(instance: Option<String>) -> Result<(), PlatformError> {
+    let failed = |e: io::Error| PlatformError::from(e.to_string());
+    // A test window must never contact anybody.
+    let fetch = instance.is_none().then(covers::download);
+    let folder = fasteam_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
+    let covers = Covers::new(folder, fetch, |done| {
+        to_window(move |app| {
+            let id = done.id;
+            app.games.covers().finished(done);
+            app.games.cover_changed(id);
+        });
+    });
+    let app = App::new(Link::stdout().map_err(failed)?, covers, instance)?;
+    APP.with(|slot| slot.set(app).is_ok());
 
-    window.on_resume(|| send(UiMsg::Resume));
-    window.on_quit(|| send(UiMsg::Quit));
-    window.on_restart({
-        let window = window.as_weak();
-        move || match start_host(instance.as_deref()) {
-            Ok(()) => end(0),
-            Err(_) => {
-                if let Some(window) = window.upgrade() {
-                    window.set_detail_text(text::RESTART_FAILED.into());
+    thread::Builder::new()
+        .name("fs-win-rx".to_owned())
+        .spawn(|| {
+            link::read_loop(&mut io::stdin().lock(), |event| {
+                to_window(move |app| app.handle(event));
+            });
+        })
+        .map_err(failed)?;
+    // The window appears with the first state, not empty.
+    slint::run_event_loop_until_quit()
+}
+
+/// Runs `f` on the UI thread.
+fn to_window(f: impl FnOnce(&App) + Send + 'static) {
+    // Fails only if the window is closing.
+    let _ = slint::invoke_from_event_loop(move || {
+        APP.with(|app| {
+            if let Some(app) = app.get() {
+                f(app);
+            }
+        });
+    });
+}
+
+fn end(code: u8) {
+    EXIT.store(code, SeqCst);
+    // Fails only if the loop has already ended.
+    let _ = slint::quit_event_loop();
+}
+
+struct App {
+    window: MainWindow,
+    state: RefCell<State>,
+    games: Rc<Games>,
+    link: Link,
+    instance: Option<String>,
+    /// The address in the QR code that is shown.
+    qr_address: RefCell<String>,
+}
+
+impl App {
+    fn new(
+        link: Link,
+        covers: Covers,
+        instance: Option<String>,
+    ) -> Result<Rc<Self>, PlatformError> {
+        let app = Rc::new(App {
+            window: MainWindow::new()?,
+            state: RefCell::new(State::new()),
+            games: Rc::new(Games::new(Rc::new(covers))),
+            link,
+            instance,
+            qr_address: RefCell::default(),
+        });
+        let window = &app.window;
+        window.global::<Main>().set_icon(app_icon());
+        window.global::<Main>().set_version(text::VERSION.into());
+        window
+            .global::<Library>()
+            .set_rows(ModelRc::from(app.games.clone()));
+        app.connect();
+        app.refresh();
+        Ok(app)
+    }
+
+    fn connect(self: &Rc<Self>) {
+        /// Wraps a method for a callback, which must not keep the app alive.
+        fn on<A>(app: &Rc<App>, f: impl Fn(&App, A) + 'static) -> impl Fn(A) + 'static {
+            let app: Weak<App> = Rc::downgrade(app);
+            move |arg| {
+                if let Some(app) = app.upgrade() {
+                    f(&app, arg);
                 }
             }
         }
-    });
-    window.window().on_close_requested(|| {
-        end(0);
-        CloseRequestResponse::HideWindow
-    });
 
-    let weak = window.as_weak();
-    thread::Builder::new()
-        .name("fs-win-rx".to_owned())
-        .spawn(move || read_loop(&weak))
-        .map_err(|e| slint::PlatformError::from(e.to_string()))?;
-    // The window appears with the first state, not empty.
-    slint::run_event_loop_until_quit()
+        let main = self.window.global::<Main>();
+        let act = on(self, |app, msg: UiMsg| app.act(&msg));
+        let act = Rc::new(act);
+        let send = |msg: fn() -> UiMsg| {
+            let act = act.clone();
+            move || act(msg())
+        };
+        main.on_resume(send(|| UiMsg::Resume));
+        main.on_quit(send(|| UiMsg::Quit));
+        let restart = on(self, |app, ()| app.restart());
+        main.on_restart(move || restart(()));
+
+        let sign_in = self.window.global::<SignIn>();
+        sign_in.on_start_qr(send(|| UiMsg::StartQr));
+        sign_in.on_use_saved(send(|| UiMsg::UseSaved));
+        sign_in.on_sign_out(send(|| UiMsg::SignOut));
+        let again = on(self, |app, ()| {
+            app.state.borrow_mut().sign_in_again();
+            app.refresh();
+        });
+        sign_in.on_sign_in_again(move || again(()));
+        let start = on(self, |app, (account, password): (_, _)| {
+            app.start_password(account, password);
+        });
+        sign_in.on_start_password(move |account, password| start((account, password)));
+        let code = on(self, |app, code| app.send_code(code));
+        sign_in.on_send_code(code);
+        let cancel = on(self, |app, ()| {
+            let attempt = app.state.borrow().auth.attempt;
+            app.link.send(&UiMsg::CancelSignIn { attempt });
+        });
+        sign_in.on_cancel(move || cancel(()));
+        sign_in.on_clean_code(|text: SharedString| clean_code(&text).into());
+
+        let library = self.window.global::<Library>();
+        let filter = on(self, |app, ()| {
+            app.games.apply(&app.filter());
+            app.refresh_library();
+        });
+        library.on_filter_edited(move || filter(()));
+        library.on_select(on(self, |app, row: i32| {
+            app.games.select(row as usize);
+            app.refresh_library();
+        }));
+        let scrolled = on(self, |app, (first, count): (i32, i32)| {
+            // The window may have moved to another screen since the last load.
+            let scale = app.window.window().scale_factor();
+            app.games.covers().set_scale(scale);
+            app.games
+                .scrolled(first.max(0) as usize, count.max(0) as usize);
+        });
+        library.on_scrolled(move |first, count| scrolled((first, count)));
+
+        self.window.window().on_close_requested(|| {
+            end(0);
+            CloseRequestResponse::HideWindow
+        });
+    }
+
+    fn handle(&self, event: Event) {
+        match event {
+            Event::Hello { mock, same } => {
+                // Also on a mismatch, so that the host sees it, too.
+                self.link.hello();
+                self.window.global::<Main>().set_mock(mock);
+                let sign_in = self.window.global::<SignIn>();
+                sign_in.set_password_form(mock || PASSWORD_SIGN_IN);
+                if !same {
+                    end(EXIT_MISMATCH);
+                }
+                return;
+            }
+            Event::Bye => return end(0),
+            Event::Broken => return end(EXIT_MISMATCH),
+            Event::Focus => return self.window.window().set_minimized(false),
+
+            Event::State(snapshot) => self.state.borrow_mut().set_snapshot(snapshot),
+            Event::Denied(denial) => self.state.borrow_mut().set_denied(denial),
+            Event::Auth(view) => {
+                let signed_out = view.stage == fasteam_ipc::Stage::Out;
+                if self.state.borrow_mut().set_auth(view) {
+                    self.set_table(None);
+                }
+                if signed_out {
+                    // The next user must not see what this one looked for.
+                    self.window.global::<Library>().set_search("".into());
+                    self.games.covers().wipe();
+                }
+            }
+            Event::Gap(gap) => {
+                if self.state.borrow_mut().set_gap(gap) {
+                    self.set_table(None);
+                }
+            }
+            Event::Library(table) => {
+                self.state.borrow_mut().set_library(table.unknown);
+                self.set_table(Some(*table));
+            }
+            Event::Lost => {
+                self.state.borrow_mut().set_lost();
+                self.window.global::<Main>().set_tab(0);
+            }
+        }
+        self.refresh();
+        // The first state or the loss of the host. Until then there is nothing to show.
+        if !self.window.window().is_visible() && self.window.show().is_err() {
+            log!(Error, "ui.show_failed");
+            end(1);
+        }
+    }
+
+    /// A click. All but two kinds are answered with a new view or a denial, and until then a
+    /// second one does nothing. A password above all must be sent only once.
+    fn act(&self, msg: &UiMsg) {
+        let answered = !matches!(msg, UiMsg::Resume | UiMsg::Quit);
+        {
+            let mut state = self.state.borrow_mut();
+            if answered && state.busy {
+                return;
+            }
+            state.acted();
+            state.busy |= answered;
+        }
+        self.link.send(msg);
+        self.refresh();
+    }
+
+    fn restart(&self) {
+        match start_host(self.instance.as_deref()) {
+            Ok(()) => end(0),
+            Err(_) => {
+                self.state.borrow_mut().restart_failed = true;
+                self.refresh();
+            }
+        }
+    }
+
+    fn start_password(&self, account: SharedString, password: SharedString) {
+        let account = account.trim();
+        if account.is_empty() || password.is_empty() {
+            return;
+        }
+        if account.len() > MAX_ACCOUNT || password.len() > MAX_PASSWORD {
+            self.state.borrow_mut().password_too_long();
+            return self.refresh();
+        }
+        self.act(&UiMsg::StartPassword {
+            account: account.to_owned(),
+            password: Secret::from_vec(password.as_bytes().to_vec()),
+        });
+    }
+
+    fn send_code(&self, code: SharedString) {
+        let (attempt, kind) = {
+            let state = self.state.borrow();
+            (state.auth.attempt, state.code_kind())
+        };
+        let code = clean_code(&code);
+        if let (false, Some(kind)) = (code.is_empty(), kind) {
+            let code = Secret::from_vec(code.into_bytes());
+            self.act(&UiMsg::GuardCode {
+                attempt,
+                kind,
+                code,
+            });
+        }
+    }
+
+    fn filter(&self) -> Filter {
+        let library = self.window.global::<Library>();
+        Filter {
+            search: library.get_search().into(),
+            show: match library.get_show() {
+                1 => Show::Installed,
+                2 => Show::NotInstalled,
+                _ => Show::All,
+            },
+            sort: match library.get_sort() {
+                1 => Sort::LastPlayed,
+                2 => Sort::Playtime,
+                _ => Sort::Name,
+            },
+            extras: library.get_extras(),
+        }
+    }
+
+    fn set_table(&self, table: Option<Table>) {
+        self.games
+            .covers()
+            .set_scale(self.window.window().scale_factor());
+        self.games.set_table(table, &self.filter());
+        self.refresh_library();
+    }
+
+    fn refresh_library(&self) {
+        use slint::Model;
+        let library = self.window.global::<Library>();
+        library.set_current(self.games.selected_row().map_or(-1, |row| row as i32));
+        library.set_empty_text(match (self.games.row_count(), self.games.total()) {
+            (1.., _) => "".into(),
+            (0, 0) => text::NO_GAMES.into(),
+            (0, _) if !library.get_search().is_empty() => text::NO_MATCH.into(),
+            (0, _) => text::NOTHING_HERE.into(),
+        });
+    }
+
+    fn refresh(&self) {
+        let state = self.state.borrow();
+        let main = self.window.global::<Main>();
+        main.set_title(state.title().into());
+        main.set_detail(state.detail().into());
+        main.set_can_resume(state.can_resume());
+        main.set_lost(state.lost());
+        let (notice, offer) = state.notice();
+        main.set_notice(notice.into());
+        main.set_notice_for_games(state.page() == Page::Library && state.online());
+        main.set_notice_button(match offer {
+            Offer::Nothing => "".into(),
+            Offer::TryAgain => text::TRY_AGAIN.into(),
+        });
+        main.set_core(state.core().into());
+        main.set_trust(state.trust().into());
+
+        let sign_in = self.window.global::<SignIn>();
+        sign_in.set_busy(state.busy);
+        sign_in.set_seen(state.auth.seen);
+        sign_in.set_guard_text(state.guard().into());
+        sign_in.set_code_entry(state.code_kind().is_some());
+        sign_in.set_account_title(state.account_title().into());
+        sign_in.set_connection(state.connection().into());
+        sign_in.set_expiry(state.expiry().into());
+        sign_in.set_can_sign_out(state.can_sign_out());
+        if state.auth.stage == fasteam_ipc::Stage::In {
+            sign_in.set_account("".into());
+        }
+
+        let page = state.page();
+        let address = match page {
+            Page::Qr => state.auth.url.as_str(),
+            _ => "",
+        };
+        if *self.qr_address.borrow() != address {
+            sign_in.set_qr(qr_image(address).unwrap_or_default());
+            *self.qr_address.borrow_mut() = address.to_owned();
+        }
+        // Last, so that a new page starts with the right content.
+        main.set_page(page);
+    }
+}
+
+/// What a guard code can hold: capitals and digits.
+fn clean_code(text: &str) -> String {
+    let mut code: String = text
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    code.truncate(MAX_CODE);
+    code
+}
+
+/// One pixel per module, with the empty border of 4 modules that scanners need.
+fn qr_image(address: &str) -> Option<Image> {
+    const BORDER: usize = 4;
+    if address.is_empty() {
+        return None;
+    }
+    let code = QrCode::with_error_correction_level(address, EcLevel::M).ok()?;
+    let width = code.width();
+    let size = width + 2 * BORDER;
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(size as u32, size as u32);
+    let pixels = buffer.make_mut_slice();
+    pixels.fill(Rgb8Pixel::new(255, 255, 255));
+    for (at, color) in code.to_colors().into_iter().enumerate() {
+        if color == Color::Dark {
+            let (x, y) = (at % width + BORDER, at / width + BORDER);
+            pixels[y * size + x] = Rgb8Pixel::new(0, 0, 0);
+        }
+    }
+    Some(Image::from_rgb8(buffer))
 }
 
 /// The first picture of our own icon file: 32 x 32, uncompressed, BGRA, bottom row first.
@@ -298,99 +510,6 @@ fn app_icon() -> Image {
     Image::from_rgba8(buffer)
 }
 
-fn end(code: u8) {
-    EXIT.store(code, SeqCst);
-    // Fails only if the loop has already ended.
-    let _ = slint::quit_event_loop();
-}
-
-/// Only called on the UI thread. An error means that the host is gone, which the reader reports.
-fn send(msg: UiMsg) {
-    let _ = write_ui(&mut io::stdout().lock(), &msg);
-}
-
-/// Runs on `fs-win-rx` until the host says goodbye or is gone.
-fn read_loop(window: &Weak<MainWindow>) {
-    let mut stdin = io::stdin().lock();
-    let mut greeted = false;
-    loop {
-        match read_host(&mut stdin) {
-            Ok(Some(HostMsg::Hello { proto, build, mock })) if !greeted => {
-                greeted = true;
-                let same = (proto, build) == (PROTO, BUILD_ID);
-                post(window, move |window| {
-                    // Also on a mismatch, so that the host sees it, too.
-                    send(UiMsg::Hello {
-                        proto: PROTO,
-                        build: BUILD_ID,
-                    });
-                    window.set_mock(mock);
-                    if !same {
-                        end(EXIT_MISMATCH);
-                    }
-                });
-                if !same {
-                    log!(Error, "ui.mismatch");
-                    return;
-                }
-            }
-            Ok(Some(HostMsg::State(snapshot))) if greeted => {
-                log!(Info, "ui.state", state = Code(snapshot.state.code()));
-                post(window, move |window| show_state(window, &snapshot));
-            }
-            Ok(Some(HostMsg::Focus)) if greeted => post(window, |window| {
-                window.window().set_minimized(false);
-            }),
-            Ok(Some(HostMsg::Denied(denial))) if greeted => post(window, move |window| {
-                window.set_detail_text(match denial {
-                    Denial::GamesRunning => text::DENIED_GAME.into(),
-                    Denial::NotNow => text::DENIED_NOW.into(),
-                });
-            }),
-            Ok(Some(HostMsg::Bye(_))) if greeted => {
-                post(window, |_| end(0));
-                return;
-            }
-            Ok(Some(_)) | Err(ReadError::Protocol) => {
-                log!(Error, "ui.protocol_error");
-                post(window, |_| end(EXIT_MISMATCH));
-                return;
-            }
-            Ok(None) | Err(ReadError::Io(_)) => {
-                log!(Warn, "ui.host_lost");
-                post(window, show_lost);
-                return;
-            }
-        }
-    }
-}
-
-fn post(window: &Weak<MainWindow>, f: impl FnOnce(&MainWindow) + Send + 'static) {
-    // Fails only if the window is closing.
-    let _ = window.upgrade_in_event_loop(move |window| f(&window));
-}
-
-fn show_state(window: &MainWindow, snapshot: &Snapshot) {
-    window.set_state_text(state_text(snapshot).into());
-    window.set_detail_text(detail_text(snapshot).into());
-    window.set_can_resume(snapshot.state == CoreState::Parked);
-    show(window);
-}
-
-fn show_lost(window: &MainWindow) {
-    window.set_state_text(text::LOST.into());
-    window.set_detail_text("".into());
-    window.set_lost(true);
-    show(window);
-}
-
-fn show(window: &MainWindow) {
-    if !window.window().is_visible() && window.show().is_err() {
-        log!(Error, "ui.show_failed");
-        end(1);
-    }
-}
-
 /// A test window must never start the real core, so it asks for a mock with the same name.
 ///
 /// The new host inherits copies of our two pipe ends and keeps them unused. That is harmless: the
@@ -411,72 +530,4 @@ fn start_host(instance: Option<&str>) -> io::Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn snapshot(state: CoreState, park: ParkReason, detail: u16, games: u16) -> Snapshot {
-        Snapshot {
-            state,
-            park,
-            detail,
-            games,
-            ..Snapshot::START
-        }
-    }
-
-    #[test]
-    fn state_table() {
-        use CoreState::*;
-        let none = ParkReason::None;
-        let cases = [
-            (snapshot(Starting, none, 0, 0), "Starting Steam core"),
-            (
-                snapshot(Ready, none, 0, 0),
-                "Steam core running, not signed in",
-            ),
-            (
-                snapshot(Stopping, none, 0, 2),
-                "Waiting for a running game to close",
-            ),
-            (snapshot(Stopping, none, 0, 0), "Closing Steam core"),
-            (
-                snapshot(Parked, ParkReason::StockSteam, 0, 0),
-                "Paused because Steam was opened. Close Steam, then choose Resume",
-            ),
-            (
-                snapshot(Parked, ParkReason::NoInstall, 0, 0),
-                "Steam is not installed for this user",
-            ),
-            (
-                snapshot(Parked, ParkReason::Refused, 5, 0),
-                "This Steam version is not supported (code 5)",
-            ),
-            (
-                snapshot(Parked, ParkReason::Busy, 0, 0),
-                "Another user or program is using this Steam install",
-            ),
-            (
-                snapshot(Parked, ParkReason::Failed, 1450, 0),
-                "The core could not start (code 1450)",
-            ),
-        ];
-        for (snapshot, expected) in cases {
-            assert_eq!(state_text(&snapshot), expected);
-        }
-    }
-
-    #[test]
-    fn arguments() {
-        let parse = |args: &[&str]| parse_args(args.iter().map(|s| s.to_string()));
-        assert!(parse(&[]).is_some_and(|a| !a.link));
-        assert!(parse(&["--link"]).is_some_and(|a| a.link && a.instance.is_none()));
-        let both = parse(&["--link", "--instance=mock-a"]);
-        assert_eq!(both.and_then(|a| a.instance).as_deref(), Some("mock-a"));
-        for bad in ["x", "--link=1", "--instance", "--instance=", "--instance=a"] {
-            assert!(parse(&[bad]).is_none(), "{bad}");
-        }
-    }
 }

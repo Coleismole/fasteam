@@ -5,15 +5,21 @@
 
 mod active_process;
 mod builds;
+mod library;
 mod mock;
+mod mock_apps;
 mod pe;
+#[cfg(feature = "attended")]
+mod probe;
 mod real;
+mod signature;
 mod stock;
 #[cfg(test)]
 mod testing;
 
 use active_process::ActiveProcess;
-use fasteam_ipc::{Logon, ParkReason, Trust};
+use fasteam_ipc::{Logon, ParkReason, Row, Trust};
+use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
@@ -26,7 +32,10 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub use active_process::KeyWatch;
-pub use mock::MockSpec;
+pub use mock::{MockLibrary, MockSpec};
+pub use mock_apps::{mock_app, mock_app_id};
+#[cfg(feature = "attended")]
+pub use probe::{Probe, Shares};
 pub use stock::ProcessWatch;
 
 pub enum Mode {
@@ -56,6 +65,8 @@ pub enum Refusal {
     IfaceClass = 6,
     MethodMissing = 7,
     NoUser = 8,
+    /// A file is not signed by Valve.
+    Signature = 9,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,10 +108,35 @@ pub struct OpenError {
 
 pub enum CoreEvent {
     Connected,
-    ConnectFailed(i32),
+    ConnectFailed {
+        /// EResult.
+        result: i32,
+        /// Whether the core tries again by itself. `None` if this build does not say.
+        retrying: Option<bool>,
+    },
     Disconnected(i32),
     /// Sent when the state changes. A new core starts at `Logon::Out`.
     Logon(Logon),
+    /// Something about the games may have changed. Only a hint.
+    LibraryChanged,
+}
+
+/// A sign-in for the core. No `Debug`.
+pub struct Login<'a> {
+    pub steam_id: u64,
+    pub account: &'a CStr,
+    pub token: &'a CStr,
+}
+
+/// What `Core::read_app` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppRead {
+    /// The row was handed over.
+    Listed,
+    /// A kind that we do not list, such as a soundtrack.
+    Skipped,
+    /// The core does not know yet what this is.
+    NoInfo,
 }
 
 pub struct CloseReport {
@@ -112,10 +148,24 @@ pub struct CloseReport {
 /// Created, used and closed on one thread. Implementations must be `!Send`.
 pub trait Core {
     fn trust(&self) -> Trust;
+    /// Milliseconds that `open` spent on Valve's signatures. `None` for a mock, which has none.
+    fn signature_ms(&self) -> Option<u32>;
     /// One RunFrame plus all queued callbacks. Payloads never leave this call.
     fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError>;
     fn games_running(&mut self) -> Result<u32, CoreError>;
     fn begin_log_off(&mut self) -> Result<(), CoreError>;
+    /// False if this build lacks something that a sign-in needs.
+    fn can_sign_in(&self) -> bool;
+    /// Checks the loaded modules, then starts to sign in. Returns the EResult, 1 = started.
+    fn log_on(&mut self, login: &Login) -> Result<i32, CoreError>;
+    /// Replaces `out` with the ids of all owned apps. `Err` if the library cannot be read on this build.
+    fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError>;
+    /// Calls `with` once for a kind that we list.
+    fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError>;
+    /// Measurements for the live tests. `account` is only used to ask whether the core keeps a
+    /// sign-in of it.
+    #[cfg(feature = "attended")]
+    fn probe(&mut self, account: Option<&CStr>) -> Probe;
     /// Release user and pipe, shut down, repair the registry, release the install mutex.
     fn close(self: Box<Self>) -> CloseReport;
 }

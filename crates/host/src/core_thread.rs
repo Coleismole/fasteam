@@ -2,16 +2,18 @@
 //!
 //! It never uses `SendMessage`, because `fs-main` may be waiting for it.
 
+use std::ffi::CStr;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use fasteam_core::{Core, CoreError, CoreEvent, Mode, ProcessWatch, Site};
-use fasteam_ipc::{CoreState, Logon, ParkReason, Snapshot};
+use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
+use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
+use fasteam_ipc::{CoreState, Logon, Note, ParkReason, Secret, Snapshot};
 use fasteam_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
@@ -19,17 +21,31 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+use crate::account::{verdict, CoreAuth, Retry, Verdict};
+use crate::library::{Library, LoadResult, Work};
+
 /// Commands to this thread, as bits.
 pub const RESUME: u32 = 1;
 pub const QUIT: u32 = 2;
 pub const TAKEOVER: u32 = 4;
 pub const FORCE_QUIT: u32 = 8;
+/// Store the session of the slot and sign in with it.
+const LOG_ON: u32 = 16;
+pub const SIGN_OUT: u32 = 32;
+/// Sign in with the stored session.
+const USE_SAVED: u32 = 64;
+/// A window wants the list of games. Also restarts a reading for an older window.
+pub const LIB_ON: u32 = 128;
+pub const LIB_OFF: u32 = 256;
 
-/// Posted to the main window. WPARAM is one of the three below.
+/// Posted to the main window. WPARAM is one of the values below.
 pub const WM_CORE: u32 = WM_APP + 1;
 pub const CHANGED: usize = 0;
 pub const DENIED: usize = 1;
 pub const FINISHED: usize = 2;
+pub const AUTH_CHANGED: usize = 3;
+pub const LIBRARY_READY: usize = 4;
+pub const SIGN_OUT_DENIED: usize = 5;
 
 /// 1000 ms gave slightly more than one thread switch per second.
 const IDLE_MS: u32 = 1100;
@@ -37,7 +53,21 @@ const IDLE_MS: u32 = 1100;
 const FAST_MS: u32 = 50;
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 const LOG_OFF_QUIT: Duration = Duration::from_secs(5);
-const LOG_OFF_URGENT: Duration = Duration::from_secs(2);
+const LOG_OFF_FORCED: Duration = Duration::from_secs(2);
+/// Until then two cores of one account share the install.
+const LOG_OFF_TAKEOVER: Duration = Duration::from_secs(1);
+/// For signing in and signing out while the core stays loaded.
+const LOG_OFF_STAY: Duration = Duration::from_secs(5);
+/// How long a sign-in is watched closely.
+const LOG_ON_FAST: Duration = Duration::from_secs(30);
+/// A core that survived a sign-in for this long is not going to crash from it.
+const RISK_LIMIT: Duration = Duration::from_secs(10);
+/// Between two slices of the library.
+const READING_MS: u32 = 15;
+
+/// Whether a sign-out also tells Valve to forget our token. Off until a live test has shown that
+/// stock Steam does not use the same token.
+pub const REVOKE_ON_SIGN_OUT: bool = false;
 
 pub type SiteResult = Result<Site, CoreError>;
 
@@ -61,6 +91,10 @@ pub struct Shared {
     end: Mutex<Option<End>>,
     /// Where to open the core on the next resume.
     site: Mutex<Option<SiteResult>>,
+    auth: Mutex<CoreAuth>,
+    /// For `LOG_ON` on the way to the core, and for a revoke on the way back.
+    session: Mutex<Option<Session>>,
+    load: Mutex<Option<LoadResult>>,
 }
 
 impl Shared {
@@ -73,11 +107,15 @@ impl Shared {
             snapshot: Mutex::new(Snapshot::START),
             end: Mutex::new(None),
             site: Mutex::new(None),
+            auth: Mutex::new(CoreAuth::Unknown),
+            session: Mutex::new(None),
+            load: Mutex::new(None),
         })
     }
 
     pub fn send(&self, command: u32) {
-        self.commands.fetch_or(command, SeqCst);
+        self.commands
+            .update(SeqCst, SeqCst, |old| keep_order(old, command));
         unsafe { SetEvent(self.wake.as_raw_handle()) };
     }
 
@@ -101,6 +139,40 @@ impl Shared {
         *lock(&self.snapshot) = Snapshot::START;
         self.send(RESUME);
     }
+
+    pub fn auth(&self) -> CoreAuth {
+        lock(&self.auth).clone()
+    }
+
+    /// Signs in with a new session. False, and the session is dropped, if this is not the time.
+    pub fn log_on(&self, session: Session) -> bool {
+        self.connect(LOG_ON, Some(session))
+    }
+
+    /// Signs in with the stored session. False if this is not the time.
+    pub fn use_saved(&self) -> bool {
+        self.connect(USE_SAVED, None)
+    }
+
+    /// Like `resume`, this changes the state on the caller, so that no second request fits in.
+    fn connect(&self, command: u32, session: Option<Session>) -> bool {
+        let mut auth = lock(&self.auth);
+        if !auth.may_start() {
+            return false;
+        }
+        *auth = CoreAuth::Connecting;
+        *lock(&self.session) = session;
+        self.send(command);
+        true
+    }
+
+    pub fn take_session(&self) -> Option<Session> {
+        lock(&self.session).take()
+    }
+
+    pub fn take_load(&self) -> Option<LoadResult> {
+        lock(&self.load).take()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -115,14 +187,26 @@ fn event(manual_reset: bool) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
-/// Starts the thread. With `parked` it repairs the registry but does not open the core.
-pub fn start(
-    shared: &'static Shared,
-    hwnd: HWND,
-    mode: Mode,
-    site: SiteResult,
-    parked: Option<(ParkReason, u16)>,
-) -> io::Result<()> {
+pub struct Setup {
+    pub mode: Mode,
+    pub site: SiteResult,
+    /// Repair the registry but do not open the core.
+    pub parked: Option<(ParkReason, u16)>,
+    /// `None` if this user has no folder for our data. Nothing can be stored then.
+    pub vault: Option<Vault>,
+    /// Never read the library.
+    pub no_library: bool,
+}
+
+/// Starts the thread.
+pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()> {
+    let Setup {
+        mode,
+        site,
+        parked,
+        vault,
+        no_library,
+    } = setup;
     let hwnd = hwnd as isize;
     if let Some((reason, detail)) = parked {
         *lock(&shared.snapshot) = parked_snapshot(reason, detail);
@@ -135,6 +219,12 @@ pub fn start(
                 hwnd,
                 idle_ms: idle_ms(&mode),
                 bits: 0,
+                vault,
+                risk: None,
+                phase: Phase::Start,
+                retry: Retry::new(),
+                library: Library::new(no_library),
+                library_works: false,
             };
             thread.run(&mode, site, parked.is_some());
             unsafe { SetEvent(shared.finished_event()) };
@@ -153,7 +243,35 @@ fn parked_snapshot(park: ParkReason, detail: u16) -> Snapshot {
 }
 
 fn ms_since(start: Instant) -> Ms {
-    Ms(start.elapsed().as_millis().try_into().unwrap_or(u32::MAX))
+    to_ms(start.elapsed())
+}
+
+fn to_ms(time: Duration) -> Ms {
+    Ms(time.as_millis().try_into().unwrap_or(u32::MAX))
+}
+
+/// Adds commands to older ones. Of the two for the library only the later one counts.
+fn keep_order(old: u32, new: u32) -> u32 {
+    const LIBRARY: u32 = LIB_ON | LIB_OFF;
+    match new & LIBRARY {
+        0 => old | new,
+        _ => (old & !LIBRARY) | new,
+    }
+}
+
+/// Unknown counts as a running game. The log says so, or a denial would look wrong.
+fn no_games(core: &mut dyn Core) -> bool {
+    match core.games_running() {
+        Ok(games) => games == 0,
+        Err(error) => {
+            log!(
+                Error,
+                "core.games_unknown",
+                detail = Count(error.detail().into())
+            );
+            false
+        }
+    }
 }
 
 fn idle_ms(mode: &Mode) -> u32 {
@@ -172,6 +290,9 @@ fn open(
     let site = site.as_ref().map_err(|e| (*e, false))?;
     match fasteam_core::open(site, mode) {
         Ok(core) => {
+            if let Some(ms) = core.signature_ms() {
+                log!(Info, "core.signature", ok = true, ms = Ms(ms));
+            }
             log!(
                 Info,
                 "core.ready",
@@ -181,6 +302,7 @@ fn open(
             Ok((core, ProcessWatch::new(site)))
         }
         Err(e) => {
+            log_signature(e.error);
             if let CoreError::Os { op, code } = e.error {
                 log!(Error, "core.open_os", op = Code(op), code = Os(code));
             }
@@ -192,6 +314,12 @@ fn open(
             );
             Err((e.error, e.dirty))
         }
+    }
+}
+
+fn log_signature(error: CoreError) {
+    if error == CoreError::Refused(Refusal::Signature) {
+        log!(Error, "core.signature", ok = false);
     }
 }
 
@@ -208,12 +336,78 @@ fn close(core: Box<dyn Core>) {
     );
 }
 
+fn log_vault_error(error: VaultError) -> i32 {
+    let (op, code) = match error {
+        VaultError::Damaged => ("damaged", 0),
+        VaultError::Os { op, code } => (op, code),
+    };
+    log!(Error, "vault.failed", op = Code(op), code = Os(code));
+    code as i32
+}
+
+fn unix_now() -> u64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Where the sign-in stands. `CoreAuth` is what others may see of it.
+enum Phase {
+    /// The first step of the core comes first.
+    Start,
+    /// Signed out, or held.
+    Idle,
+    /// Signs in as soon as the core is out, or at this time.
+    Ready(Instant),
+    /// Signed in or on the way. What the core reports counts as an answer to that.
+    Wanted {
+        /// Without its token.
+        session: Session,
+        fast_until: Instant,
+    },
+    Leaving {
+        since: Instant,
+        /// The stored session could not be deleted.
+        kept: bool,
+    },
+}
+
+#[cfg(feature = "attended")]
+impl Phase {
+    fn account(&self) -> Option<&Secret> {
+        match self {
+            Phase::Wanted { session, .. } => Some(&session.account),
+            _ => None,
+        }
+    }
+}
+
+/// What one step of the core reported.
+#[derive(Default)]
+struct Seen {
+    /// The first connection attempt is over.
+    settled: bool,
+    /// EResult, and whether the core tries again.
+    failures: Vec<(i32, Option<bool>)>,
+    /// The sign-in ended, for whatever reason.
+    fell_out: bool,
+    library_changed: bool,
+}
+
 struct CoreThread {
     shared: &'static Shared,
     hwnd: isize,
     idle_ms: u32,
     /// Commands received but not yet acted on.
     bits: u32,
+    vault: Option<Vault>,
+    /// The mark that is set in the vault, and since when.
+    risk: Option<(Risk, Instant)>,
+    phase: Phase,
+    retry: Retry,
+    library: Library,
+    /// This process has read the whole library once.
+    library_works: bool,
 }
 
 impl CoreThread {
@@ -228,7 +422,12 @@ impl CoreThread {
         loop {
             if open_now {
                 match open(&site, mode) {
-                    Ok((core, watch)) => return self.live(core, watch),
+                    Ok((core, watch)) => {
+                        self.store_mock_session(mode);
+                        self.live(core, watch);
+                        self.clear_risk();
+                        return;
+                    }
                     Err((error, true)) => {
                         // Valve's code is mapped here, so this process must not try again.
                         self.begin_stop(End::Park(error.park(), error.detail()));
@@ -267,50 +466,423 @@ impl CoreThread {
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
         loop {
             connect_until = connect_until.filter(|end| Instant::now() < *end);
-            let tick = match connect_until {
-                Some(_) => FAST_MS,
-                None => self.idle_ms,
-            };
-            self.wait(tick);
+            self.wait(self.tick_ms(connect_until.is_some()));
 
             if self.take(FORCE_QUIT) {
-                return self.quit(core, LOG_OFF_URGENT);
+                return self.quit(core, LOG_OFF_FORCED);
             }
             if self.take(QUIT) {
-                match core.games_running() {
-                    Ok(0) => return self.quit(core, LOG_OFF_QUIT),
-                    // Closing the core under a game hangs that game.
-                    Ok(_) => self.post(DENIED),
-                    Err(error) => {
-                        // Unknown counts as a running game. Say so, or the denial looks wrong.
-                        log!(
-                            Error,
-                            "core.games_unknown",
-                            detail = Count(error.detail().into())
-                        );
-                        self.post(DENIED);
-                    }
+                if no_games(core.as_mut()) {
+                    return self.quit(core, LOG_OFF_QUIT);
                 }
+                // Closing the core under a game hangs that game.
+                self.post(DENIED);
             }
             let asked = self.take(TAKEOVER);
             if asked || watch.poll() {
                 log!(Info, "core.takeover", by_registry = asked);
                 return self.hand_over(core, End::Park(ParkReason::StockSteam, 0));
             }
-            match self.step(core.as_mut()) {
-                Ok(true) => connect_until = None,
-                Ok(false) => {}
-                Err(error) => {
-                    log!(
-                        Error,
-                        "core.step_failed",
-                        detail = Count(error.detail().into())
-                    );
-                    return self.hand_over(core, End::Park(ParkReason::Failed, error.detail()));
+            let result = self.step(core.as_mut()).and_then(|seen| {
+                if seen.settled {
+                    connect_until = None;
                 }
+                if seen.library_changed {
+                    self.library.changed(Instant::now());
+                }
+                self.sign_in(core.as_mut(), &seen)
+            });
+            if let Err(error) = result {
+                log_signature(error);
+                log!(
+                    Error,
+                    "core.step_failed",
+                    park = Code(error.park().code()),
+                    detail = Count(error.detail().into())
+                );
+                return self.hand_over(core, End::Park(error.park(), error.detail()));
+            }
+            self.read_library(core.as_mut());
+        }
+    }
+
+    fn tick_ms(&self, connecting: bool) -> u32 {
+        let signing = match &self.phase {
+            Phase::Wanted { fast_until, .. } => {
+                self.logon() != Logon::In && Instant::now() < *fast_until
+            }
+            Phase::Start | Phase::Ready(_) | Phase::Leaving { .. } => true,
+            Phase::Idle => false,
+        };
+        if self.library.reading() {
+            READING_MS
+        } else if connecting || signing {
+            FAST_MS
+        } else {
+            self.idle_ms
+        }
+    }
+
+    // --- Sign-in ---
+
+    /// Called after every step. An error means that this core must be given up.
+    fn sign_in(&mut self, core: &mut dyn Core, seen: &Seen) -> Result<(), CoreError> {
+        let now = Instant::now();
+        if let Some((Risk::SignIn, since)) = self.risk {
+            if now >= since + RISK_LIMIT {
+                self.clear_risk();
+            }
+        }
+        for &(result, retrying) in &seen.failures {
+            self.judge(core, result, retrying);
+        }
+        if seen.fell_out {
+            // Counts only while we still want to be signed in.
+            self.retry.need();
+        }
+        match self.phase {
+            Phase::Start => self.first_sign_in(core),
+            Phase::Wanted { .. } if self.logon() == Logon::In => {
+                #[cfg(feature = "attended")]
+                if !self.shared.auth().is_in() {
+                    crate::probe::write(core, "signed-in", self.phase.account());
+                }
+                self.arrived();
+            }
+            Phase::Leaving { since, kept } => {
+                let out = self.logon() == Logon::Out;
+                if out || now >= since + LOG_OFF_STAY {
+                    log!(Info, "core.log_off", ms = ms_since(since), done = out);
+                    self.signed_out(kept);
+                }
+            }
+            _ => {}
+        }
+
+        // A sign-out beats a sign-in that was asked for just before.
+        if self.take(SIGN_OUT) {
+            self.sign_out(core);
+        }
+        if self.take(LOG_ON) {
+            self.store_and_use();
+        }
+        if self.take(USE_SAVED) {
+            self.phase = Phase::Ready(now + LOG_OFF_STAY);
+            self.retry = Retry::new();
+        }
+
+        let out = self.logon() == Logon::Out;
+        let log_on = match self.phase {
+            Phase::Ready(limit) => out || now >= limit,
+            Phase::Wanted { .. } => self.retry.due(out, now),
+            _ => false,
+        };
+        if log_on {
+            self.log_on(core)?;
+        }
+        Ok(())
+    }
+
+    /// Uses the stored session, unless the last use of it may have crashed us.
+    fn first_sign_in(&mut self, core: &mut dyn Core) {
+        let risk = self.vault.as_ref().and_then(Vault::take_risk);
+        if risk == Some(Risk::Library) {
+            log!(Warn, "lib.blocked");
+            self.library.block();
+        }
+        self.phase = Phase::Idle;
+        if !core.can_sign_in() {
+            self.set_auth(CoreAuth::Out(Note::NotSupported, 0));
+        } else if let Some(session) = self.load() {
+            drop(session);
+            if risk == Some(Risk::SignIn) {
+                self.set_auth(CoreAuth::Held(Note::Interrupted, 0));
+            } else {
+                self.set_auth(CoreAuth::Connecting);
+                self.phase = Phase::Ready(Instant::now());
             }
         }
     }
+
+    /// `LOG_ON`: a fresh session takes the same way as a stored one from here on.
+    fn store_and_use(&mut self) {
+        let Some(session) = self.shared.take_session() else {
+            return;
+        };
+        let saved = match &self.vault {
+            Some(vault) => vault.save(&session).map_err(log_vault_error),
+            None => Err(0),
+        };
+        match saved {
+            Ok(()) => {
+                self.phase = Phase::Ready(Instant::now() + LOG_OFF_STAY);
+                self.retry = Retry::new();
+            }
+            // Every hand-over to stock Steam restarts us, so this sign-in would not last.
+            Err(code) => {
+                self.phase = Phase::Idle;
+                self.set_auth(CoreAuth::Out(Note::NotStored, code));
+            }
+        }
+    }
+
+    /// The stored session if it can be used. Otherwise `CoreAuth` says why not.
+    fn load(&mut self) -> Option<Session> {
+        let loaded = match &self.vault {
+            Some(vault) => vault.load(),
+            None => Ok(None),
+        };
+        let auth = match loaded {
+            Ok(Some(session)) if session.expires != 0 && session.expires <= unix_now() => {
+                self.forget();
+                CoreAuth::Out(Note::SavedInvalid, 0)
+            }
+            Ok(Some(session)) => return Some(session),
+            Ok(None) => CoreAuth::Out(Note::None, 0),
+            Err(error @ VaultError::Damaged) => {
+                log_vault_error(error);
+                self.forget();
+                CoreAuth::Out(Note::SavedInvalid, 0)
+            }
+            // The file may be fine, so keep it.
+            Err(error) => CoreAuth::Held(Note::Other, log_vault_error(error)),
+        };
+        self.phase = Phase::Idle;
+        self.set_auth(auth);
+        None
+    }
+
+    fn log_on(&mut self, core: &mut dyn Core) -> Result<(), CoreError> {
+        let Some(session) = self.load() else {
+            return Ok(());
+        };
+        let text = |secret| CStr::from_bytes_with_nul(Secret::as_bytes(secret)).ok();
+        let (Some(account), Some(token)) = (text(&session.account), text(&session.token)) else {
+            self.forget();
+            self.phase = Phase::Idle;
+            self.set_auth(CoreAuth::Out(Note::SavedInvalid, 0));
+            return Ok(());
+        };
+        #[cfg(feature = "attended")]
+        crate::probe::write(core, "before-sign-in", Some(&session.account));
+        self.set_risk(Risk::SignIn);
+        let start = Instant::now();
+        let result = core.log_on(&Login {
+            steam_id: session.steam_id,
+            account,
+            token,
+        })?;
+        log!(
+            Info,
+            "core.log_on",
+            result = EResult(result),
+            ms = ms_since(start)
+        );
+        self.phase = Phase::Wanted {
+            session: Session {
+                token: Secret::with_capacity(0),
+                ..session
+            },
+            fast_until: start + LOG_ON_FAST,
+        };
+        const STARTED: i32 = 1;
+        if result != STARTED {
+            self.judge(core, result, None);
+        }
+        Ok(())
+    }
+
+    /// The core is signed in. Called on every step while it is.
+    fn arrived(&mut self) {
+        if matches!(self.risk, Some((Risk::SignIn, _))) {
+            self.clear_risk();
+        }
+        self.retry = Retry::new();
+        let Phase::Wanted { session, .. } = &self.phase else {
+            return;
+        };
+        // Also moves the days on while we run for weeks.
+        self.set_auth(CoreAuth::In {
+            account: session.account_text(),
+            expires_days: session.days_left(unix_now()),
+        });
+    }
+
+    /// The core reported a failure. It only means something while we want to be signed in.
+    fn judge(&mut self, core: &mut dyn Core, result: i32, retrying: Option<bool>) {
+        if !matches!(self.phase, Phase::Wanted { .. }) {
+            return;
+        }
+        self.clear_risk();
+        let verdict = verdict(result, retrying);
+        let note = match verdict {
+            Verdict::Wait => "wait",
+            Verdict::Retry => "retry",
+            Verdict::Forget => Note::SavedInvalid.code(),
+            Verdict::Hold(note) => note.code(),
+        };
+        let again = match retrying {
+            None => "unknown",
+            Some(true) => "yes",
+            Some(false) => "no",
+        };
+        log!(
+            Warn,
+            "core.verdict",
+            note = Code(note),
+            code = EResult(result),
+            retrying = Code(again)
+        );
+        let auth = match verdict {
+            Verdict::Wait => return,
+            Verdict::Retry => return self.retry.need(),
+            Verdict::Forget => {
+                self.forget();
+                CoreAuth::Out(Note::SavedInvalid, result)
+            }
+            Verdict::Hold(note) => CoreAuth::Held(note, result),
+        };
+        self.phase = Phase::Idle;
+        if self.logon() != Logon::Out {
+            let _ = core.begin_log_off();
+        }
+        self.set_auth(auth);
+    }
+
+    fn sign_out(&mut self, core: &mut dyn Core) {
+        // Two clicks: the first one has done it, or is about to.
+        if !self.shared.auth().may_sign_out() {
+            return;
+        }
+        if !no_games(core) {
+            self.post(SIGN_OUT_DENIED);
+            return;
+        }
+        self.set_auth(CoreAuth::Leaving);
+        self.take(LOG_ON | USE_SAVED);
+        drop(self.shared.take_session());
+        self.library.stop();
+        let revoke = match REVOKE_ON_SIGN_OUT {
+            true => self.vault.as_ref().and_then(|v| v.load().ok().flatten()),
+            false => None,
+        };
+        // First of all, so that a crash cannot sign the user in again.
+        let kept = !self.forget();
+        self.clear_risk();
+        *lock(&self.shared.session) = revoke;
+        if self.logon() != Logon::Out || matches!(self.phase, Phase::Wanted { .. }) {
+            let _ = core.begin_log_off();
+        }
+        self.phase = Phase::Leaving {
+            since: Instant::now(),
+            kept,
+        };
+    }
+
+    fn signed_out(&mut self, kept: bool) {
+        self.phase = Phase::Idle;
+        // Another program may have had the file open. If it is still there, the user must know.
+        let note = match kept && !self.forget() {
+            true => Note::Other,
+            false => Note::None,
+        };
+        self.set_auth(CoreAuth::Out(note, 0));
+    }
+
+    /// True if no session is stored any more.
+    fn forget(&self) -> bool {
+        match self.vault.as_ref().map(Vault::forget) {
+            Some(Err(error)) => {
+                log_vault_error(error);
+                false
+            }
+            _ => true,
+        }
+    }
+
+    fn set_risk(&mut self, risk: Risk) {
+        if let Some(vault) = &self.vault {
+            vault.set_risk(risk);
+            self.risk = Some((risk, Instant::now()));
+        }
+    }
+
+    fn clear_risk(&mut self) {
+        if let (Some(vault), Some(_)) = (&self.vault, self.risk.take()) {
+            vault.clear_risk();
+        }
+    }
+
+    fn store_mock_session(&self, mode: &Mode) {
+        let (Mode::Mock(spec), Some(vault)) = (mode, &self.vault) else {
+            return;
+        };
+        if spec.signed_in && matches!(vault.load(), Ok(None)) {
+            if let Err(error) = vault.save(&MockService::session()) {
+                log_vault_error(error);
+            }
+        }
+    }
+
+    fn logon(&self) -> Logon {
+        self.shared.snapshot().logon
+    }
+
+    fn set_auth(&self, new: CoreAuth) {
+        let mut auth = lock(&self.shared.auth);
+        if *auth != new {
+            *auth = new;
+            self.post(AUTH_CHANGED);
+        }
+    }
+
+    // --- Library ---
+
+    fn read_library(&mut self, core: &mut dyn Core) {
+        let now = Instant::now();
+        // `keep_order` makes sure that the later one of the two is the one that is left.
+        if self.take(LIB_OFF) {
+            self.library.stop();
+        }
+        if self.take(LIB_ON) {
+            self.library.start(now);
+        }
+        let signed_in = matches!(self.phase, Phase::Wanted { .. }) && self.logon() == Logon::In;
+        if signed_in && self.library.has_work(now) {
+            if !self.library_works && self.risk.is_none() {
+                self.set_risk(Risk::Library);
+            }
+            let load = match self.library.work(core, now) {
+                Work::None | Work::More => None,
+                Work::Ready(load, took) => {
+                    self.library_works = true;
+                    log!(Info, "lib.read", ms = to_ms(took));
+                    #[cfg(feature = "attended")]
+                    crate::probe::write(core, "library", self.phase.account());
+                    Some(LoadResult::Ready(load))
+                }
+                Work::Failed(error) => {
+                    if let Some(CoreError::Os { op, code }) = error {
+                        log!(Error, "lib.failed", op = Code(op), code = Os(code));
+                    } else {
+                        log!(Error, "lib.failed");
+                    }
+                    Some(LoadResult::Unavailable)
+                }
+            };
+            if let Some(load) = load {
+                *lock(&self.shared.load) = Some(load);
+                self.post(LIBRARY_READY);
+            }
+        } else if !signed_in {
+            self.library.pause(now);
+        }
+        if !self.library.reading() && matches!(self.risk, Some((Risk::Library, _))) {
+            self.clear_risk();
+        }
+    }
+
+    // --- End ---
 
     fn quit(&mut self, mut core: Box<dyn Core>, limit: Duration) {
         self.begin_stop(End::Quit);
@@ -321,7 +893,7 @@ impl CoreThread {
     /// Frees the Steam install for stock Steam as soon as no game depends on our core.
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
-        self.log_off(core.as_mut(), LOG_OFF_URGENT);
+        self.log_off(core.as_mut(), LOG_OFF_TAKEOVER);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
             self.update(|s| s.games = games.try_into().unwrap_or(u16::MAX));
@@ -346,49 +918,60 @@ impl CoreThread {
     }
 
     fn log_off(&mut self, core: &mut dyn Core, limit: Duration) {
-        if self.shared.snapshot().logon == Logon::Out {
+        // A logon that was started a moment ago does not show in the state yet.
+        if self.logon() == Logon::Out && !matches!(self.phase, Phase::Wanted { .. }) {
             return;
         }
+        // From here on the core only reports what we did ourselves.
+        let _before = std::mem::replace(&mut self.phase, Phase::Idle);
         let start = Instant::now();
         if core.begin_log_off().is_ok() {
-            while self.shared.snapshot().logon != Logon::Out {
-                let urgent = self.bits & FORCE_QUIT != 0;
-                let limit = if urgent { LOG_OFF_URGENT } else { limit };
-                if start.elapsed() >= limit || self.step(core).is_err() {
+            while self.step(core).is_ok() && self.logon() != Logon::Out {
+                let limit = match self.bits & FORCE_QUIT {
+                    0 => limit,
+                    _ => limit.min(LOG_OFF_FORCED),
+                };
+                let left = limit.saturating_sub(start.elapsed());
+                if left.is_zero() {
                     break;
                 }
-                self.wait(FAST_MS);
+                self.wait(FAST_MS.min(left.as_millis() as u32 + 1));
             }
         }
-        let done = self.shared.snapshot().logon == Logon::Out;
+        let done = self.logon() == Logon::Out;
         log!(Info, "core.log_off", ms = ms_since(start), done = done);
+        #[cfg(feature = "attended")]
+        crate::probe::write(core, "log-off", _before.account());
     }
 
-    /// True if the first connection attempt is over.
-    fn step(&mut self, core: &mut dyn Core) -> Result<bool, CoreError> {
-        let mut settled = false;
+    fn step(&mut self, core: &mut dyn Core) -> Result<Seen, CoreError> {
+        let mut seen = Seen::default();
         let mut logon = None;
         core.step(&mut |event| match event {
             CoreEvent::Connected => {
-                settled = true;
+                seen.settled = true;
                 log!(Info, "core.connected");
             }
-            CoreEvent::ConnectFailed(result) => {
-                settled = true;
+            CoreEvent::ConnectFailed { result, retrying } => {
+                seen.settled = true;
+                seen.failures.push((result, retrying));
                 log!(Warn, "core.connect_failed", result = EResult(result));
             }
             CoreEvent::Disconnected(result) => {
+                seen.failures.push((result, None));
                 log!(Warn, "core.disconnected", result = EResult(result));
             }
             CoreEvent::Logon(state) => {
                 logon = Some(state);
                 log!(Info, "core.logon", state = Code(state.code()));
             }
+            CoreEvent::LibraryChanged => seen.library_changed = true,
         })?;
         if let Some(logon) = logon {
+            seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
         }
-        Ok(settled)
+        Ok(seen)
     }
 
     /// Waits for a command or the timeout, and collects new commands in `bits`.
@@ -396,7 +979,7 @@ impl CoreThread {
         let handles = [self.shared.wake.as_raw_handle()];
         unsafe { WaitForMultipleObjects(1, handles.as_ptr(), 0, timeout_ms) };
         self.shared.wakes.fetch_add(1, SeqCst);
-        self.bits |= self.shared.commands.swap(0, SeqCst);
+        self.bits = keep_order(self.bits, self.shared.commands.swap(0, SeqCst));
     }
 
     /// True if any of these commands had arrived. They are used up.
@@ -430,5 +1013,18 @@ impl CoreThread {
 
     fn post(&self, what: usize) {
         unsafe { PostMessageW(self.hwnd as HWND, WM_CORE, what, 0) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_later_library_command_counts() {
+        assert_eq!(keep_order(QUIT, LIB_ON), QUIT | LIB_ON);
+        assert_eq!(keep_order(QUIT | LIB_ON, LIB_OFF), QUIT | LIB_OFF);
+        assert_eq!(keep_order(LIB_OFF, LIB_ON | RESUME), LIB_ON | RESUME);
+        assert_eq!(keep_order(LIB_OFF, SIGN_OUT), LIB_OFF | SIGN_OUT);
     }
 }

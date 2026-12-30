@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fs, thread};
 
-use fasteam_log::{init, log, log_dir, Code, Count, Ms, Proc};
+use fasteam_log::{data_dir, init, log, log_dir, Code, Count, Ms, Proc};
 
 const ROLE: &str = "FASTEAM_LOG_TEST_ROLE";
 const LIMIT: u64 = 512 * 1024;
@@ -51,9 +51,18 @@ fn child() {
         }
         "bad-instance" => {
             for bad in ["", "..", "a\\b", "a/b", "C:", "Mock-A"] {
+                assert_eq!(data_dir(Some(bad)), None, "{bad}");
                 assert_eq!(log_dir(Some(bad)), None, "{bad}");
                 assert!(!init(Proc::Ui, Some(bad)), "{bad}");
             }
+        }
+        "folders" => {
+            let base = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap()).join("fasteam");
+            let test = base.join("mock-a1");
+            assert_eq!(data_dir(None).as_ref(), Some(&base));
+            assert_eq!(data_dir(Some("mock-a1")).as_ref(), Some(&test));
+            assert_eq!(log_dir(None), Some(base.join("logs")));
+            assert_eq!(log_dir(Some("mock-a1")), Some(test.join("logs")));
         }
         "rotate" => {
             assert!(init(Proc::Host, None));
@@ -130,6 +139,13 @@ fn an_unwritable_folder_turns_logging_off() {
 fn an_instance_name_cannot_leave_the_folder() {
     let dir = fresh_dir("bad-instance");
     assert_ok(&run("bad-instance", &dir));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+}
+
+#[test]
+fn the_data_folder_is_not_created_by_asking() {
+    let dir = fresh_dir("folders");
+    assert_ok(&run("folders", &dir));
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 }
 

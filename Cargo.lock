@@ -1103,6 +1103,7 @@ name = "fasteam"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
+ "fasteam-auth",
  "fasteam-core",
  "fasteam-ipc",
  "fasteam-log",
@@ -1110,9 +1111,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fasteam-auth"
+version = "0.1.0"
+dependencies = [
+ "fasteam-ipc",
+ "fasteam-log",
+ "fasteam-net",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fasteam-bench"
 version = "0.1.0"
 dependencies = [
+ "fasteam-core",
  "fasteam-ipc",
  "windows-sys 0.61.2",
 ]
@@ -1134,13 +1146,26 @@ name = "fasteam-log"
 version = "0.1.0"
 
 [[package]]
+name = "fasteam-net"
+version = "0.1.0"
+dependencies = [
+ "fasteam-ipc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fasteam-ui"
 version = "0.1.0"
 dependencies = [
  "embed-resource",
  "fasteam-ipc",
  "fasteam-log",
+ "fasteam-net",
+ "i-slint-backend-testing",
+ "icu_normalizer",
+ "qrcode",
  "slint",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -3355,6 +3380,12 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"
