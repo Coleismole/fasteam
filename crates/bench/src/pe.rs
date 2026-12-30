@@ -1,28 +1,94 @@
 //! Static rules for the two shipped programs. The files are read, never loaded or run.
 
+use crate::host::HOST_EXE;
+
 const DYNAMIC_BASE: u16 = 0x40;
 const HIGH_ENTROPY_VA: u16 = 0x20;
 const NX_COMPAT: u16 = 0x100;
 /// LOAD_LIBRARY_SEARCH_SYSTEM32, set by /DEPENDENTLOADFLAG.
 const SYSTEM32_ONLY: u16 = 0x800;
 
-/// Memory tricks, and Valve's methods that this program must never look up.
-const FORBIDDEN_TEXT: [&str; 12] = [
+/// Memory tricks, and Valve's methods that no part of fasteam may ever look up. The methods are the
+/// lists "Never resolved" of the specs: section 6.2 (Phase 2) and 4.1 (Phase 3).
+const FORBIDDEN: [&str; 32] = [
     "EmptyWorkingSet",
     "SetProcessWorkingSetSize",
-    "LaunchApp",
-    "InstallApp",
-    "UninstallApp",
-    "DestroyCachedCredentials",
-    "InvalidateCredentials",
-    "GetCachedJWT",
-    "SetLoginInformation",
     // Only used by the `attended` build, so this also keeps that one out of the package.
     "BHasCachedCredentials",
     // The same for the window, which writes this to its log.
     "ui.attended",
+    "LaunchApp",
     "GetAppStateInfo",
+    "RequestAppInfoUpdate",
+    "SetLoginInformation",
+    "GetCachedJWT",
+    "DestroyCachedCredentials",
+    "InvalidateCredentials",
+    "GetAppDataSection",
+    "VerifyApp",
+    "SetAppConfigValue",
+    "MoveApp",
+    "RemoveLibraryFolder",
+    "AddLibraryFolder",
+    "ForceInstallDirOverride",
+    "SetDebugInstallDir",
+    "MarkContentCorrupt",
+    "RunInstallScript",
+    "ShutdownApp",
+    "BuildBackup",
+    "BuildInstaller",
+    "RestoreAppFromBackup",
+    "SetAppAutoUpdateBehavior",
+    "SetGlobalAppUpdateBehavior",
+    "SetAppDownloadQueueIndex",
+    "SetActiveBeta",
+    "SetDlcEnabled",
+    "SetLocalAppConfig",
+    "BGetLibraryFolderInfo",
 ];
+
+/// Valve's methods for downloads: table 4.1 of the Phase 3 spec. Only the host has the core.
+const HOST_ONLY: [&str; 15] = [
+    "SetDownloadingEnabled",
+    "GetDownloadingAppID",
+    "InstallApp",
+    "ChangeAppDownloadQueuePlacement",
+    "StartValidatingApp",
+    "UninstallApp",
+    "SetDownloadThrottleRateKbps",
+    "GetDownloadThrottleRateKbps",
+    "GetUpdateInfo",
+    "GetDownloadStats",
+    "GetAppContentInfo",
+    "GetAppInstallDir",
+    "GetNumLibraryFolders",
+    "GetLibraryFolderPath",
+    "BIsLibraryFolderMounted",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    Host,
+    Window,
+}
+
+impl Program {
+    /// Every other name gets the stricter rules.
+    pub fn of(file_name: &str) -> Program {
+        match file_name.eq_ignore_ascii_case(HOST_EXE) {
+            true => Program::Host,
+            false => Program::Window,
+        }
+    }
+
+    fn forbidden(self) -> impl Iterator<Item = &'static str> {
+        let more: &[&str] = match self {
+            Program::Host => &[],
+            Program::Window => &HOST_ONLY,
+        };
+        FORBIDDEN.iter().chain(more).copied()
+    }
+}
 
 /// Names of keyboard keys in the window library. They only look like Valve's LaunchApp.
 const KEY_NAMES: [&str; 4] = [
@@ -112,7 +178,7 @@ impl<'a> Pe<'a> {
 }
 
 /// Every broken rule as one readable line. `in_system32` tells whether Windows ships a DLL.
-pub fn check(b: &[u8], in_system32: &dyn Fn(&str) -> bool) -> Vec<String> {
+pub fn check(b: &[u8], program: Program, in_system32: &dyn Fn(&str) -> bool) -> Vec<String> {
     let Some(pe) = Pe::parse(b) else {
         return vec!["not an x64 program".into()];
     };
@@ -144,7 +210,7 @@ pub fn check(b: &[u8], in_system32: &dyn Fn(&str) -> bool) -> Vec<String> {
             }
         }
     }
-    for text in FORBIDDEN_TEXT {
+    for text in program.forbidden() {
         if contains_text(b, text) {
             broken.push(format!("contains the text {text}"));
         }
@@ -237,7 +303,7 @@ mod tests {
     }
 
     fn problems(b: &[u8]) -> Vec<String> {
-        check(b, &windows_has)
+        check(b, Program::Window, &windows_has)
     }
 
     #[test]
@@ -306,13 +372,29 @@ mod tests {
 
     #[test]
     fn forbidden_text_in_both_encodings() {
-        for text in FORBIDDEN_TEXT {
+        for text in FORBIDDEN.into_iter().chain(HOST_ONLY) {
             let wide: Vec<u8> = text.bytes().flat_map(|c| [c, 0]).collect();
             for bytes in [text.as_bytes(), &wide] {
                 let mut b = fixture(&[], &[]);
                 put(&mut b, RAW + 0xE00, bytes);
-                assert_eq!(problems(&b), [format!("contains the text {text}")]);
+                let found = [format!("contains the text {text}")];
+                assert_eq!(problems(&b), found);
+                let in_host = check(&b, Program::Host, &windows_has);
+                if HOST_ONLY.contains(&text) {
+                    assert_eq!(in_host, Vec::<String>::new());
+                } else {
+                    assert_eq!(in_host, found);
+                }
             }
+        }
+    }
+
+    #[test]
+    fn only_the_host_gets_the_wider_list() {
+        assert_eq!(Program::of("fasteam.exe"), Program::Host);
+        assert_eq!(Program::of("Fasteam.EXE"), Program::Host);
+        for other in ["fasteam-ui.exe", "fasteam-bench.exe", ""] {
+            assert_eq!(Program::of(other), Program::Window);
         }
     }
 

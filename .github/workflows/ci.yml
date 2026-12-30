@@ -56,7 +56,7 @@ jobs:
   # One job, so the bytes that were tested are the bytes in the zip.
   release:
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       FASTEAM_BUILD: ${{ github.sha }}
       DIST: ${{ github.workspace }}\target\dist
@@ -132,7 +132,7 @@ jobs:
             ''
             'This is our own overhead only. The mock contains none of Valve''s code, so these are **not** the numbers of the product with Steam loaded.'
             ''
-            '`tray` and `ui-*` are signed out. `in-tray` and `lib-*` are signed in to the mock with 2,000 made-up apps.'
+            '`tray` and `ui-*` are signed out. The others are signed in to the mock with 2,000 made-up apps. `dl-tray` and `dl-open` run during a pretended download, `dl-after` when one has ended.'
             ''
             '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, loop | Switches/s, our threads | Switches/s, all threads | Library after, ms | Missed |'
             '|---|---|---|---|---|---|---|---|---|'

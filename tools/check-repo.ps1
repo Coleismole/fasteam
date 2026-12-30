@@ -4,8 +4,8 @@
 
 .DESCRIPTION
   Checks every tracked file, and every new file that git does not ignore, for binaries, Valve files,
-  account data and labels that offer to start or install a game. Then checks dependency licences and
-  the crate borders.
+  account data, Steam's files about installed games, and labels that offer to start a game. Then
+  checks dependency licences and the crate borders.
   Exit 0: clean. Exit 1: problems, one per line.
 #>
 [CmdletBinding()]
@@ -40,7 +40,11 @@ if ($files.Count -eq 0) { throw 'git listed no files.' }
 
 # What fasteam keeps on the PC of its user, and what the window may never offer.
 $privateNames = 'session.bin', 'session.tmp', 'risk.bin'
-$labelPattern = '(?i)"\s*(Play|Launch|Start game|Install)\s*"'
+$labelPattern = '(?i)"\s*(Play|Launch|Start game)\s*"'
+# They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
+# two manifests of our own programs only share the ending.
+$gameFiles = '^(appmanifest_.*\.acf|.*\.manifest|libraryfolders\.vdf)$'
+$madeUp = '^crates/core/tests/data/|^crates/(host|ui)/app\.manifest$'
 # "Script" means anything that runs during a build or by hand.
 $scriptPattern = '\.(ya?ml|ps1|psm1|sh|py|bat|cmd)$|(^|/)build\.rs$'
 $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cdn[a-z0-9-]*)|valvesoftware)\.(com|net|org|akamaihd|cloudflare)'
@@ -48,6 +52,7 @@ foreach ($file in $files) {
     $name = ($file -split '/')[-1]
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
     if ($valveNames -contains $name) { $problems.Add("${file}: name of a Valve file") }
+    if ($name -match $gameFiles -and $file -notmatch $madeUp) { $problems.Add("${file}: Steam's file about games of a user") }
     if ($privateNames -contains $name) { $problems.Add("${file}: sign-in data of a user") }
     $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD.ProviderPath $file))
     if ($bytes.Length -ge 2 -and $bytes[0] -eq 0x4D -and $bytes[1] -eq 0x5A) { $problems.Add("${file}: Windows program") }

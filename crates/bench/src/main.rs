@@ -1,5 +1,5 @@
-//! The benchmark gate of SPEC 9 (Phase 1) and 10 (Phase 2). Exit codes: 0 pass, 1 over budget or a broken `pe` rule,
-//! 2 invalid measurement or wrong use.
+//! The benchmark gate of SPEC 9 (Phase 1), 10 (Phase 2) and 11 (Phase 3). Exit codes: 0 pass, 1 over
+//! budget or a broken `pe` rule, 2 invalid measurement or wrong use.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod budgets;
@@ -154,7 +154,9 @@ fn check_files(files: &[PathBuf]) -> Result<bool, String> {
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let broken = pe::check(&bytes, &|dll| system32.join(dll).is_file());
+        let broken = pe::check(&bytes, pe::Program::of(&name), &|dll| {
+            system32.join(dll).is_file()
+        });
         good &= broken.is_empty();
         println!("{name}: {}", if broken.is_empty() { "ok" } else { "FAIL" });
         for line in broken {

@@ -39,7 +39,7 @@ struct Case {
     says: &'static str,
 }
 
-const CASES: [Case; 15] = [
+const CASES: [Case; 18] = [
     Case {
         name: "healthy",
         signed_in: false,
@@ -120,6 +120,31 @@ const CASES: [Case; 15] = [
         expect_fail: "private",
         exit: 2,
         says: "the core signs in, but this run is about a signed-out core",
+    },
+    // A download must not hide in the numbers of an idle host, and none may linger in the answer.
+    Case {
+        name: "download",
+        signed_in: false,
+        extra: "job=1,size_mb=1000000",
+        expect_fail: "private",
+        exit: 2,
+        says: "there is a download, but this run is about an idle host",
+    },
+    Case {
+        name: "download-ended",
+        signed_in: false,
+        extra: "job=1,size_mb=100",
+        expect_fail: "private",
+        exit: 1,
+        says: "expected failure of private: was NOT caught",
+    },
+    Case {
+        name: "library-download",
+        signed_in: true,
+        extra: "apps=300,job=1,size_mb=1000000",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "there is a download, but this run is about an idle host",
     },
     Case {
         name: "library",
@@ -274,6 +299,8 @@ static WAKES_MAIN: AtomicU32 = AtomicU32::new(0);
 static WAKES_CORE: AtomicU32 = AtomicU32::new(0);
 static SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 static MSG_IDS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// When the pretended download ends.
+static DOWNLOAD_END: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static LIBRARY: AtomicU32 = AtomicU32::new(0);
 static NO_LIBRARY: AtomicU32 = AtomicU32::new(0);
 /// Tells the stand-in window to ignore the mouse wheel.
@@ -332,6 +359,11 @@ fn host(exe: &Path) {
         state.detail = 5;
     }
     SNAPSHOT.store(u64::from_le_bytes(state.to_bytes()), Ordering::SeqCst);
+    if count("job") == 1 {
+        // At 800 Mbit/s, the default speed of the mock.
+        let time = Duration::from_millis(count("size_mb") as u64 * 10);
+        DOWNLOAD_END.set(Instant::now() + time).unwrap();
+    }
     NO_LIBRARY.store(count("no_library"), Ordering::SeqCst);
     if count("no_covers") == 1 {
         std::env::set_var(NO_COVERS, "1"); // inherited by the window
@@ -459,6 +491,10 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, a: WPARAM, b: LPARAM) ->
                 ((main as u64) << 32 | WAKES_CORE.load(Ordering::SeqCst) as u64) as LRESULT
             }
             control::QUERY_LIBRARY => LIBRARY.load(Ordering::SeqCst) as LRESULT,
+            control::QUERY_DOWNLOADS => match DOWNLOAD_END.get() {
+                Some(end) if Instant::now() < *end => 2,
+                _ => 0,
+            },
             _ => SNAPSHOT.load(Ordering::SeqCst) as LRESULT,
         };
     }

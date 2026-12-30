@@ -1,4 +1,5 @@
-//! The limits of SPEC 9.3 (Phase 1) and 10.3 (Phase 2), and the comparison against them.
+//! The limits of SPEC 9.3 (Phase 1), 10.3 (Phase 2) and 11 (Phase 3), and the comparison against
+//! them.
 //!
 //! Raising a number here needs a reviewed reason. A missed real budget is reported, not raised.
 
@@ -28,12 +29,18 @@ pub enum Scenario {
     InTray,
     LibOpen,
     LibClosed,
+    DlTray,
+    DlOpen,
+    DlAfter,
 }
 
 impl Scenario {
     /// The scenarios of one host lifetime, in order.
     pub const SIGNED_OUT: [Scenario; 3] = [Scenario::Tray, Scenario::UiOpen, Scenario::UiClosed];
     pub const SIGNED_IN: [Scenario; 3] = [Scenario::InTray, Scenario::LibOpen, Scenario::LibClosed];
+    /// A download that does not end during the run, and one that has ended.
+    pub const LOADING: [Scenario; 2] = [Scenario::DlTray, Scenario::DlOpen];
+    pub const LOADED: [Scenario; 1] = [Scenario::DlAfter];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -43,6 +50,9 @@ impl Scenario {
             Scenario::InTray => "in-tray",
             Scenario::LibOpen => "lib-open",
             Scenario::LibClosed => "lib-closed",
+            Scenario::DlTray => "dl-tray",
+            Scenario::DlOpen => "dl-open",
+            Scenario::DlAfter => "dl-after",
         }
     }
 }
@@ -100,10 +110,12 @@ pub struct Totals {
 /// Not a wakeup budget, that is the loop counter. Windows also interrupts threads that are awake,
 /// which adds switches. This only catches a thread or timer that the loop counter does not see.
 const MOCK_SWITCHES: f64 = 5.0;
+/// The same with a download, whose tick alone may use up to 5 wakeups.
+const MOCK_SWITCHES_LOADING: f64 = 10.0;
 
 pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
     match (core, scenario) {
-        (CoreKind::Mock, Scenario::Tray | Scenario::InTray) => Limits {
+        (CoreKind::Mock, Scenario::Tray | Scenario::InTray | Scenario::DlAfter) => Limits {
             private_mb: 5.0,
             commit_mb: 8.0,
             cpu_pct: Some(0.10),
@@ -126,6 +138,22 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             wakes_threads: Some(MOCK_SWITCHES),
             switches_all: Some(MOCK_SWITCHES),
             wakes_loop: Some(1.0),
+        },
+        (CoreKind::Mock, Scenario::DlTray) => Limits {
+            private_mb: 5.0,
+            commit_mb: 8.0,
+            cpu_pct: Some(0.20),
+            wakes_threads: Some(MOCK_SWITCHES_LOADING),
+            switches_all: Some(MOCK_SWITCHES_LOADING),
+            wakes_loop: Some(5.0),
+        },
+        (CoreKind::Mock, Scenario::DlOpen) => Limits {
+            private_mb: 20.0,
+            commit_mb: 28.0,
+            cpu_pct: Some(0.50),
+            wakes_threads: None,
+            switches_all: None,
+            wakes_loop: None,
         },
         // fs-core also blocks inside Valve's code. Those switches are not ours, so only the loop
         // counter has a limit here.
@@ -178,9 +206,15 @@ mod tests {
     use super::*;
 
     fn all() -> impl Iterator<Item = Scenario> {
-        [Scenario::SIGNED_OUT, Scenario::SIGNED_IN]
-            .into_iter()
-            .flatten()
+        [
+            &Scenario::SIGNED_OUT[..],
+            &Scenario::SIGNED_IN,
+            &Scenario::LOADING,
+            &Scenario::LOADED,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
     }
 
     const GOOD: Totals = Totals {
@@ -230,7 +264,8 @@ mod tests {
     /// The loop counter is the budget, both switch counters are guards. Any of them is enough.
     #[test]
     fn wake_limits() {
-        for scenario in all().filter(|s| ![Scenario::UiOpen, Scenario::LibOpen].contains(s)) {
+        let open = [Scenario::UiOpen, Scenario::LibOpen, Scenario::DlOpen];
+        for scenario in all().filter(|s| *s != Scenario::DlTray && !open.contains(s)) {
             let l = limits(CoreKind::Mock, scenario);
             let judge = |wakes_loop, wakes_threads, switches_all| {
                 let t = Totals {
@@ -254,10 +289,33 @@ mod tests {
             switches_all: 50.0,
             ..GOOD
         };
-        for scenario in [Scenario::UiOpen, Scenario::LibOpen] {
+        for scenario in open {
             let open = limits(CoreKind::Mock, scenario);
             assert_eq!(super::judge(CoreKind::Mock, &open, &busy), []);
         }
+    }
+
+    /// The tick is faster during a download and only then.
+    #[test]
+    fn a_download_has_its_own_limits() {
+        let judge = |scenario, cpu_pct_cycles, wakes_loop| {
+            let t = Totals {
+                cpu_pct_cycles,
+                wakes_loop,
+                wakes_threads: wakes_loop,
+                switches_all: wakes_loop,
+                ..GOOD
+            };
+            judge(CoreKind::Mock, &limits(CoreKind::Mock, scenario), &t)
+        };
+        assert_eq!(judge(Scenario::DlTray, 0.20, 4.2), []);
+        assert_eq!(judge(Scenario::DlTray, 0.21, 4.2), [Metric::Cpu]);
+        assert_eq!(judge(Scenario::DlTray, 0.20, 5.1), [Metric::Wakes]);
+        assert_eq!(judge(Scenario::DlOpen, 0.50, 50.0), []);
+        assert_eq!(judge(Scenario::DlOpen, 0.51, 50.0), [Metric::Cpu]);
+        assert_eq!(judge(Scenario::DlAfter, 0.05, 4.2), [Metric::Wakes]);
+        let after = limits(CoreKind::Mock, Scenario::DlAfter);
+        assert_eq!(after, limits(CoreKind::Mock, Scenario::InTray));
     }
 
     #[test]

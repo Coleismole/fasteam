@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::budgets::CoreKind;
 use crate::host::{Host, Setup};
 use crate::sample::Reading;
-use crate::scenario::{refuse_busy_pc, Bench, Mock, Window};
+use crate::scenario::{refuse_busy_pc, Bench, Lifetime, Mock, Window, NO_JOB};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -81,7 +81,7 @@ pub struct Measured {
 pub fn run(dir: &Path) -> Result<Vec<Measured>, String> {
     let start = Reading::take()?;
     refuse_busy_pc(&start)?;
-    let bench = Bench::new(CoreKind::Real, false, &start);
+    let bench = Bench::new(CoreKind::Real, &Lifetime::SIGNED_OUT, &start);
     let host = Host::start(Setup {
         dir,
         mock_spec: None,
@@ -98,7 +98,7 @@ pub fn run(dir: &Path) -> Result<Vec<Measured>, String> {
                 Step::Minimise => host.minimise_ui()?,
                 Step::CloseWindow => host.close_ui()?,
                 Step::OpenOther => {
-                    let mock = Mock::new(false, None)?;
+                    let mock = Mock::new(&Lifetime::SIGNED_OUT, None)?;
                     let second = Host::start(Setup {
                         dir,
                         mock_spec: Some(mock.spec.clone()),
@@ -120,7 +120,7 @@ pub fn run(dir: &Path) -> Result<Vec<Measured>, String> {
         eprintln!("{}: settling {} s", phase.name(), phase.settle().as_secs());
         std::thread::sleep(phase.settle());
         eprintln!("{}: measuring {SECONDS} s", phase.name());
-        let window = bench.window(&host, SECONDS)?;
+        let window = bench.window(&host, SECONDS, NO_JOB)?;
         out.push(Measured {
             phase,
             host_threads: labels.host_threads(&window, host.pid()),

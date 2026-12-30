@@ -1,5 +1,5 @@
-//! The scenarios of SPEC 9.2 (Phase 1) and 10.2 (Phase 2). Each group of three is measured in one
-//! host lifetime.
+//! The scenarios of SPEC 9.2 (Phase 1), 10.2 (Phase 2) and 11 (Phase 3). Each group is measured in
+//! one host lifetime.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,11 +18,21 @@ use crate::sample::{cross_check, is_ours, named_threads, report_name, usage, Pro
 const UI_CYCLES: usize = 10;
 /// Without covers in memory the scenario `lib-open` would measure an easier case than it says.
 const COVER_GROWTH: u64 = 1024 * 1024;
+/// The short download takes 20 s. After 60 s the host itself gives up a job that does not start.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(50);
+/// How long to look whether the Downloads tab is open, and the least messages the host must have
+/// sent it by then. It sends one per second, and none to any other tab.
+const TAB_CHECK: Duration = Duration::from_secs(5);
+const TAB_MESSAGES: u32 = 3;
+
+/// Answers of `Host::downloads`.
+pub const NO_JOB: u64 = 0;
+const RUNNING: u64 = 2;
 
 pub struct Options {
     pub dir: PathBuf,
     pub core: CoreKind,
-    /// Only the scenarios that are signed in. The real core runs either these or the others.
+    /// Only what is signed in. The real core runs either this or the rest.
     pub signed_in: bool,
     pub mock_extra: Option<String>,
     pub expect_fail: Option<Metric>,
@@ -95,17 +105,63 @@ fn plan(options: &Options, scenario: Scenario) -> Plan {
     }
 }
 
-/// The host lifetimes of a run: whether each one is signed in, and its scenarios.
-fn lifetimes(options: &Options) -> Vec<(bool, &'static [Scenario])> {
-    let (out, signed_in) = (&Scenario::SIGNED_OUT[..], &Scenario::SIGNED_IN[..]);
+/// One start of the host and what is measured before it quits.
+pub struct Lifetime {
+    /// Makes the id of its mock differ from the others, so nothing of one reaches the next.
+    letter: char,
+    signed_in: bool,
+    /// The host downloads something by itself. Only a mock does that.
+    job: bool,
+    mock: &'static str,
+    scenarios: &'static [Scenario],
+}
+
+impl Lifetime {
+    pub const SIGNED_OUT: Lifetime = Lifetime {
+        letter: 'a',
+        signed_in: false,
+        job: false,
+        mock: "",
+        scenarios: &Scenario::SIGNED_OUT,
+    };
+    const SIGNED_IN: Lifetime = Lifetime {
+        letter: 'b',
+        signed_in: true,
+        job: false,
+        mock: ",signed_in=1,apps=2000",
+        scenarios: &Scenario::SIGNED_IN,
+    };
+    const LOADING: Lifetime = Lifetime {
+        letter: 'c',
+        signed_in: true,
+        job: true,
+        mock: ",signed_in=1,apps=2000,job=1,size_mb=1000000",
+        scenarios: &Scenario::LOADING,
+    };
+    const LOADED: Lifetime = Lifetime {
+        letter: 'd',
+        signed_in: true,
+        job: true,
+        mock: ",signed_in=1,apps=2000,job=1,size_mb=2000",
+        scenarios: &Scenario::LOADED,
+    };
+
+    fn only(self, scenarios: &'static [Scenario]) -> Lifetime {
+        Lifetime { scenarios, ..self }
+    }
+}
+
+fn lifetimes(options: &Options) -> Vec<Lifetime> {
+    use Lifetime as L;
     match (options.core, options.signed_in, options.expect_fail) {
-        (_, false, Some(_)) => vec![(false, &out[..1])],
+        (_, false, Some(_)) => vec![L::SIGNED_OUT.only(&[Scenario::Tray])],
         // The tray has its own such runs. This one is about the open window.
-        (_, true, Some(_)) => vec![(true, &signed_in[1..2])],
-        (_, true, None) => vec![(true, signed_in)],
-        (CoreKind::Mock, false, None) => vec![(false, out), (true, signed_in)],
+        (_, true, Some(_)) => vec![L::SIGNED_IN.only(&[Scenario::LibOpen])],
+        (CoreKind::Mock, true, None) => vec![L::SIGNED_IN, L::LOADING, L::LOADED],
+        (CoreKind::Mock, false, None) => vec![L::SIGNED_OUT, L::SIGNED_IN, L::LOADING, L::LOADED],
+        (CoreKind::Real, true, None) => vec![L::SIGNED_IN],
         // Signing in is the choice of the person who sits there.
-        (CoreKind::Real, false, None) => vec![(false, out)],
+        (CoreKind::Real, false, None) => vec![L::SIGNED_OUT],
     }
 }
 
@@ -129,10 +185,10 @@ pub fn run(options: &Options) -> Result<Report, String> {
         trust: Trust::Unknown,
         outcomes: Vec::new(),
     };
-    for (signed_in, scenarios) in lifetimes(options) {
-        let bench = Bench::new(options.core, signed_in, &start);
+    for lifetime in lifetimes(options) {
+        let bench = Bench::new(options.core, &lifetime, &start);
         let mock = match options.core {
-            CoreKind::Mock => Some(Mock::new(signed_in, options.mock_extra.as_deref())?),
+            CoreKind::Mock => Some(Mock::new(&lifetime, options.mock_extra.as_deref())?),
             CoreKind::Real => None,
         };
         let mut host = Host::start(Setup {
@@ -142,7 +198,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         })?;
         let rows = mock.as_ref().map_or(0, Mock::rows);
         report.trust = bench.wait_ready(&host)?;
-        for &scenario in scenarios {
+        for &scenario in lifetime.scenarios {
             let outcome = bench.scenario(&host, options, scenario, rows)?;
             report.outcomes.push(outcome);
         }
@@ -163,18 +219,13 @@ pub struct Mock {
 }
 
 impl Mock {
-    pub fn new(signed_in: bool, extra: Option<&str>) -> Result<Mock, String> {
-        // Both lifetimes of a run have their own id, so nothing of the first reaches the second.
-        let letter = if signed_in { 'b' } else { 'a' };
-        let id = format!("bench{:x}{letter}", std::process::id());
-        let mut spec = format!("id={id}");
-        if signed_in {
-            spec += ",signed_in=1,apps=2000";
-        }
+    pub fn new(lifetime: &Lifetime, extra: Option<&str>) -> Result<Mock, String> {
+        let id = format!("bench{:x}{}", std::process::id(), lifetime.letter);
+        let mut spec = format!("id={id}{}", lifetime.mock);
         if let Some(extra) = extra {
             spec += &format!(",{extra}");
         }
-        let covers = match (signed_in, data_dir(&id)) {
+        let covers = match (lifetime.signed_in, data_dir(&id)) {
             (true, Some(dir)) => Some(Covers::create(dir.join("covers"), apps(&spec))?),
             _ => None,
         };
@@ -216,20 +267,22 @@ fn wide(s: &str) -> Vec<u16> {
 pub struct Bench {
     core: CoreKind,
     signed_in: bool,
+    job: bool,
     /// Valve's service was not running before, so whatever it uses was caused by our core.
     count_service: bool,
 }
 
 impl Bench {
-    pub fn new(core: CoreKind, signed_in: bool, start: &Reading) -> Self {
+    pub fn new(core: CoreKind, lifetime: &Lifetime, start: &Reading) -> Self {
         Bench {
             core,
-            signed_in,
+            signed_in: lifetime.signed_in,
+            job: lifetime.job,
             count_service: core == CoreKind::Real && !start.has_image("SteamService.exe"),
         }
     }
 
-    /// Waits for the core, and for its sign-in if there should be one.
+    /// Waits for the core, and for its sign-in and its download if there should be one.
     pub fn wait_ready(&self, host: &Host) -> Result<Trust, String> {
         let trust = host.wait_ready(Duration::from_secs(60))?.trust;
         if self.signed_in {
@@ -243,14 +296,28 @@ impl Bench {
             })
             .ok_or("the core did not sign in in time")?;
         }
+        if self.job {
+            wait_for(Duration::from_secs(10), || {
+                host.downloads().ok().filter(|&jobs| jobs == RUNNING)
+            })
+            .ok_or("the download did not start in time")?;
+        }
         Ok(trust)
     }
 
     /// The state in which everything is measured.
-    fn check_state(&self, host: &Host) -> Result<Logon, String> {
+    fn check_state(&self, host: &Host, downloads: u64) -> Result<Logon, String> {
         let state = host.snapshot()?;
         if state.state != CoreState::Ready {
             return Err(format!("the core is not ready: {}", describe(&state)));
+        }
+        // Otherwise the limits of the one state would judge the other.
+        match (downloads, host.downloads()?) {
+            (expected, found) if expected == found => {}
+            (NO_JOB, _) => {
+                return Err("there is a download, but this run is about an idle host".into())
+            }
+            _ => return Err("the download does not run any more".into()),
         }
         match (self.signed_in, state.logon) {
             (true, Logon::In) | (false, Logon::Out) => Ok(state.logon),
@@ -268,7 +335,20 @@ impl Bench {
     ) -> Result<Outcome, String> {
         let mut ms_to_library = None;
         match scenario {
-            Scenario::Tray | Scenario::InTray => {}
+            Scenario::Tray | Scenario::InTray | Scenario::DlTray => {}
+            Scenario::DlOpen => {
+                self.open_library(host)?;
+                host.open_downloads()?;
+            }
+            Scenario::DlAfter => {
+                eprintln!("{}: waiting for the end of the download", scenario.name());
+                wait_for(DOWNLOAD_LIMIT, || match host.downloads() {
+                    Ok(NO_JOB) => Some(Ok(())),
+                    Ok(_) => None,
+                    Err(e) => Some(Err(e)),
+                })
+                .ok_or("the download did not end in time")??;
+            }
             Scenario::UiOpen => host.open_ui()?,
             Scenario::LibOpen => {
                 ms_to_library = Some(self.open_library(host)?);
@@ -291,14 +371,20 @@ impl Bench {
         let plan = plan(options, scenario);
         eprintln!("{}: settling {} s", scenario.name(), plan.settle.as_secs());
         std::thread::sleep(plan.settle);
-        if matches!(scenario, Scenario::Tray | Scenario::InTray) {
-            self.cross_check_host(host)?;
+        match scenario {
+            Scenario::UiOpen | Scenario::UiClosed | Scenario::LibOpen | Scenario::LibClosed => {}
+            Scenario::DlOpen => check_downloads_tab(host)?,
+            _ => self.cross_check_host(host)?,
         }
-        let logon = self.check_state(host)?;
+        let downloads = match scenario {
+            Scenario::DlTray | Scenario::DlOpen => RUNNING,
+            _ => NO_JOB,
+        };
+        let logon = self.check_state(host, downloads)?;
         let mut windows = Vec::new();
         for n in 1..=plan.windows {
             eprintln!("{}: window {n}/{}", scenario.name(), plan.windows);
-            windows.push(self.window(host, plan.seconds)?);
+            windows.push(self.window(host, plan.seconds, downloads)?);
         }
         let totals = combine(&windows);
         let limits = limits(self.core, scenario);
@@ -359,8 +445,8 @@ impl Bench {
         cross_check(main)
     }
 
-    pub fn window(&self, host: &Host, seconds: u64) -> Result<Window, String> {
-        self.check_state(host)?;
+    pub fn window(&self, host: &Host, seconds: u64, downloads: u64) -> Result<Window, String> {
+        self.check_state(host, downloads)?;
         // The queries enclose the readings, so they do not add switches between them.
         let loop_start = Instant::now();
         let wakes = host.wakes()?;
@@ -396,7 +482,7 @@ impl Bench {
         let loop_wakes = host.wakes()?.since(wakes);
         let loop_seconds = loop_start.elapsed().as_secs_f64();
 
-        self.check_state(host)?;
+        self.check_state(host, downloads)?;
 
         for thread in named_threads(&last) {
             if !named.contains(&thread) {
@@ -444,6 +530,22 @@ impl Bench {
             },
         })
     }
+}
+
+/// Another tab would be an easier case than the one that the report names.
+fn check_downloads_tab(host: &Host) -> Result<(), String> {
+    let before = host.wakes()?;
+    std::thread::sleep(TAB_CHECK);
+    // fs-main wakes for each message to the window. One wake is this second query.
+    let messages = host
+        .wakes()?
+        .main
+        .wrapping_sub(before.main)
+        .saturating_sub(1);
+    if messages < TAB_MESSAGES {
+        return Err("the host sends no progress, so the Downloads tab is not open".into());
+    }
+    Ok(())
 }
 
 fn memory(group: &[Process]) -> (u64, u64) {
@@ -580,20 +682,22 @@ mod tests {
                 mock_extra: None,
                 expect_fail,
             };
-            let count = |(signed_in, list): (bool, &[Scenario])| (signed_in, list.len());
+            let count = |l: Lifetime| (l.signed_in, l.job, l.scenarios.len());
             lifetimes(&options)
                 .into_iter()
                 .map(count)
                 .collect::<Vec<_>>()
         };
         use CoreKind::{Mock, Real};
-        assert_eq!(run(Mock, false, None), [(false, 3), (true, 3)]);
-        assert_eq!(run(Mock, true, None), [(true, 3)]);
-        assert_eq!(run(Mock, false, Some(Metric::Cpu)), [(false, 1)]);
-        assert_eq!(run(Mock, true, Some(Metric::Cpu)), [(true, 1)]);
-        // The real core never signs in without being told so.
-        assert_eq!(run(Real, false, None), [(false, 3)]);
-        assert_eq!(run(Real, true, None), [(true, 3)]);
+        let (out, signed_in) = ((false, false, 3), (true, false, 3));
+        let (loading, loaded) = ((true, true, 2), (true, true, 1));
+        assert_eq!(run(Mock, false, None), [out, signed_in, loading, loaded]);
+        assert_eq!(run(Mock, true, None), [signed_in, loading, loaded]);
+        assert_eq!(run(Mock, false, Some(Metric::Cpu)), [(false, false, 1)]);
+        assert_eq!(run(Mock, true, Some(Metric::Cpu)), [(true, false, 1)]);
+        // The real core never signs in without being told so, and never downloads.
+        assert_eq!(run(Real, false, None), [out]);
+        assert_eq!(run(Real, true, None), [signed_in]);
     }
 
     #[test]

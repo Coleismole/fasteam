@@ -28,8 +28,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetClientRect, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, ShowWindowAsync,
-    GWL_EXSTYLE, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, WHEEL_DELTA, WM_CLOSE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NULL, WS_EX_TOOLWINDOW,
+    GWL_EXSTYLE, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, WHEEL_DELTA, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WS_EX_TOOLWINDOW,
 };
 
 use crate::sample::Reading;
@@ -48,6 +48,9 @@ const ROW_HEIGHT: u32 = 96;
 const LINE_HEIGHT: u32 = 60;
 /// Less than the list shows at once, so that no row is jumped over.
 const LINES_PER_TURN: u32 = 5;
+/// Virtual key and scan code of the shortcut for the Downloads tab, Ctrl+2.
+const CTRL: (usize, isize) = (0x11, 0x1D);
+const TWO: (usize, isize) = (0x32, 0x03);
 /// Time to load the few covers that one turn brings into view.
 const TURN_PAUSE: Duration = Duration::from_millis(40);
 
@@ -290,6 +293,11 @@ impl Host {
         })
     }
 
+    /// 0 no download job, 1 paused or waiting, 2 running.
+    pub fn downloads(&self) -> Result<u64, String> {
+        self.ask(control::QUERY_DOWNLOADS)
+    }
+
     pub fn pid(&self) -> u32 {
         // SAFETY: the handle is open and owned by us.
         unsafe { GetProcessId(self.process.as_raw_handle()) }
@@ -389,6 +397,12 @@ impl Host {
         Ok(())
     }
 
+    /// Opens the Downloads tab with its shortcut. The real keyboard stays as it is.
+    pub fn open_downloads(&self) -> Result<(), String> {
+        let (_, window) = self.ui_window()?.ok_or("there is no window for the keys")?;
+        press_ctrl_2(window)
+    }
+
     pub fn minimise_ui(&self) -> Result<(), String> {
         let (_, window) = self.ui_window()?.ok_or("there is no window to minimise")?;
         minimise(window)
@@ -444,6 +458,23 @@ impl Drop for Host {
             }
         }
     }
+}
+
+fn press_ctrl_2(window: HWND) -> Result<(), String> {
+    // Bits 30 and 31 say that the key was down and goes up.
+    const UP: isize = 0xC000_0000;
+    for (message, (key, scan), bits) in [
+        (WM_KEYDOWN, CTRL, 0),
+        (WM_KEYDOWN, TWO, 0),
+        (WM_KEYUP, TWO, UP),
+        (WM_KEYUP, CTRL, UP),
+    ] {
+        // SAFETY: the message carries no pointer; a stale window only makes the call fail.
+        if unsafe { PostMessageW(window, message, key, 1 | scan << 16 | bits) } == 0 {
+            return Err("the window takes no keys".into());
+        }
+    }
+    Ok(())
 }
 
 fn minimise(window: HWND) -> Result<(), String> {
