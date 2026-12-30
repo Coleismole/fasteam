@@ -1,10 +1,10 @@
 # Phase 2 report: sign-in, library and covers
 
-**In progress.** Live tests L-1 to L-5 and the benchmark of L-6 are done. The network part of L-6 and L-7 to L-10 are not. Contract: [SPEC.md](SPEC.md).
+**In progress.** Live tests L-1 to L-5, the benchmark of L-6, and L-7 are done. The network part of L-6 and L-8 to L-10 are not. Contract: [SPEC.md](SPEC.md).
 
 ## Live tests
 
-2026-12-30, Phase 0 PC, Steam client 1797911173, stock Steam closed. L-1 to L-3 signed out with commit 857b243, L-4 and L-5 with fd73356, L-6 with 31cf3bb. One run each.
+2026-12-30, Phase 0 PC, Steam client 1797911173, stock Steam closed. L-1 to L-3 signed out with commit 857b243, L-4 and L-5 with fd73356, L-6 and L-7 with 31cf3bb. One run each, L-7 two.
 
 | # | Result |
 |---|---|
@@ -14,6 +14,7 @@
 | L-4 | Passed. The core was signed in 0.8 s after the approval reached fasteam. `client` audience: yes. The saved sign-in is valid for 211 days. `BHasCachedCredentials`: yes before, yes after sign-in, yes after Quit. Log-off took 0.25 s. Stock Steam then signed in by itself with the same account |
 | L-5 | Ran without a crash, `overrun` or game update. Signed in from the saved sign-in in 0.5 s. Two readings took 1.38 s and 1.28 s. Of all entries: name 98%, type 98%. Of the listed ones: playtime 100%, last played 22% (0 also means never), art hashed 14%, plain 56%, refused 0%. 8 covers loaded, none failed. `GetNumInstalledApps` equal: **no**. The owner compared playtime and last played of three games with stock Steam: all equal |
 | L-6 | Benchmark passed, all budgets kept, numbers below. No game update started. Network off and on: not tested yet |
+| L-7 | Passed. fasteam noticed Steam 0.11 to 0.12 s after its start, was logged off after 0.27 to 0.33 s and had closed its core after 0.65 to 0.82 s. By Steam's log, stock Steam logged on only after that, with the same account, and stayed signed in. After Steam had closed, Resume signed fasteam in again in 1.4 s, and the library was read. Stock Steam then signed in once more. All sign-ins gave result OK. Signing out of stock Steam (6.5) was not tried |
 
 - **The core keeps our token, and stock Steam then uses it in place of its own.** Steam's connection log shows it: from L-4 on,
   each sign-in of stock Steam used the token issued at the moment of our QR sign-in. `BHasCachedCredentials` could not show
@@ -26,6 +27,8 @@
   installed bit. Steam's own files show one such app, an install that was never finished. We show it as not installed.
 - After L-5 the list also got the installed apps that the account does not own itself, for example from family sharing. No
   test shows yet that such an app really appears.
+- **First run of L-7 stopped early by the test script, not by a fault.** `ActiveUser` was set, then empty, then set again after
+  Steam's own sign-in 2 s after its start. The script took the gap for a sign-out. In the second run it waited for a stable value.
 - About 30% of the listed entries have no art value and show a tile.
 - An earlier try of L-4 ended without a scan after 7 minutes. All polls were answered without an error, Cancel worked, and
   nothing was stored.
