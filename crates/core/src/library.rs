@@ -9,7 +9,7 @@ use crate::{AppRead, CoreError};
 use fasteam_ipc::{
     art_path_ok, Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CStr};
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NOT_SUPPORTED};
 
@@ -28,8 +28,9 @@ pub(crate) const APPS_METHODS: [&str; 1] = ["GetAppData"];
 type GetAppData = unsafe extern "system" fn(Obj, u32, *const c_char, *mut u8, i32) -> i32;
 
 pub(crate) const MANAGER_CLASS: &str = "IClientAppManagerMap";
-pub(crate) const MANAGER_METHODS: [&str; 1] = ["GetAppInstallState"];
+pub(crate) const MANAGER_METHODS: [&str; 2] = ["GetAppInstallState", "GetInstalledApps"];
 type GetInstallState = unsafe extern "system" fn(Obj, u32) -> u32;
+type GetInstalledApps = unsafe extern "system" fn(Obj, *mut u32, u32) -> u32;
 
 const NAME: &CStr = c"common/name";
 const TYPE: &CStr = c"common/type";
@@ -103,6 +104,7 @@ pub(crate) struct Library {
     last_played: Option<Method<GetLastPlayed>>,
     data: Option<Method<GetAppData>>,
     install_state: Option<Method<GetInstallState>>,
+    installed: Option<Method<GetInstalledApps>>,
 }
 
 impl Library {
@@ -130,16 +132,21 @@ impl Library {
         let [subscribed, minutes, last_played] =
             USER_METHODS.map(|name| user_methods.get(name).copied());
         let [data] = APPS_METHODS.map(|name| apps_methods.get(name).copied());
-        let [install_state] = MANAGER_METHODS.map(|name| manager_methods.get(name).copied());
+        let [install_state, installed] =
+            MANAGER_METHODS.map(|name| manager_methods.get(name).copied());
         Self {
             subscribed: method(user, subscribed),
             minutes: method(user, minutes),
             last_played: method(user, last_played),
             data: method(apps, data),
             install_state: method(manager, install_state),
+            installed: method(manager, installed),
         }
     }
 
+    /// The apps of the account, then the installed ones that it does not own, for example those
+    /// of a family member. Empty as long as the core does not know the account's own apps.
+    ///
     /// # Safety
     /// On the thread that owns the core, while its user exists.
     pub unsafe fn owned(&self, out: &mut Vec<u32>) -> Result<(), CoreError> {
@@ -151,7 +158,38 @@ impl Library {
         let count = (m.call)(m.this, ids.as_mut_ptr(), MAX_IDS as u32, 0);
         let count = (count as usize).min(MAX_IDS);
         out.extend_from_slice(&ids.checked()?[..count]);
+        if !out.is_empty() {
+            let known: HashSet<u32> = out.iter().copied().collect();
+            let mut installed = self.installed()?;
+            // The state has the last word, so a list that we misread adds nothing.
+            installed.retain(|&id| !known.contains(&id) && self.is_installed(id));
+            installed.sort_unstable();
+            installed.dedup();
+            installed.truncate(MAX_IDS - out.len());
+            out.append(&mut installed);
+        }
         Ok(())
+    }
+
+    /// What the core lists as installed. Empty if this build cannot say.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn installed(&self) -> Result<Vec<u32>, CoreError> {
+        let Some(m) = &self.installed else {
+            return Ok(Vec::new());
+        };
+        let mut ids = Buffer::<u32>::new(MAX_IDS);
+        let count = (m.call)(m.this, ids.as_mut_ptr(), MAX_IDS as u32);
+        let count = (count as usize).min(MAX_IDS);
+        Ok(ids.checked()?[..count].to_vec())
+    }
+
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn is_installed(&self, id: u32) -> bool {
+        self.install_state(id)
+            .is_some_and(|state| state & STATE_INSTALLED != 0)
     }
 
     /// # Safety

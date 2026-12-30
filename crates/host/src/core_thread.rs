@@ -62,8 +62,9 @@ const LOG_OFF_STAY: Duration = Duration::from_secs(5);
 const LOG_ON_FAST: Duration = Duration::from_secs(30);
 /// A core that survived a sign-in for this long is not going to crash from it.
 const RISK_LIMIT: Duration = Duration::from_secs(10);
-/// Between two slices of the library.
-const READING_MS: u32 = 15;
+/// Between two slices of the library: only look for commands. A pause of 15 ms, which Windows
+/// makes longer, took most of the 1.4 s that a real library needed.
+const READING_MS: u32 = 0;
 
 /// EResult.
 const OK: i32 = 1;

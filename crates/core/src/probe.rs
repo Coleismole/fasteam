@@ -21,6 +21,8 @@ pub struct Probe {
     pub cached_credentials: Option<bool>,
     /// Whether the core counts as many installed apps as we found. `None` before a full read.
     pub installed_total_equal: Option<bool>,
+    /// Whether the core lists an app as installed whose state says no. `None` without a list.
+    pub installed_unsure: Option<bool>,
     /// `None` before any app was read.
     pub shares: Option<Shares>,
     /// Every callback seen so far: number and payload length, each pair once.
@@ -82,8 +84,7 @@ impl Tally {
         self.name += u32::from(!name.is_empty());
         self.kind += u32::from(!kind.is_empty());
         // Also for kinds that we do not list, because the core counts those as well.
-        let installed = library.install_state(id).is_some_and(|s| s & 4 != 0);
-        self.installed += u32::from(installed);
+        self.installed += u32::from(library.is_installed(id));
         library.read_app(id, &mut |row| {
             self.listed += 1;
             self.minutes += u32::from(row.flags & MINUTES_KNOWN != 0);

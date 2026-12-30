@@ -1,6 +1,6 @@
 # Phase 2 report: sign-in, library and covers
 
-**In progress.** Live tests L-1 to L-4 are done. L-5 has run, with open points. L-6 to L-10 are not done. Contract: [SPEC.md](SPEC.md).
+**In progress.** Live tests L-1 to L-4 are done. L-5 has run, and its two fixes are not measured with the real core yet. L-6 to L-10 are not done. Contract: [SPEC.md](SPEC.md).
 
 ## Live tests
 
@@ -12,15 +12,18 @@
 | L-2 | Passed, all budgets kept. Numbers below |
 | L-3 | Passed. Valve accepted our user agent. A new code came every 20 to 21 s (three seen). 15 calls, all HTTP 200 and result 1. Cancel worked, and nothing was stored |
 | L-4 | Passed. The core was signed in 0.8 s after the approval reached fasteam. `client` audience: yes. The saved sign-in is valid for 211 days. `BHasCachedCredentials`: yes before, yes after sign-in, yes after Quit. Log-off took 0.25 s. Stock Steam then signed in by itself with the same account |
-| L-5 | Ran without a crash, `overrun` or game update. Signed in from the saved sign-in in 0.5 s. Two readings took 1.38 s and 1.28 s. Of all entries: name 98%, type 98%. Of the listed ones: playtime 100%, last played 22% (0 also means never), art hashed 14%, plain 56%, refused 0%. 8 covers loaded, none failed. `GetNumInstalledApps` equal: **no**. The owner's comparison of three games is still open |
+| L-5 | Ran without a crash, `overrun` or game update. Signed in from the saved sign-in in 0.5 s. Two readings took 1.38 s and 1.28 s. Of all entries: name 98%, type 98%. Of the listed ones: playtime 100%, last played 22% (0 also means never), art hashed 14%, plain 56%, refused 0%. 8 covers loaded, none failed. `GetNumInstalledApps` equal: **no**. The owner compared playtime and last played of three games with stock Steam: all equal |
 
 - **The core keeps our token, and stock Steam then uses it in place of its own.** Steam's connection log shows it: from L-4 on,
   each sign-in of stock Steam used the token issued at the moment of our QR sign-in. `BHasCachedCredentials` could not show
   this, because it was yes from the start. So a revoke, or removing the device "fasteam", would probably sign stock Steam out.
   `REVOKE_ON_SIGN_OUT` stays false, and the sign-out text and the README now warn about it.
-- **Open from L-5:** the reading takes longer than 1 s, so the fallback of SPEC 7.7 applies. The installed total differs.
-  Possible reasons, not confirmed: installed apps that the account does not own itself (family sharing) and Steam's
-  redistributables, which the list of owned apps does not contain. About 30% of the listed entries have no art value.
+- **Changed after L-5, not yet tried with the real core:**
+  - The reading paused at least 15 ms after every 8 ms of work, which was most of the 1.4 s. The pause is gone. If a real
+    reading still takes more than 1 s, the fallback of SPEC 7.7 applies.
+  - The list now also holds installed apps that the account does not own itself, for example from family sharing. That this
+    explains the different total is not confirmed.
+- About 30% of the listed entries have no art value and show a tile.
 - An earlier try of L-4 ended without a scan after 7 minutes. All polls were answered without an error, Cancel worked, and
   nothing was stored.
 

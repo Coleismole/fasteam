@@ -318,7 +318,8 @@ Everything of Phase 1, plus exactly these. Methods are found by name; interface 
 | | `BGetAppMinutesPlayed(u32, *mut u32 total, *mut u32 recent) -> u8` | [F], L-5 |
 | | `GetAppLastPlayedTime(u32) -> u32` | [F], L-5 |
 | `IClientApps` (17, `IClientAppsMap`) | `GetAppData(u32, *const c_char key, *mut u8, i32 size) -> i32` | [P] |
-| `IClientAppManager` (43, `IClientAppManagerMap`) | `GetAppInstallState(u32) -> u32` | [F], L-5 |
+| `IClientAppManager` (43, `IClientAppManagerMap`) | `GetAppInstallState(u32) -> u32` | [P], L-5 |
+| | `GetInstalledApps(*mut u32, u32 capacity) -> u32` | [F], L-6 |
 
 - App data keys: `common/name`, `common/type` **[P]**; `common/library_assets_full/library_capsule/image/english`, `common/store_asset_mtime` **[F, L-5]**.
 - With `attended` only: `BHasCachedCredentials(*const c_char) -> u8` and `GetNumInstalledApps() -> u32`.
@@ -327,6 +328,8 @@ Everything of Phase 1, plus exactly these. Methods are found by name; interface 
 - Sign-in and library reads are allowed on `Compatible` builds. *Why this departs from Phase 1's `Tested` rule:* otherwise every Steam update would sign everybody out. The files are signature-checked, and `risk.bin` stops a crash loop. Launch, install and cloud calls still require `Tested` later.
 
 **Buffers:** zeroed, 256 bytes larger than the announced size, with a pattern behind the announced part. A changed pattern is `CoreError::Os { op: "overrun" }`. Announced: 512 bytes for text, 65,536 ids. Clamp returned counts. Find the NUL ourselves.
+
+**Installed, but not owned** (family sharing): `owned` adds what `GetInstalledApps` lists and whose state has the installed bit, once the account's own list is not empty.
 
 **Rows:** compare types without case: `game`, `demo`, `beta`, `application`, `tool`. Other types are `Skipped`. No type is `NoInfo`, even with a name: without it we cannot tell a game from a soundtrack. Name: lossy UTF-8, control and bidirectional override characters removed. Installed is `state & 4 != 0`, update needed `state & 2 != 0`. `LastPlayed = 0` means never played. Art goes through `art_path_ok`, otherwise it is empty.
 
@@ -435,7 +438,7 @@ As Phase 1, with the witness of 6.5. The log-off limit for a takeover drops from
 
 ### 7.7 Reading the library, on `fs-core`
 - Runs only while a greeted window exists and the core is `In`. Main sends `LibNone(Reading)` and `LIB_ON`; closing the window sends `LIB_OFF`.
-- `owned`, then rows for at most 8 ms, then `wait(15)` and one core step, until done. Push into `LoadBuilder`; `NoInfo` counts as unknown. UTC offset from `GetTimeZoneInformation`.
+- `owned`, then rows for at most 8 ms, then `wait(0)` and one core step, until done. (`wait(15)` took most of the 1.4 s of L-5.) Push into `LoadBuilder`; `NoInfo` counts as unknown. UTC offset from `GetTimeZoneInformation`.
 - The finished load goes to main as one queue item: `enum Outgoing { Msg(HostMsg), Load(LibraryLoad) }`. Afterwards the host keeps no copy.
 - Empty list: ask again each tick for 15 s, then send an empty library.
 - `LibraryChanged`: read everything again, 2 s after the last event and at most once per 10 s. If a load had unknown entries, read once more after 10 s. No single-row updates.

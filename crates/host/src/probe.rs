@@ -19,7 +19,8 @@ pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
         "probe.core",
         at = at,
         cached_credentials = answer(probe.cached_credentials),
-        installed_total_equal = answer(probe.installed_total_equal)
+        installed_total_equal = answer(probe.installed_total_equal),
+        installed_unsure = answer(probe.installed_unsure)
     );
     if let Some(shares) = probe.shares {
         let pct = |share: u8| Count(share.into());

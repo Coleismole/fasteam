@@ -160,7 +160,7 @@ pub trait Core {
     fn can_sign_in(&self) -> bool;
     /// Checks the loaded modules, then starts to sign in. Returns the EResult, 1 = started.
     fn log_on(&mut self, login: &Login) -> Result<i32, CoreError>;
-    /// Replaces `out` with the ids of all owned apps. `Err` if the library cannot be read on this build.
+    /// Replaces `out` with the ids of all owned apps and of the other installed ones. `Err` if the library cannot be read on this build.
     fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError>;
     /// Calls `with` once for a kind that we list.
     fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError>;

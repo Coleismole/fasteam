@@ -616,9 +616,19 @@ impl Core for SteamCore {
                 a.num_installed_apps.map(|call| call(a.manager)),
             )
         };
+        // SAFETY: as above.
+        let unsure = unsafe {
+            match self.library.installed() {
+                Ok(ids) if !ids.is_empty() => {
+                    Some(ids.iter().any(|&id| !self.library.is_installed(id)))
+                }
+                _ => None,
+            }
+        };
         Probe {
             cached_credentials: cached,
             installed_total_equal: a.tally.installed_total_equal(installed),
+            installed_unsure: unsure,
             shares: a.tally.shares(),
             callbacks: a.callbacks.clone(),
         }
@@ -673,12 +683,16 @@ mod tests {
         minutes: HashMap<u32, u32>,
         played: HashMap<u32, u32>,
         states: HashMap<u32, u32>,
+        /// Ids that the core lists as installed.
+        listed: Vec<u32>,
+        listed_count: Option<u32>,
     }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Overrun {
         No,
         Ids,
+        Installed,
         Text,
         Total,
         Recent,
@@ -842,6 +856,22 @@ mod tests {
         note("install state", world(|w| w.manager_iface == this));
         world(|w| w.states.get(&id).copied().unwrap_or(0))
     }
+    extern "system" fn get_installed(this: Obj, out: *mut u32, capacity: u32) -> u32 {
+        note(
+            "installed list",
+            world(|w| w.manager_iface == this) && capacity == 65_536,
+        );
+        world(|w| {
+            // SAFETY: the caller has at least `capacity` + 64 cells.
+            unsafe {
+                std::ptr::copy_nonoverlapping(w.listed.as_ptr(), out, w.listed.len());
+                if w.overrun == Overrun::Installed {
+                    *out.add(capacity as usize) = 0;
+                }
+            }
+            w.listed_count.unwrap_or(w.listed.len() as u32)
+        })
+    }
     #[cfg(feature = "attended")]
     extern "system" fn has_cached_credentials(this: Obj, account: *const c_char) -> u8 {
         // SAFETY: C string of the caller.
@@ -953,10 +983,13 @@ mod tests {
             user.extend(traps);
             let mut apps = vec![("GetAppData", get_app_data as *const () as usize)];
             apps.extend(traps);
-            let mut manager = vec![(
-                "GetAppInstallState",
-                get_install_state as *const () as usize,
-            )];
+            let mut manager = vec![
+                (
+                    "GetAppInstallState",
+                    get_install_state as *const () as usize,
+                ),
+                ("GetInstalledApps", get_installed as *const () as usize),
+            ];
             manager.extend(traps);
             #[cfg(feature = "attended")]
             {
@@ -1021,6 +1054,8 @@ mod tests {
                 minutes: HashMap::new(),
                 played: HashMap::new(),
                 states: HashMap::new(),
+                listed: Vec::new(),
+                listed_count: None,
             }));
             let export = |name: &CStr| {
                 let address = match name.to_str().unwrap() {
@@ -1360,7 +1395,10 @@ mod tests {
             (GET_APPS_IFACE, library::APPS_CLASS),
             (17, "IClientAppsMap")
         );
-        assert_eq!(library::MANAGER_METHODS, ["GetAppInstallState"]);
+        assert_eq!(
+            library::MANAGER_METHODS,
+            ["GetAppInstallState", "GetInstalledApps"]
+        );
         assert_eq!(
             (GET_MANAGER_IFACE, library::MANAGER_CLASS),
             (43, "IClientAppManagerMap")
@@ -1499,7 +1537,7 @@ mod tests {
         world(|w| w.owned = vec![10, 20, 30]);
         core.owned(&mut ids).unwrap();
         assert_eq!(ids, [10, 20, 30]);
-        assert_eq!(calls(), ["subscribed", "subscribed"]);
+        assert_eq!(calls(), ["subscribed", "subscribed", "installed list"]);
         // A count that cannot be true.
         world(|w| w.owned_count = Some(u32::MAX));
         core.owned(&mut ids).unwrap();
@@ -1509,6 +1547,40 @@ mod tests {
         let overrun = core.owned(&mut ids).unwrap_err();
         assert!(matches!(overrun, CoreError::Os { op: "overrun", .. }));
         assert!(ids.is_empty());
+    }
+
+    #[test]
+    fn installed_apps_of_others_are_added() {
+        let (_test, mut core) = running(Setup::good());
+        let mut ids = Vec::new();
+        world(|w| {
+            w.listed = vec![40, 20, 50, 40, 60];
+            // 50 is only being installed, and the core knows nothing of 60.
+            w.states = [(20, 4), (40, 6), (50, 2)].into();
+        });
+        // Right after a sign-in the core does not know the account's own apps yet.
+        core.owned(&mut ids).unwrap();
+        assert!(ids.is_empty());
+        world(|w| w.owned = vec![30, 20, 10]);
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids, [30, 20, 10, 40]);
+
+        // A count that cannot be true, and what a misread list could hold.
+        world(|w| w.listed_count = Some(u32::MAX));
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids, [30, 20, 10, 40]);
+
+        world(|w| w.overrun = Overrun::Installed);
+        let overrun = core.owned(&mut ids).unwrap_err();
+        assert!(matches!(overrun, CoreError::Os { op: "overrun", .. }));
+
+        // Without the method, the account's own apps are still there.
+        let mut setup = Setup::good();
+        rename(&mut setup.manager, "GetInstalledApps");
+        let (_test, mut core) = running(setup);
+        world(|w| w.owned = vec![1]);
+        core.owned(&mut ids).unwrap();
+        assert_eq!(ids, [1]);
     }
 
     #[test]
