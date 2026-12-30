@@ -6,6 +6,7 @@
 mod active_process;
 mod builds;
 mod content;
+mod guard;
 mod library;
 mod mock;
 mod mock_apps;
@@ -37,8 +38,9 @@ pub use active_process::KeyWatch;
 pub use content::{row_flags, Answer, Facts, Order, Progress};
 pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
+pub use mock_content::MockFail;
 #[cfg(feature = "attended")]
-pub use probe::{Probe, Shares};
+pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
 #[cfg(feature = "attended")]
 pub use signature::suspect;
 pub use stock::ProcessWatch;
@@ -194,28 +196,57 @@ pub trait Core {
     fn downloading(&mut self) -> Result<u32, CoreError> {
         Err(content::unsupported())
     }
-    /// The bits of the install state.
+    /// The bits of the install state. Works with every reach, and fails if this build cannot say.
     fn app_state(&mut self, _app: u32) -> Result<u32, CoreError> {
         Err(content::unsupported())
     }
-    /// `None` if the core gives no believable numbers.
+    // The ones below do not fail just because this build cannot do them: then they know nothing, or
+    // refuse. An error means that the core did something that it must not.
+    /// `None` if the core gives no believable numbers. `act` is what the job of the app does.
     fn progress(&mut self, _app: u32, _act: Act) -> Result<Option<Progress>, CoreError> {
-        Err(content::unsupported())
+        Ok(None)
     }
     /// Bytes per second.
     fn rate(&mut self) -> Result<u32, CoreError> {
-        Err(content::unsupported())
+        Ok(0)
     }
-    /// Replaces `out` with the library folders.
-    fn folders(&mut self, _out: &mut Vec<Folder>) -> Result<(), CoreError> {
-        Err(content::unsupported())
+    /// Replaces `out` with the library folders, at most 26, with their whole paths.
+    fn folders(&mut self, out: &mut Vec<Folder>) -> Result<(), CoreError> {
+        out.clear();
+        Ok(())
     }
+    /// What can be done with an app. Makes the same checks as `order`, but for an install any
+    /// folder will do.
     fn facts(&mut self, _app: u32) -> Result<Facts, CoreError> {
-        Err(content::unsupported())
+        Ok(Facts::unsupported(0))
     }
     /// Makes all checks again, then the one call.
     fn order(&mut self, _order: &Order) -> Result<Answer, CoreError> {
         Ok(Answer::No(Why::Unsupported, 0))
+    }
+    /// Makes this a run that tests orders for real: from now on `order` refuses every app but
+    /// this one, and with `None` every app. The gates of this build do not count for it, all other
+    /// checks do. False, and then every app is refused, if `app` is none of the test apps.
+    #[cfg(feature = "attended")]
+    fn content_test(&mut self, _app: Option<u32>) -> bool {
+        false
+    }
+    /// The first test app that belongs to the account, is not installed, has no licence agreement
+    /// and is small enough.
+    #[cfg(feature = "attended")]
+    fn find_test_app(&mut self) -> Result<Option<u32>, CoreError> {
+        Ok(None)
+    }
+    /// Compares what the core says about one owned app with the files on the disk, and counts the
+    /// result for `probe`. Changes nothing.
+    #[cfg(feature = "attended")]
+    fn read_content(&mut self, _app: u32) -> Result<(), CoreError> {
+        Ok(())
+    }
+    /// The speed limit that is set in Steam. Only to compare it, never to write it down.
+    #[cfg(feature = "attended")]
+    fn stored_limit(&mut self) -> Result<Option<i32>, CoreError> {
+        Ok(None)
     }
     /// The check of `log_on` at another time, so that a live test can stop before there is a token.
     /// It does not count for `log_on`.

@@ -2,14 +2,17 @@
 //! It ships inside the product so that CI measures the exact release bytes.
 
 use crate::active_process::{ActiveProcess, Saved, Witness};
+use crate::guard::{Ask, Now};
 use crate::mock_apps::{mock_app, mock_app_id, MAX_APPS};
-use crate::mock_content::MockContent;
+use crate::mock_content::{MockContent, MockFail};
 use crate::stock::Stock;
 use crate::{
-    AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login, OpenError, Refusal, Site,
+    Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Facts, InstallLock, Login, OpenError,
+    Order, Progress, Refusal, Site,
 };
-use fasteam_ipc::{Logon, Reach, Row, Trust};
+use fasteam_ipc::{Act, Folder, Logon, Reach, Row, Trust};
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -31,6 +34,8 @@ pub enum MockHang {
     LogOn,
     LogOff,
     Library,
+    /// The one call inside `order`, after all checks.
+    Content,
 }
 
 /// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
@@ -58,7 +63,8 @@ pub struct MockSpec {
     pub open_ms: u32,
     /// `Refusal` number returned by `open`, or 0.
     pub refuse: u16,
-    /// Value of `games_running`.
+    /// Value of `games_running`. A number in the file `games` in the folder of this instance comes
+    /// first, so that a test can start and end a game.
     pub games: u32,
     /// The step, counted from 1, that never returns.
     pub step_hang_after: Option<u32>,
@@ -96,6 +102,15 @@ pub struct MockSpec {
     pub foreign: u32,
     /// Time from `hold` until nothing downloads any more.
     pub stop_ms: u32,
+    /// Size of every job.
+    pub size_mb: u32,
+    /// Speed of downloads and checks, in Mbit/s.
+    pub dl_mbps: u32,
+    pub dl_fail: MockFail,
+    /// Time that an uninstall takes.
+    pub uninstall_ms: u32,
+    /// The host queues an update of `mock_app_id(9)` after the sign-in.
+    pub job: bool,
 }
 
 impl MockSpec {
@@ -128,6 +143,11 @@ impl MockSpec {
             reach: Reach::Change,
             foreign: 0,
             stop_ms: 100,
+            size_mb: 100,
+            dl_mbps: 800,
+            dl_fail: MockFail::None,
+            uninstall_ms: 200,
+            job: false,
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -161,6 +181,7 @@ impl MockSpec {
                         "log-on" => MockHang::LogOn,
                         "log-off" => MockHang::LogOff,
                         "library" => MockHang::Library,
+                        "content" => MockHang::Content,
                         _ => return Err(()),
                     }
                 }
@@ -185,6 +206,21 @@ impl MockSpec {
                 }
                 "foreign" => spec.foreign = number(0, u32::MAX)?,
                 "stop_ms" => spec.stop_ms = number(0, u32::MAX)?,
+                "size_mb" => spec.size_mb = number(1, 5_000_000)?,
+                "dl_mbps" => spec.dl_mbps = number(1, 1_000_000)?,
+                "dl_fail" => {
+                    spec.dl_fail = match value {
+                        "none" => MockFail::None,
+                        "disk" => MockFail::Disk,
+                        "net" => MockFail::Net,
+                        "locked" => MockFail::Locked,
+                        "silent" => MockFail::Silent,
+                        "error" => MockFail::Error,
+                        _ => return Err(()),
+                    }
+                }
+                "uninstall_ms" => spec.uninstall_ms = number(0, u32::MAX)?,
+                "job" => spec.job = number(0, 1)? == 1,
                 _ => return Err(()),
             }
         }
@@ -299,6 +335,10 @@ const KICK_AFTER: Duration = Duration::from_secs(2);
 /// Time per app with `lib=slow`.
 const SLOW_READ: Duration = Duration::from_millis(5);
 
+/// The test app of a mock, `mock_app_id(1)`: it can be installed.
+#[cfg(feature = "attended")]
+pub(crate) const TEST_APP: u32 = 2_000_000_010;
+
 /// What the pretended sign-in does next.
 #[derive(Clone, Copy)]
 enum Session {
@@ -335,6 +375,22 @@ struct MockCore {
 }
 
 impl MockCore {
+    fn games(&self) -> u32 {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|base| PathBuf::from(base).join(format!("fasteam/mock-{}/games", self.spec.id)))
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(self.spec.games)
+    }
+
+    fn now(&self) -> Now {
+        Now {
+            reach: self.content.reach(),
+            signed_in: matches!(self.session, Session::In { .. }),
+            games: Some(self.games()),
+        }
+    }
+
     /// Moves the sign-in on and returns the state to report.
     fn advance(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Logon {
         let now = Instant::now();
@@ -411,12 +467,12 @@ impl Core for MockCore {
             self.logon = logon;
             on(CoreEvent::Logon(logon));
         }
-        self.content.step(logon == Logon::In, on);
+        self.content.step(logon, on);
         Ok(())
     }
 
     fn games_running(&mut self) -> Result<u32, CoreError> {
-        Ok(self.spec.games)
+        Ok(self.games())
     }
 
     fn begin_log_off(&mut self) -> Result<(), CoreError> {
@@ -475,7 +531,12 @@ impl Core for MockCore {
         if self.spec.lib == MockLibrary::Slow {
             std::thread::sleep(SLOW_READ);
         }
-        Ok(mock_app(id, with))
+        Ok(mock_app(id, &mut |row| {
+            with(&Row {
+                flags: self.content.row_flags(id, row.flags),
+                ..*row
+            });
+        }))
     }
 
     fn reach(&self) -> Reach {
@@ -488,6 +549,57 @@ impl Core for MockCore {
 
     fn downloading(&mut self) -> Result<u32, CoreError> {
         self.content.downloading()
+    }
+
+    fn app_state(&mut self, app: u32) -> Result<u32, CoreError> {
+        Ok(self.content.state_of(app))
+    }
+
+    fn progress(&mut self, app: u32, act: Act) -> Result<Option<Progress>, CoreError> {
+        Ok(self.content.progress(app, act))
+    }
+
+    fn rate(&mut self) -> Result<u32, CoreError> {
+        Ok(self.content.rate())
+    }
+
+    fn folders(&mut self, out: &mut Vec<Folder>) -> Result<(), CoreError> {
+        *out = self.content.folders()?;
+        Ok(())
+    }
+
+    fn facts(&mut self, app: u32) -> Result<Facts, CoreError> {
+        self.content.facts(app, self.now())
+    }
+
+    fn order(&mut self, order: &Order) -> Result<Answer, CoreError> {
+        let now = self.now();
+        let hangs = self.spec.hang == MockHang::Content;
+        self.content.order(order, now, &|| {
+            if hangs {
+                hang();
+            }
+        })
+    }
+
+    #[cfg(feature = "attended")]
+    fn content_test(&mut self, app: Option<u32>) -> bool {
+        self.content.test_only(app)
+    }
+
+    #[cfg(feature = "attended")]
+    fn find_test_app(&mut self) -> Result<Option<u32>, CoreError> {
+        Ok(Some(TEST_APP).filter(|&app| self.content.state_of(app) & 4 == 0))
+    }
+
+    #[cfg(feature = "attended")]
+    fn read_content(&mut self, _app: u32) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    #[cfg(feature = "attended")]
+    fn stored_limit(&mut self) -> Result<Option<i32>, CoreError> {
+        Ok(Some(0))
     }
 
     #[cfg(feature = "attended")]
@@ -579,6 +691,11 @@ mod tests {
         assert_eq!((s.wipe_user, s.apps, s.churn), (true, 0, false));
         assert_eq!(s.lib, MockLibrary::Ok);
         assert_eq!((s.reach, s.foreign, s.stop_ms), (Reach::Change, 0, 100));
+        assert_eq!(
+            (s.size_mb, s.dl_mbps, s.dl_fail),
+            (100, 800, MockFail::None)
+        );
+        assert_eq!((s.uninstall_ms, s.job), (200, false));
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -589,7 +706,8 @@ mod tests {
             "open_ms=1,refuse=5,games=2,step_hang_after=3,close_hang=1,ballast_mb=64,\
              spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z,signed_in=1,signin=wrong-once,\
              logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1,\
-             log_off_ms=8,hang=log-on,reach=hold,foreign=9,stop_ms=5",
+             log_off_ms=8,hang=log-on,reach=hold,foreign=9,stop_ms=5,size_mb=1000000,\
+             dl_mbps=7,dl_fail=disk,uninstall_ms=6,job=1",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -603,6 +721,20 @@ mod tests {
         assert_eq!(s.lib, MockLibrary::Slow);
         assert_eq!((s.log_off_ms, s.hang), (8, MockHang::LogOn));
         assert_eq!((s.reach, s.foreign, s.stop_ms), (Reach::Hold, 9, 5));
+        assert_eq!((s.size_mb, s.dl_mbps), (1_000_000, 7));
+        assert_eq!((s.uninstall_ms, s.job), (6, true));
+        assert_eq!(s.dl_fail, MockFail::Disk);
+        for (name, fail) in [
+            ("none", MockFail::None),
+            ("disk", MockFail::Disk),
+            ("net", MockFail::Net),
+            ("locked", MockFail::Locked),
+            ("silent", MockFail::Silent),
+            ("error", MockFail::Error),
+        ] {
+            let s = MockSpec::parse(&format!("id=a,dl_fail={name}")).unwrap();
+            assert_eq!(s.dl_fail, fail);
+        }
         for reach in [Reach::None, Reach::Hold, Reach::Change] {
             let s = MockSpec::parse(&format!("id=a,reach={}", reach.code())).unwrap();
             assert_eq!(s.reach, reach);
@@ -616,6 +748,7 @@ mod tests {
             ("none", MockHang::None),
             ("log-off", MockHang::LogOff),
             ("library", MockHang::Library),
+            ("content", MockHang::Content),
         ] {
             let s = MockSpec::parse(&format!("id=a,hang=log-on,hang={name}")).unwrap();
             assert_eq!(s.hang, hang, "the last one counts");
@@ -659,6 +792,13 @@ mod tests {
             "id=a,reach=all",
             "id=a,foreign=-1",
             "id=a,stop_ms=x",
+            "id=a,size_mb=0",
+            "id=a,size_mb=5000001",
+            "id=a,dl_mbps=0",
+            "id=a,dl_fail=",
+            "id=a,dl_fail=Disk",
+            "id=a,uninstall_ms=-1",
+            "id=a,job=2",
             "id=a,log_off_ms=x",
             "id=a,hang=1",
             "id=a,close_hang=2",
@@ -977,6 +1117,341 @@ mod tests {
         let mut core = crate::open(&site, &mode).ok().unwrap();
         assert_eq!(core.reach(), Reach::Hold);
         assert_eq!((core.hold(), core.downloading()), (Ok(()), Ok(0)));
+    }
+
+    /// A signed-in core. Keep the other two as long as it.
+    fn content_core(extra: &str) -> (Box<dyn Core>, Site, KeyCleanup) {
+        let (mode, site, _, cleanup) = setup(&format!(",logon_ms=0,stop_ms=20{extra}"));
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        (core, site, cleanup)
+    }
+
+    /// Steps until `done` and returns every change of a state on the way: index of the app, or 0
+    /// for the redistributables, the new state and the error.
+    fn run_until(
+        core: &mut dyn Core,
+        done: impl Fn(&mut dyn Core) -> bool,
+    ) -> Vec<(u32, u32, u32)> {
+        let start = Instant::now();
+        let mut seen = Vec::new();
+        while !done(core) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "stuck: {seen:x?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            core.step(&mut |e| {
+                if let CoreEvent::AppState {
+                    app, state, error, ..
+                } = e
+                {
+                    let n = app.saturating_sub(mock_app_id(0)) / 10;
+                    seen.push((n, state, error));
+                }
+            })
+            .unwrap();
+        }
+        seen
+    }
+
+    fn quiet(core: &mut dyn Core) -> bool {
+        core.downloading() == Ok(0)
+    }
+
+    fn state_is(n: u32, want: u32) -> impl Fn(&mut dyn Core) -> bool {
+        move |core| core.app_state(mock_app_id(n)) == Ok(want)
+    }
+
+    fn install(n: u32) -> Order {
+        Order::Install {
+            app: mock_app_id(n),
+            folder: 0,
+        }
+    }
+
+    fn flags(core: &mut dyn Core, n: u32) -> u8 {
+        let mut flags = 0;
+        core.read_app(mock_app_id(n), &mut |row| flags = row.flags)
+            .unwrap();
+        flags
+    }
+
+    #[test]
+    fn facts_of_the_special_apps() {
+        use fasteam_ipc::{Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY};
+        let (mut core, _site, _cleanup) = content_core("");
+        let both = CAN_VERIFY | CAN_UNINSTALL;
+        for (n, can, why) in [
+            (1, CAN_INSTALL, Why::None),
+            (3, CAN_VERIFY, Why::Files),
+            (6, both, Why::None),
+            (7, 0, Why::Eula),
+            (8, 0, Why::NoSize),
+            (9, CAN_VERIFY | CAN_UPDATE, Why::State),
+            (12, both, Why::None),
+            (49, 0, Why::State),
+        ] {
+            let facts = core.facts(mock_app_id(n)).ok().unwrap();
+            assert_eq!((facts.can, facts.why), (can, why), "{n}");
+        }
+        let facts = core.facts(mock_app_id(6)).ok().unwrap();
+        assert_eq!((facts.on_disk, facts.needed), (100_000_000, 0));
+        assert_eq!(facts.path, r"X:\Mock\steamapps\common\Sample 6");
+        let mut folders = Vec::new();
+        core.folders(&mut folders).unwrap();
+        let paths: Vec<_> = folders.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, [r"X:\Mock", r"Y:\Mock"]);
+        let small = Order::Install {
+            app: mock_app_id(1),
+            folder: folders[1].index,
+        };
+        assert_eq!(core.order(&small), Ok(Answer::No(Why::Space, 0)));
+        assert_eq!(core.order(&install(7)), Ok(Answer::No(Why::Eula, 0)));
+
+        // Largest job of the benchmark.
+        let (mut core, _site, _cleanup) = content_core(",size_mb=1000000");
+        assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
+    }
+
+    #[test]
+    fn an_install_from_start_to_end() {
+        use fasteam_ipc::{Part, UPDATE_NEEDED};
+        let (mut core, _site, _cleanup) = content_core(",size_mb=20");
+        let app = mock_app_id(1);
+        assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
+        assert_eq!(core.app_state(app), Ok(0x402));
+        let seen = run_until(core.as_mut(), |c| c.downloading() == Ok(app));
+        assert_eq!(
+            seen,
+            [(1, 0x402, 0), (0, 0x500, 0), (0, 4, 0), (1, 0x502, 0)]
+        );
+        assert_eq!(core.rate(), Ok(100_000_000));
+        run_until(core.as_mut(), |c| {
+            let p = c.progress(app, Act::Install).ok().flatten();
+            p.is_some_and(|p| p.part == Part::Download && p.done > 0 && p.done < p.total)
+        });
+        run_until(core.as_mut(), |c| {
+            let p = c.progress(app, Act::Install).ok().flatten();
+            p.is_some_and(|p| p.part == Part::Finish && p.done == p.total)
+        });
+        assert_eq!(run_until(core.as_mut(), quiet), [(1, 4, 0)]);
+        assert_eq!(core.rate(), Ok(0));
+        let want = fasteam_ipc::INSTALLED | fasteam_ipc::INSTALL_KNOWN;
+        assert_eq!(flags(core.as_mut(), 1) & (want | UPDATE_NEEDED), want);
+
+        // The redistributables are there now.
+        assert_eq!(core.order(&install(2)), Ok(Answer::Sent));
+        let seen = run_until(core.as_mut(), |c| !quiet(c));
+        assert_eq!(seen, [(2, 0x402, 0), (2, 0x502, 0)]);
+    }
+
+    #[test]
+    fn pause_keeps_what_was_done() {
+        let (mut core, _site, _cleanup) = content_core(",size_mb=200");
+        let app = mock_app_id(9);
+        assert_eq!(core.order(&Order::Go(app)), Ok(Answer::Sent));
+        let done = |core: &mut dyn Core| {
+            let p = core.progress(app, Act::Update).ok().flatten();
+            p.map_or(0, |p| p.done)
+        };
+        run_until(core.as_mut(), |c| done(c) > 5_000_000);
+        core.hold().unwrap();
+        run_until(core.as_mut(), quiet);
+        assert_eq!(core.app_state(app), Ok(0x406));
+        let before = done(core.as_mut());
+        std::thread::sleep(Duration::from_millis(50));
+        core.step(&mut |_| {}).unwrap();
+        assert_eq!(done(core.as_mut()), before);
+        // Slower from here on.
+        assert_eq!(core.order(&Order::Limit(8_000)), Ok(Answer::Sent));
+        assert_eq!(core.order(&Order::Go(app)), Ok(Answer::Sent));
+        run_until(core.as_mut(), |c| !quiet(c));
+        assert!(done(core.as_mut()) >= before);
+        assert_eq!(core.rate(), Ok(1_000_000));
+        let steam = Order::Limit(fasteam_ipc::LIMIT_OF_STEAM);
+        assert_eq!(core.order(&steam), Ok(Answer::Sent));
+        run_until(core.as_mut(), state_is(9, 4));
+
+        // An order that is taken back before it starts.
+        assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
+        core.hold().unwrap();
+        run_until(core.as_mut(), state_is(1, 0x402));
+        assert!(quiet(core.as_mut()));
+        let partly = flags(core.as_mut(), 1) & fasteam_ipc::PARTLY;
+        assert_ne!(partly, 0);
+    }
+
+    #[test]
+    fn verify_and_uninstall() {
+        use fasteam_ipc::{Part, Why};
+        let (mut core, _site, _cleanup) = content_core(",size_mb=5,uninstall_ms=60");
+        let app = mock_app_id(6);
+        assert_eq!(core.order(&Order::Verify(app)), Ok(Answer::Sent));
+        run_until(core.as_mut(), |c| !quiet(c));
+        let p = core.progress(app, Act::Verify).ok().flatten().unwrap();
+        assert!(p.part == Part::Check && p.total == 5_000_000);
+        let no = Ok(Answer::No(Why::State, 0));
+        assert_eq!(core.order(&Order::Uninstall(app)), no, "busy");
+        run_until(core.as_mut(), quiet);
+        assert_eq!(core.app_state(app), Ok(4));
+
+        for (n, left) in [(6, 1), (12, 0x44)] {
+            let start = Instant::now();
+            assert_eq!(
+                core.order(&Order::Uninstall(mock_app_id(n))),
+                Ok(Answer::Sent)
+            );
+            // Nothing stops this one.
+            core.hold().unwrap();
+            let seen = run_until(core.as_mut(), state_is(n, left));
+            assert_eq!(seen, [(n, 0x804, 0), (n, left, 0)]);
+            assert!(start.elapsed() >= Duration::from_millis(60));
+        }
+        let no = Ok(Answer::No(Why::Files, 0));
+        assert_eq!(core.order(&Order::Uninstall(mock_app_id(3))), no);
+    }
+
+    #[test]
+    fn every_kind_of_failure() {
+        for (name, code, done) in [
+            ("disk", 12, 2_500_000),
+            ("net", 21, 0),
+            ("locked", 39, 5_000_000),
+        ] {
+            let (mut core, _site, _cleanup) = content_core(&format!(",size_mb=5,dl_fail={name}"));
+            let app = mock_app_id(9);
+            for _ in 0..2 {
+                assert_eq!(core.order(&Order::Go(app)), Ok(Answer::Sent));
+                run_until(core.as_mut(), |c| !quiet(c));
+                assert_eq!(run_until(core.as_mut(), quiet), [(9, 0x406, code)]);
+                let p = core.progress(app, Act::Update).ok().flatten().unwrap();
+                assert!(p.done >= done && u32::from(p.error) == code, "{name}");
+            }
+        }
+        let (mut core, _site, _cleanup) = content_core(",dl_fail=silent");
+        for order in [Order::Go(mock_app_id(9)), Order::Uninstall(mock_app_id(6))] {
+            assert_eq!(core.order(&order), Ok(Answer::Sent));
+        }
+        core.step(&mut |e| assert!(!matches!(e, CoreEvent::AppState { .. })))
+            .unwrap();
+        assert!(quiet(core.as_mut()));
+        let (mut core, _site, _cleanup) = content_core(",dl_fail=error");
+        assert!(core.order(&Order::Go(mock_app_id(9))).is_err());
+        // A no is still a no.
+        assert!(matches!(core.order(&install(6)), Ok(Answer::No(..))));
+        assert_eq!(core.games_running(), Ok(0));
+    }
+
+    #[test]
+    fn a_foreign_app_gets_in_front_of_our_job() {
+        let (mut core, _site, _cleanup) = content_core(",foreign=2,size_mb=1000000");
+        let app = mock_app_id(9);
+        let foreign = |c: &mut dyn Core| c.downloading() == Ok(mock_app_id(18));
+        for _ in 0..2 {
+            assert_eq!(core.order(&Order::Go(app)), Ok(Answer::Sent));
+            run_until(core.as_mut(), |c| c.downloading() == Ok(app));
+            run_until(core.as_mut(), foreign);
+            assert_eq!(core.app_state(app), Ok(0x406));
+            core.hold().unwrap();
+            run_until(core.as_mut(), quiet);
+            assert_eq!(
+                core.app_state(app),
+                Ok(0x406),
+                "our job does not come back alone"
+            );
+        }
+        // The user asks for that app: now it is a job like any other.
+        assert_eq!(core.order(&Order::Go(mock_app_id(18))), Ok(Answer::Sent));
+        run_until(core.as_mut(), foreign);
+        run_until(core.as_mut(), |c| {
+            let p = c.progress(mock_app_id(18), Act::Update).ok().flatten();
+            p.is_some_and(|p| p.done > 0)
+        });
+    }
+
+    #[test]
+    fn a_job_survives_a_lost_connection_but_no_log_off() {
+        let (mut core, _site, _cleanup) = content_core(",kick=3,size_mb=1000000");
+        let app = mock_app_id(9);
+        assert_eq!(core.order(&Order::Go(app)), Ok(Answer::Sent));
+        run_until(core.as_mut(), |c| !quiet(c));
+        step_until(core.as_mut(), Logon::Out);
+        assert_eq!((core.downloading(), core.rate()), (Ok(app), Ok(0)));
+        let no = Ok(Answer::No(fasteam_ipc::Why::SignedOut, 0));
+        assert_eq!(core.order(&install(1)), no);
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        assert_eq!(core.downloading(), Ok(app));
+        assert_ne!(core.rate(), Ok(0));
+        core.begin_log_off().unwrap();
+        run_until(core.as_mut(), quiet);
+        assert_eq!(core.app_state(app), Ok(0x406));
+    }
+
+    #[test]
+    fn games_come_from_the_file_if_there_is_one() {
+        use fasteam_ipc::Why;
+        let (mut core, site, _cleanup) = content_core(",games=1");
+        let go = Order::Go(mock_app_id(9));
+        assert_eq!(core.order(&go), Ok(Answer::No(Why::GameRuns, 0)));
+        // `%LOCALAPPDATA%\fasteam\mock-<id>`, as the host uses it.
+        let id = site.lock.rsplit('-').next().unwrap();
+        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let dir = base.join("fasteam").join(format!("mock-{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read = ["0\r\n", "3", "x"].map(|text| {
+            std::fs::write(dir.join("games"), text).unwrap();
+            core.games_running()
+        });
+        std::fs::write(dir.join("games"), "0").unwrap();
+        let sent = core.order(&go);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(read, [Ok(0), Ok(3), Ok(1)]);
+        assert_eq!(sent, Ok(Answer::Sent));
+    }
+
+    #[test]
+    fn a_hanging_order_hangs_after_the_checks() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let (tx, rx) = channel();
+        // Left hanging on purpose; it ends with the test process.
+        std::thread::spawn(move || {
+            let (mut core, _site, _cleanup) = content_core(",hang=content");
+            tx.send(core.order(&install(7)).is_ok()).unwrap();
+            let _ = core.order(&install(1));
+            drop(tx);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)), Ok(true));
+        let next = rx.recv_timeout(Duration::from_millis(300));
+        assert_eq!(next, Err(RecvTimeoutError::Timeout));
+    }
+
+    #[test]
+    fn less_reach_means_no_orders() {
+        for reach in ["none", "hold"] {
+            let (mut core, _site, _cleanup) = content_core(&format!(",reach={reach}"));
+            let no = Ok(Answer::No(fasteam_ipc::Why::Unsupported, 0));
+            assert_eq!(core.order(&Order::Go(mock_app_id(9))), no);
+            let facts = core.facts(mock_app_id(9)).ok().unwrap();
+            assert_eq!((facts.can, facts.state), (0, 6));
+            assert_eq!(core.rate(), Ok(0));
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn a_content_test_of_the_mock_has_one_app() {
+        let (mut core, _site, _cleanup) = content_core("");
+        assert!(!core.content_test(None));
+        let no = Ok(Answer::No(fasteam_ipc::Why::Unsupported, 0));
+        assert_eq!(core.order(&install(1)), no);
+        let app = core.find_test_app().unwrap();
+        assert_eq!(app, Some(mock_app_id(1)));
+        assert!(core.content_test(app));
+        assert_eq!(core.order(&Order::Go(mock_app_id(9))), no);
+        assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
     }
 
     #[test]

@@ -4,7 +4,8 @@
 //! from what we know, we refuse before calling it.
 
 use crate::active_process::{read_value, ActiveProcess, Saved, Value, Witness};
-use crate::content::Content;
+use crate::content::{self, Answer, Content, Facts, Order, Progress};
+use crate::guard::Now;
 use crate::library::{Library, MANAGER_CLASS};
 use crate::pe::Image;
 #[cfg(feature = "attended")]
@@ -15,7 +16,7 @@ use crate::{
     builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
     OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Logon, Reach, Row, Trust};
+use fasteam_ipc::{Act, Folder, Logon, Reach, Row, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
@@ -300,7 +301,7 @@ unsafe fn start(
         num_games_running: function(num_games_running),
         sign_in: sign_in.map(|(token, log_on)| (function(token), function(log_on))),
         library: Library::new(image, user, &methods, apps, manager, &manager_methods),
-        content: Content::new(image, manager, &manager_methods, trust),
+        content: Content::new(image, manager, &manager_methods, trust, modules.dir()),
         modules,
         signature_ms: 0,
         #[cfg(feature = "attended")]
@@ -421,6 +422,7 @@ struct Attended {
     num_installed_apps: Option<probe::NumInstalledApps>,
     manager: Obj,
     tally: probe::Tally,
+    content: probe::ContentTally,
     callbacks: Vec<(i32, i32)>,
 }
 
@@ -440,6 +442,7 @@ impl Attended {
             num_installed_apps: installed.map(|a| function(a)),
             manager,
             tally: probe::Tally::default(),
+            content: probe::ContentTally::default(),
             callbacks: Vec::new(),
         }
     }
@@ -504,6 +507,23 @@ impl CallbackMsg {
             APP_STATE | TRANSFERS => Some(CoreEvent::Transfers { on: true }),
             id if LIBRARY_CHANGED.contains(&id) => Some(CoreEvent::LibraryChanged),
             _ => None,
+        }
+    }
+}
+
+impl SteamCore {
+    fn now(&self) -> Now {
+        // SAFETY: as in `step`.
+        let (state, games) = unsafe {
+            (
+                (self.get_logon_state)(self.user),
+                (self.num_games_running)(self.user),
+            )
+        };
+        Now {
+            reach: self.content.reach(),
+            signed_in: logon(state) == Logon::In,
+            games: u32::try_from(games).ok(),
         }
     }
 }
@@ -632,6 +652,65 @@ impl Core for SteamCore {
         unsafe { self.content.downloading() }
     }
 
+    fn app_state(&mut self, app: u32) -> Result<u32, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.library.install_state(app) }.ok_or(content::unsupported())
+    }
+
+    fn progress(&mut self, app: u32, act: Act) -> Result<Option<Progress>, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.progress(app, act) }
+    }
+
+    fn rate(&mut self) -> Result<u32, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.rate() }
+    }
+
+    fn folders(&mut self, out: &mut Vec<Folder>) -> Result<(), CoreError> {
+        out.clear();
+        // SAFETY: as in `step`.
+        out.append(&mut unsafe { self.content.folders() }?);
+        Ok(())
+    }
+
+    fn facts(&mut self, app: u32) -> Result<Facts, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.facts(app, self.now(), &self.library) }
+    }
+
+    fn order(&mut self, order: &Order) -> Result<Answer, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.order(order, self.now(), &self.library) }
+    }
+
+    #[cfg(feature = "attended")]
+    fn content_test(&mut self, app: Option<u32>) -> bool {
+        self.content.test_only(app)
+    }
+
+    #[cfg(feature = "attended")]
+    fn find_test_app(&mut self) -> Result<Option<u32>, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe {
+            let ask = content::Live::new(&self.content, &self.library);
+            probe::find_test_app(&self.library.subscribed()?, &ask)
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    fn read_content(&mut self, app: u32) -> Result<(), CoreError> {
+        // SAFETY: as in `step`.
+        let ask = unsafe { content::Live::new(&self.content, &self.library) };
+        self.attended.content.read(app, &ask)
+    }
+
+    #[cfg(feature = "attended")]
+    fn stored_limit(&mut self) -> Result<Option<i32>, CoreError> {
+        // SAFETY: as in `step`.
+        Ok(unsafe { self.content.stored_limit() })
+    }
+
     #[cfg(feature = "attended")]
     fn check_modules(&self) -> Result<(), CoreError> {
         self.modules.look()
@@ -661,6 +740,7 @@ impl Core for SteamCore {
             installed_total_equal: a.tally.installed_total_equal(installed),
             installed_unsure: unsure,
             shares: a.tally.shares(),
+            content: a.content.shares(),
             callbacks: a.callbacks.clone(),
         }
     }
@@ -676,11 +756,13 @@ mod tests {
     //! functions below. Nothing of Valve's is loaded, and no real Steam key is read.
 
     use super::*;
-    use crate::content;
+    use crate::guard;
     use crate::pe::fake::{Class, FakeImage, TESTED_STAMP};
     use crate::testing::{unique_id, FakeProcess, KeyCleanup, TempDir};
     use crate::wide;
-    use fasteam_ipc::{Kind, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED};
+    use fasteam_ipc::{
+        Kind, Why, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
+    };
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
 
@@ -722,6 +804,40 @@ mod tests {
         switched: Vec<u8>,
         switch_result: u8,
         downloading: u32,
+        disk: Disk,
+    }
+
+    /// What the methods for downloads and files know.
+    #[derive(Default)]
+    struct Disk {
+        /// Paths of the library folders by index. Empty is a hole.
+        folders: Vec<String>,
+        folder_count: Option<i32>,
+        unmounted: bool,
+        /// Folder index, size on disk and own folder of the installed apps.
+        installed: HashMap<u32, (i32, u64, String)>,
+        needed: HashMap<u32, u64>,
+        info: Vec<u8>,
+        stats: Vec<u8>,
+        stored_limit: i32,
+        /// Every call that changes something, with its arguments.
+        sent: Vec<(&'static str, Vec<i64>)>,
+        /// What the methods that return an error number say, and the opposite of the others.
+        code: i32,
+        /// The method that writes behind its buffer, and behind which one.
+        overrun: Option<(&'static str, usize)>,
+        /// The returned length instead of the true one.
+        path_len: Option<i32>,
+    }
+
+    impl World {
+        fn set_state(&mut self, app: u32, state: u32) {
+            self.states.insert(app, state);
+        }
+
+        fn set_needed(&mut self, app: u32, bytes: u64) {
+            self.disk.needed.insert(app, bytes);
+        }
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -919,6 +1035,108 @@ mod tests {
         note("downloading", world(|w| w.manager_iface == this));
         world(|w| w.downloading)
     }
+    fn is_manager(this: Obj) -> bool {
+        world(|w| w.manager_iface == this)
+    }
+    fn send(this: Obj, call: &'static str, arguments: Vec<i64>) -> i32 {
+        note(call, is_manager(this));
+        world(|w| {
+            w.disk.sent.push((call, arguments));
+            w.disk.code
+        })
+    }
+    extern "system" fn install_app(this: Obj, app: u32, folder: i32, verify: u8) -> i32 {
+        send(
+            this,
+            "install",
+            vec![app.into(), folder.into(), verify.into()],
+        )
+    }
+    extern "system" fn place_app(this: Obj, app: u32, place: i32) -> u8 {
+        u8::from(send(this, "place", vec![app.into(), place.into()]) == 0)
+    }
+    extern "system" fn start_validating(this: Obj, app: u32) -> u8 {
+        u8::from(send(this, "verify", vec![app.into()]) == 0)
+    }
+    extern "system" fn uninstall_app(this: Obj, app: u32) -> i32 {
+        send(this, "uninstall", vec![app.into()])
+    }
+    extern "system" fn set_throttle(this: Obj, kbps: i32, session: u8) -> u8 {
+        u8::from(send(this, "set throttle", vec![kbps.into(), session.into()]) == 0)
+    }
+    extern "system" fn get_throttle(this: Obj, session: u8) -> i32 {
+        note("get throttle", is_manager(this) && session == 0);
+        world(|w| w.disk.stored_limit)
+    }
+    /// Copies `data` to `out`, and one byte behind `size` if `call` is the one that does so.
+    fn fill(call: &'static str, which: usize, data: &[u8], out: *mut u8, size: usize) {
+        assert!(data.len() <= size);
+        // SAFETY: the caller has at least `size` + 4096 bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), out, data.len());
+            if world(|w| w.disk.overrun) == Some((call, which)) {
+                *out.add(size) = 0;
+            }
+        }
+    }
+    extern "system" fn get_update_info(this: Obj, _app: u32, out: *mut u8) -> u8 {
+        note("update info", is_manager(this));
+        let info = world(|w| w.disk.info.clone());
+        fill("update info", 0, &info, out, 0xF8);
+        u8::from(!info.is_empty())
+    }
+    extern "system" fn get_stats(this: Obj, out: *mut u8) -> u8 {
+        note("stats", is_manager(this));
+        let stats = world(|w| w.disk.stats.clone());
+        fill("stats", 0, &stats, out, 0x21C);
+        u8::from(!stats.is_empty())
+    }
+    extern "system" fn get_content_info(
+        this: Obj,
+        app: u32,
+        installed: u8,
+        build: *mut u8,
+        time: *mut u8,
+        total: *mut u8,
+        part: *mut u8,
+    ) -> i32 {
+        note("content info", is_manager(this) && installed < 2);
+        let (index, size) = world(|w| match installed {
+            1 => w.disk.installed.get(&app).map_or((-1, 0), |i| (i.0, i.1)),
+            _ => (3, w.disk.needed.get(&app).copied().unwrap_or(0)),
+        });
+        fill("content info", 0, &[9; 4], build, 4);
+        fill("content info", 1, &[9; 4], time, 4);
+        fill("content info", 2, &size.to_le_bytes(), total, 8);
+        fill("content info", 3, &[9; 8], part, 8);
+        index
+    }
+    extern "system" fn get_install_dir(this: Obj, app: u32, out: *mut u8, size: i32) -> i32 {
+        note("install dir", is_manager(this) && size == 1024);
+        let dir = world(|w| w.disk.installed.get(&app).map(|i| i.2.clone()));
+        fill(
+            "install dir",
+            0,
+            dir.as_deref().unwrap_or("").as_bytes(),
+            out,
+            1024,
+        );
+        world(|w| w.disk.path_len).unwrap_or(dir.map_or(0, |d| d.len() as i32 + 1))
+    }
+    extern "system" fn get_folder_count(this: Obj) -> i32 {
+        note("folder count", is_manager(this));
+        world(|w| w.disk.folder_count.unwrap_or(w.disk.folders.len() as i32))
+    }
+    extern "system" fn get_folder_path(this: Obj, index: i32, out: *mut u8, size: i32) -> i32 {
+        note("folder path", is_manager(this) && size == 1024);
+        let path = world(|w| w.disk.folders.get(index as usize).cloned()).unwrap_or_default();
+        fill("folder path", 0, path.as_bytes(), out, 1024);
+        world(|w| w.disk.path_len).unwrap_or(path.len() as i32)
+    }
+    extern "system" fn is_mounted(this: Obj, _index: i32) -> u8 {
+        note("mounted", is_manager(this));
+        world(|w| (!w.disk.unmounted).into())
+    }
     #[cfg(feature = "attended")]
     extern "system" fn has_cached_credentials(this: Obj, account: *const c_char) -> u8 {
         // SAFETY: C string of the caller.
@@ -1045,7 +1263,36 @@ mod tests {
                 ),
                 ("GetDownloadingAppID", get_downloading as *const () as usize),
             ];
-            manager.extend(content::CHANGE.map(|m| (m.name, unnamed.1)));
+            manager.extend([
+                ("InstallApp", install_app as *const () as usize),
+                (
+                    "ChangeAppDownloadQueuePlacement",
+                    place_app as *const () as usize,
+                ),
+                ("StartValidatingApp", start_validating as *const () as usize),
+                ("UninstallApp", uninstall_app as *const () as usize),
+                (
+                    "SetDownloadThrottleRateKbps",
+                    set_throttle as *const () as usize,
+                ),
+                (
+                    "GetDownloadThrottleRateKbps",
+                    get_throttle as *const () as usize,
+                ),
+                ("GetUpdateInfo", get_update_info as *const () as usize),
+                ("GetDownloadStats", get_stats as *const () as usize),
+                ("GetAppContentInfo", get_content_info as *const () as usize),
+                ("GetAppInstallDir", get_install_dir as *const () as usize),
+                (
+                    "GetNumLibraryFolders",
+                    get_folder_count as *const () as usize,
+                ),
+                (
+                    "GetLibraryFolderPath",
+                    get_folder_path as *const () as usize,
+                ),
+                ("BIsLibraryFolderMounted", is_mounted as *const () as usize),
+            ]);
             manager.extend(traps);
             let mut marks = Vec::new();
             for m in content::HOLD.iter().chain(&content::CHANGE) {
@@ -1137,6 +1384,7 @@ mod tests {
                 switched: Vec::new(),
                 switch_result: 1,
                 downloading: 0,
+                disk: Disk::default(),
             }));
             let export = |name: &CStr| {
                 let address = match name.to_str().unwrap() {
@@ -1158,7 +1406,7 @@ mod tests {
             let test = Test {
                 site,
                 steam_dir,
-                _fake: fake,
+                fake,
                 _cleanup: KeyCleanup(id),
             };
             (core, test)
@@ -1180,7 +1428,7 @@ mod tests {
         site: Site,
         /// Stands for the folder of Steam. Nothing is loaded from it.
         steam_dir: TempDir,
-        _fake: FakeImage,
+        fake: FakeImage,
         _cleanup: KeyCleanup,
     }
 
@@ -1970,18 +2218,475 @@ mod tests {
         }
     }
 
-    #[test]
-    fn what_is_not_built_yet_says_so() {
-        let (_test, mut core) = running(Setup {
+    /// A signed-in core on a listed build, with app 10 installed below the folder of Steam and
+    /// app 20 not installed. The gates are open.
+    fn content_ready() -> (Test, SteamCore) {
+        let (test, mut core) = running(Setup {
             tested: true,
             ..Setup::good()
         });
-        assert!(core.app_state(1).is_err() && core.rate().is_err());
-        assert!(core.progress(1, fasteam_ipc::Act::Update).is_err());
-        assert!(core.folders(&mut Vec::new()).is_err() && core.facts(1).is_err());
-        let no = crate::Answer::No(fasteam_ipc::Why::Unsupported, 0);
-        assert_eq!(core.order(&crate::Order::Go(1)), Ok(no));
-        assert_eq!(calls(), [""; 0]);
+        guard::fake::install(&test.steam_dir, 10, "Game");
+        let steam = test.steam_dir.to_str().unwrap().to_owned();
+        world(|w| {
+            w.logon = 4;
+            w.states = [(10, 4), (20, 1)].into();
+            w.data.insert((20, "common/type"), b"game".to_vec());
+            let dir = format!(r"{steam}\steamapps\common\Game");
+            w.disk.folders = vec![String::new(), steam];
+            w.disk.installed.insert(10, (1, 1000, dir));
+            w.disk.needed.insert(20, 500);
+        });
+        core.content.open_gates();
+        (test, core)
+    }
+
+    fn sent() -> Vec<(&'static str, Vec<i64>)> {
+        world(|w| std::mem::take(&mut w.disk.sent))
+    }
+
+    const INSTALL: Order = Order::Install { app: 20, folder: 1 };
+
+    #[test]
+    fn orders_and_their_arguments() {
+        let (_test, mut core) = content_ready();
+        world(|w| w.set_state(30, 6));
+        let orders = [
+            (INSTALL, ("install", vec![20, 1, 0])),
+            (Order::Go(30), ("place", vec![30, 1])),
+            (Order::Verify(10), ("verify", vec![10])),
+            (Order::Uninstall(10), ("uninstall", vec![10])),
+            (Order::Limit(0), ("set throttle", vec![0, 1])),
+            (Order::Limit(5000), ("set throttle", vec![5000, 1])),
+            (
+                Order::Limit(100_000_000),
+                ("set throttle", vec![100_000_000, 1]),
+            ),
+        ];
+        for (order, want) in &orders {
+            world(|w| w.disk.code = 0);
+            assert_eq!(core.order(order), Ok(Answer::Sent));
+            assert_eq!(sent(), std::slice::from_ref(want));
+            // The core says no. Two of the methods say why.
+            world(|w| w.disk.code = 16);
+            let why = u8::from(matches!(want.0, "install" | "uninstall")) * 16;
+            assert_eq!(core.order(order), Ok(Answer::No(Why::Steam, why)));
+            assert_eq!(sent().len(), 1);
+        }
+        assert!(!calls().contains(&"bad arguments"));
+        assert_eq!(world(|w| w.switched.clone()), [0; 0], "never switched on");
+    }
+
+    #[test]
+    fn the_limit_of_steam_is_read_once_and_never_unlimited_by_accident() {
+        for (stored, want) in [(7000, 7000), (0, 0), (-1, 0), (i32::MAX, 100_000_000)] {
+            let (_test, mut core) = content_ready();
+            world(|w| w.disk.stored_limit = stored);
+            let limit = Order::Limit(fasteam_ipc::LIMIT_OF_STEAM);
+            assert_eq!(core.order(&limit), Ok(Answer::Sent));
+            world(|w| w.disk.stored_limit = 1);
+            assert_eq!(core.order(&limit), Ok(Answer::Sent));
+            assert_eq!(sent(), vec![("set throttle", vec![want, 1]); 2]);
+            let read = calls().iter().filter(|c| **c == "get throttle").count();
+            assert_eq!(read, 1);
+        }
+    }
+
+    #[test]
+    fn shut_gates_refuse_every_order() {
+        let (test, mut core) = content_ready();
+        core.content = {
+            let image = test.fake.image().ok().unwrap();
+            let manager = world(|w| w.manager_iface);
+            // SAFETY: the object of the made-up image, which outlives the core.
+            unsafe {
+                let methods = image.methods(manager);
+                Content::new(&image, manager, &methods, Trust::Tested, &test.steam_dir)
+            }
+        };
+        assert_eq!(core.reach(), Reach::Change);
+        let unsupported = Ok(Answer::No(Why::Unsupported, 0));
+        for order in [
+            INSTALL,
+            Order::Go(10),
+            Order::Verify(10),
+            Order::Uninstall(10),
+            Order::Limit(1),
+        ] {
+            assert_eq!(core.order(&order), unsupported);
+        }
+        for app in [10, 20] {
+            let facts = core.facts(app).ok().unwrap();
+            assert_eq!((facts.can, facts.why), (0, Why::Unsupported));
+        }
+        assert_eq!(sent(), []);
+    }
+
+    #[test]
+    fn without_reach_nothing_is_called() {
+        for setup in [
+            Setup::good(),
+            Setup {
+                manager_class: "IClientOtherMap",
+                ..Setup::good()
+            },
+        ] {
+            let hold = setup.manager_class == "IClientAppManagerMap";
+            let (_test, mut core) = running(setup);
+            core.content.open_gates();
+            world(|w| {
+                w.logon = 4;
+                w.states.insert(10, 4);
+            });
+            assert!(core.progress(10, Act::Update).ok().unwrap().is_none());
+            assert_eq!(core.rate(), Ok(0));
+            let mut folders = Vec::new();
+            assert_eq!(core.folders(&mut folders), Ok(()));
+            assert!(folders.is_empty());
+            let facts = core.facts(10).ok().unwrap();
+            assert_eq!((facts.can, facts.why), (0, Why::Unsupported));
+            assert_eq!(core.app_state(10).ok(), hold.then_some(4));
+            for order in [INSTALL, Order::Uninstall(10), Order::Limit(1)] {
+                let no = Ok(Answer::No(Why::Unsupported, 0));
+                assert_eq!(core.order(&order), no);
+            }
+            let allowed = ["install state", "logon state", "games"];
+            assert!(calls().iter().all(|call| allowed.contains(call)));
+        }
+    }
+
+    #[test]
+    fn each_check_stops_the_call() {
+        let install = INSTALL;
+        let go = Order::Go(30);
+        let uninstall = Order::Uninstall(10);
+        type Damage = fn(&mut World);
+        let checks: [(Order, Damage, Why); 17] = [
+            (install, |w| w.logon = 3, Why::SignedOut),
+            (install, |w| w.games = 1, Why::GameRuns),
+            (install, |w| w.games = -1, Why::GameRuns),
+            (install, |w| w.data.clear(), Why::State),
+            (install, |w| w.set_state(20, 0x402), Why::State),
+            (install, |w| w.disk.unmounted = true, Why::Folder),
+            (install, |w| w.disk.folders[1].push('x'), Why::Folder),
+            (install, |w| w.disk.folder_count = Some(1), Why::Folder),
+            (install, |w| w.disk.folder_count = Some(-1), Why::Folder),
+            (install, |w| w.disk.folder_count = Some(9999), Why::Folder),
+            (install, |w| w.disk.needed.clear(), Why::NoSize),
+            (install, |w| w.set_needed(20, 1 << 53), Why::NoSize),
+            (install, |w| w.set_needed(20, 1 << 52), Why::Space),
+            (go, |_| {}, Why::State),
+            (Order::Verify(10), |w| w.set_state(10, 0x104), Why::State),
+            (uninstall, |w| w.set_state(10, 6), Why::State),
+            (uninstall, |w| w.logon = 5, Why::SignedOut),
+        ];
+        for (i, (order, damage, want)) in checks.into_iter().enumerate() {
+            let (_test, mut core) = content_ready();
+            world(damage);
+            assert_eq!(core.order(&order), Ok(Answer::No(want, 0)), "{i}");
+            assert_eq!(sent(), [], "{i}");
+        }
+    }
+
+    #[test]
+    fn a_licence_under_any_number_is_found() {
+        let keys = (0..10).flat_map(|n| ["id", "url"].map(|k| format!("common/eulas/{n}/{k}")));
+        for key in keys {
+            // Lives as long as the test program, which is short.
+            let key: &'static str = key.leak();
+            for value in [&b"x"[..], b"\0x"] {
+                let (_test, mut core) = content_ready();
+                set(20, key, value);
+                let no = Ok(Answer::No(Why::Eula, 0));
+                assert_eq!(core.order(&INSTALL), no, "{key}");
+                world(|w| w.set_state(20, 0x402));
+                assert_eq!(core.order(&Order::Go(20)), no, "{key}");
+                assert_eq!(sent(), []);
+            }
+        }
+        let mut setup = Setup {
+            tested: true,
+            ..Setup::good()
+        };
+        rename(&mut setup.apps, "GetAppData");
+        let (_test, mut core) = running(setup);
+        core.content.open_gates();
+        world(|w| {
+            w.logon = 4;
+            w.states.insert(20, 0x402);
+        });
+        let no = Ok(Answer::No(Why::Eula, 0));
+        assert_eq!(core.order(&Order::Go(20)), no, "cannot be found out");
+    }
+
+    #[test]
+    fn an_uninstall_looks_at_the_disk_every_time() {
+        type Damage = fn(&mut World, &Path);
+        let damages: [(Damage, Why); 8] = [
+            (
+                |w, _| w.disk.installed.get_mut(&10).unwrap().0 = 0,
+                Why::Folder,
+            ),
+            (
+                |w, _| w.disk.installed.get_mut(&10).unwrap().0 = -1,
+                Why::Folder,
+            ),
+            (|w, _| w.disk.unmounted = true, Why::Folder),
+            (|w, _| w.disk.path_len = Some(0), Why::Folder),
+            (
+                |w, steam| {
+                    let steam = steam.to_str().unwrap().to_owned();
+                    w.disk.installed.get_mut(&10).unwrap().2 = steam;
+                },
+                Why::Folder,
+            ),
+            (
+                |_, steam| {
+                    let text = guard::fake::acf(11, "game", &[], "");
+                    std::fs::write(steam.join("steamapps/appmanifest_11.acf"), text).unwrap();
+                },
+                Why::Shared,
+            ),
+            (
+                |_, steam| {
+                    std::fs::remove_file(steam.join("steamapps/appmanifest_10.acf")).unwrap();
+                },
+                Why::Files,
+            ),
+            (
+                |_, steam| std::fs::remove_file(steam.join("depotcache/12_5.manifest")).unwrap(),
+                Why::Files,
+            ),
+        ];
+        for (i, (damage, want)) in damages.into_iter().enumerate() {
+            let (test, mut core) = content_ready();
+            let facts = core.facts(10).ok().unwrap();
+            let can = fasteam_ipc::CAN_VERIFY | fasteam_ipc::CAN_UNINSTALL;
+            assert_eq!((facts.can, facts.why), (can, Why::None));
+            world(|w| damage(w, &test.steam_dir));
+            let no = Ok(Answer::No(want, 0));
+            assert_eq!(core.order(&Order::Uninstall(10)), no, "{i}");
+            assert_eq!(sent(), [], "{i}");
+            assert!(core.facts(10).ok().unwrap().why == want);
+        }
+    }
+
+    #[test]
+    fn facts_of_apps() {
+        let (test, mut core) = content_ready();
+        let facts = core.facts(10).ok().unwrap();
+        assert_eq!((facts.state, facts.needed, facts.on_disk), (4, 0, 1000));
+        let dir = test.steam_dir.join(r"steamapps\common\Game");
+        assert!(Path::new(&facts.path) == dir);
+        let facts = core.facts(20).ok().unwrap();
+        assert_eq!((facts.state, facts.needed, facts.on_disk), (1, 500, 0));
+        assert_eq!(
+            (facts.can, facts.why),
+            (fasteam_ipc::CAN_INSTALL, Why::None)
+        );
+        assert!(facts.path.is_empty());
+        assert_eq!(core.app_state(10), Ok(4));
+    }
+
+    #[test]
+    fn library_folders() {
+        let (test, mut core) = content_ready();
+        let steam = test.steam_dir.to_str().unwrap().to_owned();
+        world(|w| {
+            w.disk.folders.extend([
+                r"relative\folder".to_owned(),
+                format!(r"{steam}\missing"),
+                format!(r"{steam}\..\up"),
+            ]);
+        });
+        let mut folders = Vec::new();
+        // Twice, because the old ones must go.
+        for _ in 0..2 {
+            core.folders(&mut folders).unwrap();
+            let found: Vec<_> = folders.iter().map(|f| (f.index, f.usable)).collect();
+            assert_eq!(found, [(1, true), (3, false)]);
+        }
+        assert!(folders[0].path == steam && folders[0].free > 0);
+        assert!(folders[0].total >= folders[0].free);
+        assert!((folders[1].free, folders[1].total) == (0, 0));
+
+        world(|w| w.disk.path_len = Some(1024));
+        core.folders(&mut folders).unwrap();
+        assert!(folders.is_empty(), "it did not fit");
+        world(|w| {
+            w.disk.path_len = None;
+            w.disk.folders = vec![steam; 30];
+        });
+        core.folders(&mut folders).unwrap();
+        assert_eq!(folders.len(), 26);
+    }
+
+    #[test]
+    fn progress_and_rate() {
+        let (_test, mut core) = content_ready();
+        assert!(core.progress(10, Act::Update).ok().unwrap().is_none());
+        assert_eq!(core.rate(), Ok(0));
+        world(|w| {
+            let mut info = vec![0; 0xF8];
+            info[0x80] = 3;
+            info[0x88] = 7;
+            info[0x3C] = 12;
+            w.disk.info = info;
+            w.disk.stats = vec![0xEE; 0x21C];
+            w.disk.stats[4..8].copy_from_slice(&1234u32.to_le_bytes());
+        });
+        let p = core.progress(10, Act::Update).ok().unwrap().unwrap();
+        assert!((p.part, p.done, p.total, p.error) == (fasteam_ipc::Part::Download, 3, 7, 12));
+        assert_eq!(core.rate(), Ok(1234));
+        world(|w| w.disk.info[0x80] = 8);
+        assert!(core.progress(10, Act::Update).ok().unwrap().is_none());
+    }
+
+    #[test]
+    fn an_overrun_stops_everything_before_the_call() {
+        let overrun = |method, which| {
+            let (_test, mut core) = content_ready();
+            world(|w| w.disk.overrun = Some((method, which)));
+            let is_overrun = |e: CoreError| matches!(e, CoreError::Os { op: "overrun", .. });
+            let checked = [
+                core.progress(10, Act::Verify).err(),
+                core.rate().err(),
+                core.folders(&mut Vec::new()).err(),
+                core.facts(10).err(),
+                core.order(&INSTALL).err(),
+                core.order(&Order::Uninstall(10)).err(),
+            ];
+            assert_eq!(
+                sent().is_empty(),
+                !matches!(method, "update info" | "stats" | "install dir")
+            );
+            checked.map(|e| e.is_some_and(is_overrun))
+        };
+        let (y, n) = (true, false);
+        assert_eq!(overrun("update info", 0), [y, n, n, n, n, n]);
+        assert_eq!(overrun("stats", 0), [n, y, n, n, n, n]);
+        assert_eq!(overrun("folder path", 0), [n, n, y, y, y, y]);
+        assert_eq!(overrun("install dir", 0), [n, n, n, y, n, y]);
+        for which in 0..4 {
+            assert_eq!(overrun("content info", which), [n, n, n, y, y, y]);
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn a_content_test_only_touches_the_test_app() {
+        let (_test, mut core) = content_ready();
+        let no = Ok(Answer::No(Why::Unsupported, 0));
+        world(|w| {
+            w.states.insert(480, 1);
+            w.data.insert((480, "common/type"), b"game".to_vec());
+            w.disk.needed.insert(480, 500);
+        });
+        let test_app = Order::Install {
+            app: 480,
+            folder: 1,
+        };
+        // Even though the gates are open here.
+        for app in [None, Some(10), Some(0)] {
+            assert!(!core.content_test(app));
+            for order in [test_app, INSTALL, Order::Uninstall(10), Order::Limit(1)] {
+                assert_eq!(core.order(&order), no);
+            }
+        }
+        assert!(core.content_test(Some(480)));
+        for order in [
+            INSTALL,
+            Order::Verify(10),
+            Order::Uninstall(10),
+            Order::Go(1007),
+        ] {
+            assert_eq!(core.order(&order), no);
+        }
+        assert_eq!(sent(), []);
+        assert_eq!(core.order(&test_app), Ok(Answer::Sent));
+        assert_eq!(core.order(&Order::Limit(5000)), Ok(Answer::Sent));
+        assert_eq!(sent().len(), 2);
+        // The other checks stay.
+        set(480, "common/eulas/3/id", b"x");
+        assert_eq!(core.order(&test_app), Ok(Answer::No(Why::Eula, 0)));
+        assert_eq!(core.facts(10).ok().unwrap().can, 0);
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn finds_a_test_app() {
+        let (_test, mut core) = content_ready();
+        assert_eq!(core.find_test_app(), Ok(None));
+        world(|w| {
+            w.owned = vec![480, 1007];
+            for app in [480, 1007] {
+                w.data.insert((app, "common/type"), b"tool".to_vec());
+                w.disk.needed.insert(app, 499_999_999);
+            }
+        });
+        assert_eq!(core.find_test_app(), Ok(Some(1007)));
+        let damages: [fn(&mut World); 6] = [
+            |w| w.owned = vec![480],
+            |w| w.set_state(1007, 4),
+            |w| w.set_state(1007, 0x402),
+            |w| w.set_needed(1007, 500_000_000),
+            |w| w.set_needed(1007, 0),
+            |w| drop(w.data.insert((1007, "common/eulas/9/url"), b"x".to_vec())),
+        ];
+        for (i, damage) in damages.into_iter().enumerate() {
+            world(damage);
+            assert_eq!(core.find_test_app(), Ok(Some(480)), "{i}");
+            world(|w| {
+                w.owned = vec![480, 1007];
+                w.states.remove(&1007);
+                w.disk.needed.insert(1007, 5);
+                w.data.remove(&(1007, "common/eulas/9/url"));
+            });
+            assert_eq!(core.find_test_app(), Ok(Some(1007)), "{i}");
+        }
+        assert_eq!(sent(), []);
+        world(|w| w.disk.stored_limit = 5);
+        assert_eq!(core.stored_limit(), Ok(Some(5)));
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn what_the_core_says_against_the_disk() {
+        let (test, mut core) = content_ready();
+        assert!(core.probe(None).content.is_none());
+        core.read_content(10).unwrap();
+        core.read_content(20).unwrap();
+        let shares = core.probe(None).content.unwrap();
+        let want = crate::ContentShares {
+            folder_equal: 100,
+            size_equal: 100,
+            manifests_whole: true,
+            all_removable: true,
+            licence_found: false,
+            idle: 100,
+            longest_ms: shares.longest_ms,
+        };
+        assert_eq!(shares, want);
+
+        set(20, "common/eulas/2/id", b"x");
+        world(|w| {
+            w.states.insert(20, 0x402);
+            w.disk.installed.get_mut(&10).unwrap().1 = 999;
+        });
+        std::fs::remove_file(test.steam_dir.join("depotcache/12_5.manifest")).unwrap();
+        core.read_content(10).unwrap();
+        core.read_content(20).unwrap();
+        let shares = core.probe(None).content.unwrap();
+        let want = crate::ContentShares {
+            size_equal: 50,
+            manifests_whole: false,
+            all_removable: false,
+            licence_found: true,
+            idle: 50,
+            longest_ms: shares.longest_ms,
+            ..want
+        };
+        assert_eq!(shares, want);
+        assert_eq!(sent(), []);
     }
 
     #[cfg(feature = "attended")]

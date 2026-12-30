@@ -260,6 +260,11 @@ impl Modules {
         }
     }
 
+    /// Steam's folder.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// Call right after loading. Releases the files.
     pub fn loaded(&mut self, held: Held) {
         // If this fails, `check` simply looks at these files again.

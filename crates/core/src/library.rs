@@ -36,13 +36,36 @@ const TYPE: &CStr = c"common/type";
 const ART: &CStr = c"common/library_assets_full/library_capsule/image/english";
 const ART_TIME: &CStr = c"common/store_asset_mtime";
 
+const LICENCE_KEYS: [&CStr; 20] = [
+    c"common/eulas/0/id",
+    c"common/eulas/0/url",
+    c"common/eulas/1/id",
+    c"common/eulas/1/url",
+    c"common/eulas/2/id",
+    c"common/eulas/2/url",
+    c"common/eulas/3/id",
+    c"common/eulas/3/url",
+    c"common/eulas/4/id",
+    c"common/eulas/4/url",
+    c"common/eulas/5/id",
+    c"common/eulas/5/url",
+    c"common/eulas/6/id",
+    c"common/eulas/6/url",
+    c"common/eulas/7/id",
+    c"common/eulas/7/url",
+    c"common/eulas/8/id",
+    c"common/eulas/8/url",
+    c"common/eulas/9/id",
+    c"common/eulas/9/url",
+];
+
 /// Sizes that we tell the core.
 const MAX_TEXT: usize = 512;
 const MAX_IDS: usize = 65_536;
 /// What we really allocate behind them, in bytes.
 const SPARE: usize = 4096;
 
-trait Cell: Copy + PartialEq {
+pub(crate) trait Cell: Copy + PartialEq {
     const ZERO: Self;
     /// Unlikely to be written by accident.
     const PATTERN: Self;
@@ -55,27 +78,31 @@ impl Cell for u32 {
     const ZERO: u32 = 0;
     const PATTERN: u32 = 0xA5A5_A5A5;
 }
+impl Cell for u64 {
+    const ZERO: u64 = 0;
+    const PATTERN: u64 = 0xA5A5_A5A5_A5A5_A5A5;
+}
 
 /// Memory for the core to write to. It is larger than we say, with a pattern in the extra part.
 /// If a method changed its parameters and writes too much, we notice instead of being damaged.
-struct Buffer<T> {
+pub(crate) struct Buffer<T> {
     cells: Vec<T>,
     announced: usize,
 }
 
 impl<T: Cell> Buffer<T> {
-    fn new(announced: usize) -> Self {
+    pub fn new(announced: usize) -> Self {
         let mut cells = vec![T::ZERO; announced];
         cells.resize(announced + SPARE / size_of::<T>(), T::PATTERN);
         Self { cells, announced }
     }
 
-    fn as_mut_ptr(&mut self) -> *mut T {
+    pub fn as_mut_ptr(&mut self) -> *mut T {
         self.cells.as_mut_ptr()
     }
 
     /// The announced part.
-    fn checked(&self) -> Result<&[T], CoreError> {
+    pub fn checked(&self) -> Result<&[T], CoreError> {
         let (announced, spare) = self.cells.split_at(self.announced);
         if spare.iter().any(|c| *c != T::PATTERN) {
             return Err(CoreError::Os {
@@ -139,13 +166,10 @@ impl Library {
     /// On the thread that owns the core, while its user exists.
     pub unsafe fn owned(&self, out: &mut Vec<u32>) -> Result<(), CoreError> {
         out.clear();
-        let (Some(m), Some(_)) = (&self.subscribed, &self.data) else {
+        if self.data.is_none() {
             return Err(unavailable());
-        };
-        let mut ids = Buffer::<u32>::new(MAX_IDS);
-        let count = (m.call)(m.this, ids.as_mut_ptr(), MAX_IDS as u32, 0);
-        let count = (count as usize).min(MAX_IDS);
-        out.extend_from_slice(&ids.checked()?[..count]);
+        }
+        out.append(&mut self.subscribed()?);
         if !out.is_empty() {
             let known: HashSet<u32> = out.iter().copied().collect();
             let mut installed = self.installed()?;
@@ -157,6 +181,18 @@ impl Library {
             out.append(&mut installed);
         }
         Ok(())
+    }
+
+    /// The apps of the account.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn subscribed(&self) -> Result<Vec<u32>, CoreError> {
+        let m = self.subscribed.as_ref().ok_or(unavailable())?;
+        let mut ids = Buffer::<u32>::new(MAX_IDS);
+        let count = (m.call)(m.this, ids.as_mut_ptr(), MAX_IDS as u32, 0);
+        let count = (count as usize).min(MAX_IDS);
+        Ok(ids.checked()?[..count].to_vec())
     }
 
     /// What the core lists as installed. Empty if this build cannot say.
@@ -224,13 +260,19 @@ impl Library {
         Ok(AppRead::Listed)
     }
 
-    /// One entry of the app data. Empty if the core does not have it.
-    unsafe fn text(&self, id: u32, key: &CStr) -> Result<String, CoreError> {
+    /// One entry of the app data. All zero if the core does not have it.
+    unsafe fn entry(&self, id: u32, key: &CStr) -> Result<Buffer<u8>, CoreError> {
         let m = self.data.as_ref().ok_or(unavailable())?;
         let mut text = Buffer::<u8>::new(MAX_TEXT);
         // The returned number is not used: what it counts was never confirmed. The buffer is
         // zeroed, so the text ends at the first zero or at the end.
         let _ = (m.call)(m.this, id, key.as_ptr(), text.as_mut_ptr(), MAX_TEXT as i32);
+        text.checked()?;
+        Ok(text)
+    }
+
+    unsafe fn text(&self, id: u32, key: &CStr) -> Result<String, CoreError> {
+        let text = self.entry(id, key)?;
         let text = text.checked()?;
         let len = text.iter().position(|&c| c == 0).unwrap_or(text.len());
         Ok(String::from_utf8_lossy(&text[..len]).into_owned())
@@ -253,6 +295,34 @@ impl Library {
     pub unsafe fn install_state(&self, id: u32) -> Option<u32> {
         let m = self.install_state.as_ref()?;
         Some((m.call)(m.this, id))
+    }
+
+    /// Whether the core knows what kind of app this is.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn type_known(&self, id: u32) -> Result<bool, CoreError> {
+        Ok(self.data.is_some() && !self.text(id, TYPE)?.is_empty())
+    }
+
+    /// Whether the app has a licence agreement. Also true if this build cannot say.
+    ///
+    /// The numbers of the list do not have to start at 0, so all possible ones are tried. Both
+    /// keys, because we do not know that every entry has both.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn has_licence(&self, id: u32) -> Result<bool, CoreError> {
+        if self.data.is_none() {
+            return Ok(true);
+        }
+        for key in LICENCE_KEYS {
+            // Any byte counts, not only what would make a text.
+            if self.entry(id, key)?.checked()?.iter().any(|&b| b != 0) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The name, the type and the art path as the core has them, for the live tests.
@@ -353,5 +423,6 @@ mod tests {
         }
         check::<u8>(MAX_TEXT);
         check::<u32>(1);
+        check::<u64>(31);
     }
 }
