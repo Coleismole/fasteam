@@ -69,8 +69,8 @@ const READING_MS: u32 = 0;
 /// EResult.
 const OK: i32 = 1;
 
-/// Whether a sign-out also tells Valve to forget our token. Off until a live test has shown that
-/// stock Steam does not use the same token.
+/// Whether a sign-out also tells Valve to forget our token. Off for good: live test L-4 has shown
+/// that stock Steam goes on with the same token, so this would sign it out, too.
 pub const REVOKE_ON_SIGN_OUT: bool = false;
 
 pub type SiteResult = Result<Site, CoreError>;
@@ -1017,11 +1017,16 @@ impl CoreThread {
     }
 
     /// A sign-out that came together with the end. The core logs off anyway, but the stored
-    /// session must go too, or the next process would sign in with it.
+    /// session must go too, or the next process would sign in with it. The window hears of it
+    /// before its goodbye and deletes the covers.
     fn last_sign_out(&mut self) {
         if self.take(SIGN_OUT) {
             drop(self.shared.take_session());
-            let _ = self.forget();
+            let forgotten = self.forget();
+            self.set_auth(match forgotten {
+                Ok(()) => CoreAuth::Out(Note::None, 0),
+                Err(code) => CoreAuth::Held(Note::NotRemoved, code),
+            });
         }
     }
 

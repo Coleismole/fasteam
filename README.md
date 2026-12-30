@@ -3,12 +3,13 @@
 An experiment: a lightweight desktop client for Steam on Windows, written in Rust, without an embedded browser.
 
 **Status: Phase 2, for developers.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in and a
-list of your games. It cannot download, install or start games. Sign-in and library are tested with a mock; the tests
-with a real account are listed in the specification and come next. Until its own test has passed, signing in by password
-is hidden and only the QR code is offered. There are no releases, and the builds are not meant for users.
+list of your games and of the others that are installed on the PC. It cannot download, install or start games. Sign-in by
+QR code, the library and the hand-over to stock Steam are tested with a real account. Not tested with one: signing in by
+password, which is therefore hidden, signing out and in again, and a lost internet connection. There are no releases, and the builds are not meant for users.
 
 What it should do is in [docs/phase1/SPEC.md](docs/phase1/SPEC.md) and [docs/phase2/SPEC.md](docs/phase2/SPEC.md).
-Results are in [docs/phase0/REPORT.md](docs/phase0/REPORT.md) and [docs/phase1/REPORT.md](docs/phase1/REPORT.md).
+Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md) and
+[Phase 2](docs/phase2/REPORT.md).
 
 ## Read this first
 
@@ -45,7 +46,7 @@ sign-in there. In our test, stock Steam then used the sign-in made for fasteam i
 
 Valve's core also has its own connection to Steam, as always. There is no telemetry and no server of ours.
 
-**Signing out** deletes the sign-in on this PC. It does not remove the device "fasteam" from your
+**Signing out** deletes fasteam's own copy of the sign-in. It does not remove the device "fasteam" from your
 account, and Steam on this PC may still use the same sign-in. If you remove the device in Steam Guard, Steam may ask you to
 sign in again.
 

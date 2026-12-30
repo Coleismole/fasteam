@@ -1098,6 +1098,10 @@ fn sign_out_in_the_tick_of_a_takeover() {
     mock.wait_parked(&old, ParkReason::StockSteam, LONG);
     assert!(mock.host_log_has("core.takeover by_registry=false"));
     assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+    // The window must know before it ends, or the covers would stay.
+    let last = views(&window).pop().map(|view| view.stage);
+    assert!(last == Some(Stage::Out));
+    assert!(window.messages().pop() == Some(HostMsg::Bye(ByeReason::Restarting)));
     mock.quit();
     mock.assert_logs_clean();
 }

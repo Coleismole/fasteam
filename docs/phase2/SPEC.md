@@ -329,7 +329,7 @@ Everything of Phase 1, plus exactly these. Methods are found by name; interface 
 
 **Buffers:** zeroed, 256 bytes larger than the announced size, with a pattern behind the announced part. A changed pattern is `CoreError::Os { op: "overrun" }`. Announced: 512 bytes for text, 65,536 ids. Clamp returned counts. Find the NUL ourselves.
 
-**Installed, but not owned** (family sharing): `owned` adds what `GetInstalledApps` lists and whose state has the installed bit, once the account's own list is not empty.
+**Installed, but not owned** (family sharing, or another account on the same PC): `owned` adds what `GetInstalledApps` lists and whose state has the installed bit, once the account's own list is not empty.
 
 **Rows:** compare types without case: `game`, `demo`, `beta`, `application`, `tool`. Other types are `Skipped`. No type is `NoInfo`, even with a name: without it we cannot tell a game from a soundtrack. Name: lossy UTF-8, control and bidirectional override characters removed. Installed is `state & 4 != 0`, update needed `state & 2 != 0`. `LastPlayed = 0` means never played. Art goes through `art_path_ok`, otherwise it is empty.
 
@@ -429,12 +429,12 @@ Pure function `verdict(result: i32, retrying: Option<bool>) -> Verdict`, used on
 1. `games_running()` above 0 or unknown: `Denied(GamesRunning)`.
 2. `CoreAuth::Leaving`. Load the session into memory only if `REVOKE_ON_SIGN_OUT`. `vault.forget()` first, so a crash cannot sign the user back in.
 3. `LogOff`, steps at 50 ms, at most 5 s. The core stays loaded.
-4. `const REVOKE_ON_SIGN_OUT: bool = false`: if true, `fs-auth` sends `revoke` once. It stays false until **[L-10]**, because the core may have stored the same token for stock Steam.
+4. `const REVOKE_ON_SIGN_OUT: bool = false`: if true, `fs-auth` sends `revoke` once. It stays false: L-4 showed that stock Steam uses the same token.
 5. `Out(None)` and `LibNone(SignedOut)`.
 6. If the file cannot be deleted, not even at the end: `Held(NotRemoved)`, which allows Sign out again. `risk.bin` = `SignOut` keeps the next start from using the file; that start tries to delete it first. While it is there, every idle tick and the end of the process try again, without a log line. Once it is gone: `Out(None)`. The same mark is set if any other deletion of the file fails.
 
 ### 7.6 Takeover while signed in
-As Phase 1, with the witness of 6.5. The log-off limit for a takeover drops from 2 s to 1 s, to shorten the time in which two signed-in cores share one install. Forced quit keeps 2 s. If stock Steam starts while a Quit logs off, the limit drops to 1 s as well, and it stays a Quit. A Sign out that arrives in the same tick as the end, or while the core closes, still deletes the stored session.
+As Phase 1, with the witness of 6.5. The log-off limit for a takeover drops from 2 s to 1 s, to shorten the time in which two signed-in cores share one install. Forced quit keeps 2 s. If stock Steam starts while a Quit logs off, the limit drops to 1 s as well, and it stays a Quit. A Sign out that arrives in the same tick as the end, or while the core closes, still deletes the stored session, and the window gets `Out` before its goodbye.
 
 ### 7.7 Reading the library, on `fs-core`
 - Runs only while a greeted window exists and the core is `In`. Main sends `LibNone(Reading)` and `LIB_ON`; closing the window sends `LIB_OFF`.
