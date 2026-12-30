@@ -1226,6 +1226,8 @@ impl CoreThread {
     fn step(&mut self, core: &mut dyn Core) -> Result<Seen, CoreError> {
         let mut seen = Seen::default();
         let mut logon = None;
+        #[cfg(feature = "attended")]
+        let start = Instant::now();
         core.step(&mut |event| match event {
             CoreEvent::Connected => {
                 seen.settled = true;
@@ -1258,6 +1260,8 @@ impl CoreThread {
             }
             CoreEvent::Transfers { on } => seen.downloads.begun |= on,
         })?;
+        #[cfg(feature = "attended")]
+        self.content.stepped(start.elapsed(), &seen);
         if let Some(logon) = logon {
             seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
@@ -1341,6 +1345,10 @@ mod tests {
         pub folders: Vec<fasteam_ipc::Folder>,
         pub answer: Result<Answer, CoreError>,
         pub orders: Vec<Order>,
+        pub owned: Vec<u32>,
+        pub signature: Option<u32>,
+        #[cfg(feature = "attended")]
+        pub test_app: Option<u32>,
     }
 
     pub(super) const FAILURE: CoreError = CoreError::Os { op: "x", code: 1 };
@@ -1359,6 +1367,10 @@ mod tests {
                 folders: Vec::new(),
                 answer: Ok(Answer::Sent),
                 orders: Vec::new(),
+                owned: Vec::new(),
+                signature: None,
+                #[cfg(feature = "attended")]
+                test_app: None,
             }
         }
     }
@@ -1368,7 +1380,7 @@ mod tests {
             Trust::Unknown
         }
         fn signature_ms(&self) -> Option<u32> {
-            None
+            self.signature
         }
         #[cfg(feature = "attended")]
         fn check_modules(&self) -> Result<(), CoreError> {
@@ -1395,8 +1407,9 @@ mod tests {
         fn log_on(&mut self, _: &Login) -> Result<i32, CoreError> {
             Ok(OK)
         }
-        fn owned(&mut self, _: &mut Vec<u32>) -> Result<(), CoreError> {
+        fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError> {
             self.calls.push("library");
+            out.extend(&self.owned);
             Ok(())
         }
         fn read_app(&mut self, _: u32, _: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError> {
@@ -1433,6 +1446,14 @@ mod tests {
         fn order(&mut self, order: &Order) -> Result<Answer, CoreError> {
             self.orders.push(*order);
             self.answer
+        }
+        #[cfg(feature = "attended")]
+        fn find_test_app(&mut self) -> Result<Option<u32>, CoreError> {
+            Ok(self.test_app)
+        }
+        #[cfg(feature = "attended")]
+        fn content_test(&mut self, app: Option<u32>, _: bool) -> Result<bool, CoreError> {
+            Ok(app.is_some())
         }
         fn close(self: Box<Self>) -> CloseReport {
             unreachable!()

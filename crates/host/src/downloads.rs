@@ -56,6 +56,9 @@ pub struct Content {
     /// What the last install of a live test said that it needs.
     #[cfg(feature = "attended")]
     pub(super) test_size: u64,
+    /// The longest step of the core during an uninstall.
+    #[cfg(feature = "attended")]
+    pub(super) longest_step: Duration,
 }
 
 /// What the current window was told and still has to be told.
@@ -130,6 +133,8 @@ impl Content {
             script: _test.map(|test| super::content_test::Script::new(test, mode)),
             #[cfg(feature = "attended")]
             test_size: 0,
+            #[cfg(feature = "attended")]
+            longest_step: Duration::ZERO,
         }
     }
 
@@ -369,7 +374,7 @@ impl CoreThread {
 
     /// The core can still write files of an app that it does not name any more.
     pub(super) fn last_job_works(&self, core: &mut dyn Core) -> bool {
-        let Some((app, act)) = self.content.queue.last().filter(|_| !self.content.off) else {
+        let Some((app, act)) = self.content.queue.last() else {
             return false;
         };
         let bits = match act {
@@ -592,7 +597,8 @@ impl CoreThread {
         time: Duration,
         now: Instant,
     ) -> Result<(), CoreError> {
-        if self.content.off || self.content.queue.current().is_none() {
+        if self.content.off {
+            self.wait_for_uninstall(core, time, now);
             return Ok(());
         }
         let asked = self.content.asked_for_games;
@@ -627,15 +633,44 @@ impl CoreThread {
                 .map_or(0, |progress| progress.error);
             todo = self.content.queue.stuck(error);
         }
-        if todo == Todo::Ended {
+        self.stop_after(core, &todo);
+        Ok(())
+    }
+
+    fn stop_after(&mut self, core: &mut dyn Core, todo: &Todo) {
+        if matches!(todo, Todo::Ended | Todo::Again) {
             self.hold(core);
+        }
+        if *todo == Todo::Ended {
             self.job_ended();
         }
-        Ok(())
+    }
+
+    /// Nothing else is asked for after an error. But the core goes on deleting, and a Quit is denied
+    /// until that has an end.
+    fn wait_for_uninstall(&mut self, core: &mut dyn Core, time: Duration, now: Instant) {
+        let running = self.content.queue.running();
+        let Some((app, Act::Uninstall)) = running else {
+            return;
+        };
+        let look = Look {
+            // Unknown counts as still at it. The clock ends that.
+            state: core.app_state(app).unwrap_or(UNINSTALLING),
+            downloading: 0,
+            online: false,
+            free: false,
+        };
+        let todo = self.content.queue.tick(look, time, now);
+        self.stop_after(core, &todo);
     }
 
     fn job_ended(&mut self) {
         if let Some((act, why, code)) = self.content.queue.last_end() {
+            #[cfg(feature = "attended")]
+            if act == Act::Uninstall {
+                let longest = std::mem::take(&mut self.content.longest_step);
+                log!(Info, "probe.content.longest_step", ms = to_ms(longest));
+            }
             log!(
                 Info,
                 "dl.end",
@@ -654,7 +689,7 @@ impl CoreThread {
         let Some(job) = self.content.queue.current() else {
             return Ok(Todo::Nothing);
         };
-        let (act, order) = (job.act, job.order(state));
+        let (app, act, order) = (job.app, job.act, job.order(state));
         let changed = match order {
             Order::Install { folder, .. } => {
                 let mut folders = Vec::new();
@@ -666,9 +701,28 @@ impl CoreThread {
             _ => None,
         };
         let reply = match changed {
-            Some(why) => Err((why, 0)),
-            None => self.order(core, act, &order)?,
+            Some(why) => Ok(Err((why, 0))),
+            None => self.order(core, act, &order),
         };
+        // A call that fails may have begun to delete all the same.
+        let deletes = |state| state & UNINSTALLING != 0;
+        if act == Act::Uninstall && reply.is_err() && core.app_state(app).is_ok_and(deletes) {
+            self.content.queue.answered(Ok(()));
+        }
+        let reply = reply?;
+        // The core may still name the fault of an earlier attempt.
+        #[cfg(feature = "attended")]
+        if reply.is_ok() {
+            let error = core.progress(app, act).ok().flatten().map(|p| p.error);
+            match error {
+                Some(code) => log!(
+                    Info,
+                    "probe.content.first_error",
+                    code = EResult(code.into())
+                ),
+                None => log!(Info, "probe.content.first_error", code = Code("unknown")),
+            }
+        }
         Ok(self.content.queue.answered(reply))
     }
 
@@ -837,6 +891,7 @@ mod tests {
     use fasteam_ipc::{CoreState, Run, Step};
 
     const APP: u32 = 10;
+    const STILL_THERE: (Step, Why) = (Step::Failed, Why::StillThere);
 
     struct Test {
         rig: Rig,
@@ -920,6 +975,10 @@ mod tests {
         fn job(&self) -> Option<(Step, Why)> {
             let entries = self.rig.thread.content.queue.entries();
             entries.first().map(|entry| (entry.step, entry.why))
+        }
+
+        fn denial(&mut self) -> Option<Denial> {
+            self.rig.thread.denial(&mut self.rig.core)
         }
 
         fn orders(&mut self) -> usize {
@@ -1055,6 +1114,79 @@ mod tests {
         // The brake goes on.
         test.rig.core.app = Ok(7);
         assert!(test.rig.tick(vec![]).contains(&"hold"));
+    }
+
+    #[test]
+    fn an_uninstall_is_protected_until_it_ends() {
+        // Used elsewhere, or a call that fails, before or in the order itself.
+        for how in ["lost", "error", "order"] {
+            for (state, end) in [
+                (Ok(1), (Step::Finished, Why::None)),
+                (Ok(0x804), STILL_THERE),
+            ] {
+                let mut test = Test::new(&format!("protected-{how}"));
+                test.watch(APP);
+                if how == "order" {
+                    test.rig.core.answer = Err(FAILURE);
+                }
+                test.rig.core.state = Ok(0x804);
+                assert_eq!(test.ask(Act::Uninstall, APP, 0), Why::None);
+                match how {
+                    "lost" => drop(test.rig.tick(vec![CoreEvent::Disconnected(6)])),
+                    "error" => test.rig.thread.give_up(&mut test.rig.core, FAILURE),
+                    _ => {}
+                }
+                test.tick();
+                let running = Some((Step::Running, Why::None));
+                let busy = Some(Denial::Busy);
+                assert_eq!((test.job(), test.denial()), (running, busy), "{how}");
+                assert!(test.rig.thread.last_job_works(&mut test.rig.core));
+                assert_eq!(test.rig.thread.tick_ms(false), JOB_MS);
+                // Not knowing is no end.
+                if how != "lost" {
+                    test.rig.core.state = Err(FAILURE);
+                    test.tick();
+                    assert_eq!(test.denial(), busy, "{how}");
+                }
+                test.rig.core.state = state;
+                // 280 s, two at a time.
+                let rounds = (1..200).find(|_| {
+                    let past = Instant::now().checked_sub(LONGEST_TICK);
+                    test.rig.thread.content.ticked = past;
+                    test.tick();
+                    test.denial().is_none()
+                });
+                assert_eq!(test.job(), Some(end), "{how}");
+                let want = if state == Ok(1) { 1..=1 } else { 138..=140 };
+                assert!(want.contains(&rounds.unwrap()), "{how} {rounds:?}");
+            }
+        }
+    }
+
+    /// The core was at work, the connection was lost and came back, and nothing happens any more.
+    #[test]
+    fn the_switch_is_off_while_a_job_waits_for_its_next_order() {
+        for act in [Act::Pause, Act::Remove] {
+            let mut test = Test::new(&format!("again-{}", act.code()));
+            test.rig.core.state = Ok(0x406);
+            test.ask(Act::Update, APP, 0);
+            test.rig.core.app = Ok(APP);
+            test.tick();
+            test.rig.core.app = Ok(0);
+            test.rig.tick(vec![CoreEvent::Logon(Logon::Connecting)]);
+            test.rig.tick(vec![CoreEvent::Logon(Logon::In)]);
+            let mut calls = Vec::new();
+            while test.rig.thread.content.queue.running().is_some() {
+                assert!(!calls.contains(&"hold"));
+                test.rig.thread.content.ticked = Instant::now().checked_sub(LONGEST_TICK);
+                calls = test.rig.tick(vec![]);
+            }
+            assert!(calls.contains(&"hold"));
+            assert_eq!(test.orders(), 1);
+            let app = if act == Act::Remove { APP } else { 0 };
+            assert_eq!(test.ask(act, app, 0), Why::None);
+            assert_eq!(test.orders(), 0);
+        }
     }
 
     #[test]

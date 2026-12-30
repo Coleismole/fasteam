@@ -42,6 +42,9 @@ pub const PRODUCT: &str = "fasteam";
 const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
+/// Another fasteam runs, so the script for downloads was not begun.
+#[cfg(feature = "attended")]
+const EXIT_NOT_TESTED: u8 = 4;
 
 /// Longer than the slowest end of an old host: its watchdog of 10 s plus its window process.
 const START_LIMIT: Duration = Duration::from_secs(15);
@@ -63,6 +66,12 @@ fn main() -> ExitCode {
 
     let mutex = match become_host(&args, instance.as_deref()) {
         Ok(mutex) => mutex,
+        #[cfg(feature = "attended")]
+        Err(_) if args.content_test.is_some() && !args.quit => {
+            let why = fasteam_log::Code("already-running");
+            log!(Warn, "probe.content.stopped", why = why);
+            return EXIT_NOT_TESTED.into();
+        }
         Err(code) => return code.into(),
     };
     if args.quit {

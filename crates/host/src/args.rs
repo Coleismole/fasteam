@@ -87,6 +87,8 @@ impl Args {
                 _ => return Err(()),
             }
         }
+        // Nobody may click while a script runs.
+        out.tray |= out.content_test.is_some();
         Ok(out)
     }
 
@@ -168,7 +170,7 @@ mod tests {
             ("clean", ContentTest::Clean),
         ] {
             let args = parse(&[&format!("{CONTENT_TEST}={name}")]);
-            let args = args.map(|args| args.content_test == Some(test));
+            let args = args.map(|args| args.content_test == Some(test) && args.tray);
             assert_eq!(args, attended);
         }
         assert!(parse(&[CONTENT_TEST]).is_err());

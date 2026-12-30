@@ -784,6 +784,10 @@ impl App {
     // --- Window process ---
 
     fn show_ui(&mut self) {
+        // In a window the owner could remove the job of the script.
+        if self.args.content_test.is_some() {
+            return;
+        }
         if let Some(link) = &self.link {
             if link.refreshing {
                 return; // the new window is on its way

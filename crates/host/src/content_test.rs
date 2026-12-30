@@ -27,6 +27,12 @@ use crate::queue::Job;
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 /// Until the saved sign-in must have worked.
 const SIGN_IN_LIMIT: Duration = Duration::from_secs(120);
+/// After it, until the core must know the apps of the account.
+const LIBRARY_LIMIT: Duration = Duration::from_secs(60);
+/// Without any news about apps, so that it knows all of them.
+const SETTLED: Duration = Duration::from_secs(5);
+/// A measurement without a connection for longer than this says nothing.
+const OFFLINE_LIMIT: Duration = Duration::from_secs(60);
 /// For any single step. The largest test app needs 14 minutes at 5 Mbit/s.
 const STEP_LIMIT: Duration = Duration::from_secs(30 * 60);
 const LEAST_FREE: u64 = 10_000_000_000;
@@ -46,6 +52,7 @@ enum Do {
     /// Until the core works on the job, or has done so.
     Active,
     Wait(Duration),
+    /// As soon as there is something to stop.
     Pause,
     /// Until nothing downloads. This is what everything else depends on.
     Quiet,
@@ -55,6 +62,8 @@ enum Do {
     End,
     LookAtInstall,
     PutFile,
+    /// One that an earlier test has put.
+    FindFile,
     LookForFile,
     Read,
     Measure(Duration),
@@ -78,6 +87,7 @@ impl Do {
             Do::End => "end",
             Do::LookAtInstall => "look-at-install",
             Do::PutFile => "put-file",
+            Do::FindFile => "find-file",
             Do::LookForFile => "look-for-file",
             Do::Read => "read",
             Do::Measure(_) => "measure",
@@ -151,7 +161,12 @@ fn clean_steps(state: u32) -> Vec<Do> {
         if state & INSTALLED == 0 || state & UPDATE_REQUIRED != 0 {
             steps.extend([Do::Click(Act::Update), Do::End]);
         }
-        steps.extend([Do::Click(Act::Uninstall), Do::End]);
+        steps.extend([
+            Do::FindFile,
+            Do::Click(Act::Uninstall),
+            Do::End,
+            Do::LookForFile,
+        ]);
     }
     steps.push(Do::Quit);
     steps
@@ -164,6 +179,15 @@ pub struct Script {
     /// When the current step began.
     since: Instant,
     started: bool,
+    /// Signed in for the first time.
+    online: Option<Instant>,
+    /// Since when there is no connection.
+    offline: Option<Instant>,
+    /// The last news about apps, and how long there must be none.
+    moved: Instant,
+    settled: Duration,
+    /// Why it ends early.
+    stopped: Option<&'static str>,
     asked_to_quit: Option<Instant>,
     app: Option<u32>,
     folders: Vec<Folder>,
@@ -223,6 +247,14 @@ impl Script {
             born: now,
             since: now,
             started: false,
+            online: None,
+            offline: None,
+            moved: now,
+            settled: match short {
+                true => Duration::from_secs(1),
+                false => SETTLED,
+            },
+            stopped: None,
             asked_to_quit: None,
             app: None,
             folders: Vec::new(),
@@ -241,7 +273,7 @@ impl Script {
     pub fn wait_ms(&self) -> u32 {
         match self.steps.front() {
             Some(Do::Read) if self.started => 0,
-            Some(Do::Quiet | Do::Active) => FAST_MS,
+            Some(Do::Quiet | Do::Active | Do::Pause) => FAST_MS,
             _ => u32::MAX,
         }
     }
@@ -263,6 +295,7 @@ impl Script {
     fn quit(&mut self, why: &'static str) {
         log!(Warn, "probe.content.stopped", why = Code(why));
         self.steps = [Do::Quit].into();
+        self.stopped = Some(why);
     }
 
     /// After the core is closed. Stock Steam must not have started again by then.
@@ -284,8 +317,9 @@ impl Script {
             redist_same = changes.redist_same,
             test_app = changes.test_app
         );
-        // Without this note `clean` does nothing, so it stays as long as there is something.
-        if changes.readable && !changes.test_app && self.app.is_some() {
+        // Without this note `clean` does nothing, so it stays as long as its app is there.
+        let noted = self.app.is_some() && self.read_note().map(|(app, _)| app) == self.app;
+        if changes.readable && !changes.test_app && noted {
             let _ = self.note.as_ref().map(fs::remove_file);
         }
     }
@@ -297,21 +331,31 @@ impl CoreThread {
         let Some(mut script) = self.content.script.take() else {
             return;
         };
+        let before = script.stopped;
         if let Err(error) = self.play(core, &mut script) {
             self.give_up(core, error);
             script.quit("error");
+        }
+        // Its job stops at once: the end can take a while, for example until a game is closed.
+        let deletes = self.content.queue.uninstalling();
+        if script.stopped != before && self.brake.is_on() && !deletes {
+            self.content.queue.pause();
+            self.hold(core);
         }
         self.content.script = Some(script);
     }
 
     fn play(&mut self, core: &mut dyn Core, script: &mut Script) -> Result<(), CoreError> {
         let quits = script.steps.front() == Some(&Do::Quit);
+        // Never a new sign-in.
+        let refused = matches!(self.shared.auth(), CoreAuth::Out(..) | CoreAuth::Held(..));
         if !script.started && !quits {
-            // Never a new sign-in.
-            let refused = matches!(self.shared.auth(), CoreAuth::Out(..) | CoreAuth::Held(..));
-            if refused || script.born.elapsed() > SIGN_IN_LIMIT {
+            let late = script.online.is_none() && script.born.elapsed() > SIGN_IN_LIMIT;
+            if refused || late {
                 script.quit("sign-in");
-            } else if self.is_online() && self.is_free() {
+            } else if self.content.off {
+                script.quit("blocked");
+            } else if self.is_online() && self.is_free() && knows_library(core, script)? {
                 script.started = true;
                 self.start_script(core, script)?;
                 script.since = Instant::now();
@@ -319,13 +363,21 @@ impl CoreThread {
             return Ok(());
         }
         if !quits {
-            if self.content.off {
+            script.offline = match self.is_online() {
+                true => None,
+                false => script.offline.or_else(|| Some(Instant::now())),
+            };
+            let lost = |since: Instant| since.elapsed() > OFFLINE_LIMIT;
+            let measures = matches!(script.steps.front(), Some(Do::Measure(_)));
+            if refused {
+                script.quit("sign-in");
+            } else if self.content.off {
                 script.quit("blocked");
             } else if self.is_stray(script) {
                 script.quit("stray");
-            } else if script.since.elapsed() > STEP_LIMIT
-                && !matches!(script.steps.front(), Some(Do::Measure(_)))
-            {
+            } else if measures && script.offline.is_some_and(lost) {
+                script.quit("offline");
+            } else if script.since.elapsed() > STEP_LIMIT && !measures {
                 script.quit("too-long");
             }
         }
@@ -349,9 +401,11 @@ impl CoreThread {
         Ok(())
     }
 
-    /// Something that nobody asked for runs for too long.
+    /// Something that nobody asked for runs for too long. Without a job that is everything: what
+    /// our own one has left has the same time to stop.
     fn is_stray(&self, script: &mut Script) -> bool {
-        let ours = |app: u32| app == 0 || Some(app) == script.app || app == REDIST;
+        let job = self.content.queue.loading().is_some();
+        let ours = |app: u32| app == 0 || (job && (Some(app) == script.app || app == REDIST));
         if self.brake.app().is_some_and(ours) {
             script.stray = None;
         }
@@ -390,6 +444,12 @@ impl CoreThread {
             ContentTest::Clean => false,
             _ => true,
         };
+        // Our note about that app would be lost, and with it the right to remove the app.
+        let left = |app| !core.app_state(app).is_ok_and(|state| state <= 1);
+        if installs && note.map(|(app, _)| app).is_some_and(left) {
+            script.quit("clean-first");
+            return Ok(());
+        }
         script.app = match installs {
             true => core.find_test_app()?,
             // Never one that the owner has installed himself.
@@ -414,8 +474,7 @@ impl CoreThread {
             room = room
         );
         script.before = Some(before);
-        // A mock has no folders on the disk that could be read.
-        if !(idle && room) && self.idle_is_known(core) {
+        if !(idle && room) && has_folders(core) {
             script.quit("not-idle");
             return Ok(());
         }
@@ -427,10 +486,6 @@ impl CoreThread {
         }
         script.steps = clean_steps(core.app_state(app)?).into();
         Ok(())
-    }
-
-    fn idle_is_known(&self, core: &dyn Core) -> bool {
-        core.signature_ms().is_some()
     }
 
     fn wakes(&self) -> u32 {
@@ -464,6 +519,13 @@ impl CoreThread {
             }
             Do::Click(act) => {
                 script.rates = (0, 0);
+                // All others switch downloads on, for every app.
+                if act != Act::Uninstall {
+                    if let Some(why) = others_moved(core, script) {
+                        script.quit(why);
+                        return Ok(true);
+                    }
+                }
                 match self.test_job(core, script, act)? {
                     Some(job) => self.content.queue.add(job),
                     None => script.quit("no-job"),
@@ -477,8 +539,26 @@ impl CoreThread {
             }
             Do::Wait(time) => script.since.elapsed() >= time,
             Do::Pause => {
-                if self.content.queue.pause() {
-                    self.hold(core);
+                let running = self.brake.app().is_some_and(|a| a == app || a == REDIST);
+                let works = self.content.queue.loading() == Some(app)
+                    && (running || core.app_state(app)? & RUNNING != 0);
+                let end = self.test_job_ended();
+                if !works && end.is_none() {
+                    return Ok(false);
+                }
+                log!(Info, "probe.content.pause", at_work = end.is_none());
+                match (end, self.content.queue.last()) {
+                    (None, _) => {
+                        self.content.queue.pause();
+                        self.hold(core);
+                    }
+                    // Nothing goes on before a stop was seen to work.
+                    (Some(end), Some((_, Act::Install))) => {
+                        log_end(end);
+                        script.quit("ended-early");
+                    }
+                    // A check of a small app can be over by now.
+                    _ => {}
                 }
                 true
             }
@@ -546,6 +626,17 @@ impl CoreThread {
                         .is_ok()
                 });
                 log!(Info, "probe.content.file", put = script.file_put);
+                // Without it the uninstall would prove nothing.
+                if !script.file_put && has_folders(core) {
+                    script.quit("file");
+                }
+                true
+            }
+            Do::FindFile => {
+                let dir = PathBuf::from(core.facts(app)?.path);
+                script.file_put = is_game_folder(&dir) && dir.join(OUR_FILE).is_file();
+                script.dir = Some(dir);
+                log!(Info, "probe.content.file", found = script.file_put);
                 true
             }
             Do::LookForFile => {
@@ -566,6 +657,10 @@ impl CoreThread {
                 if script.owned.is_none() {
                     let mut ids = Vec::new();
                     core.owned(&mut ids)?;
+                    if ids.is_empty() {
+                        script.quit("library");
+                        return Ok(true);
+                    }
                     script.owned = Some(ids);
                 }
                 let start = Instant::now();
@@ -653,11 +748,55 @@ impl CoreThread {
 }
 
 impl super::Content {
+    /// After every step of the core.
+    pub(super) fn stepped(&mut self, took: Duration, seen: &super::Seen) {
+        if self.queue.uninstalling() {
+            self.longest_step = self.longest_step.max(took);
+        }
+        let news = seen.library_changed || seen.downloads.arrived || !seen.apps.is_empty();
+        if let Some(script) = self.script.as_mut().filter(|_| news) {
+            script.moved = Instant::now();
+        }
+    }
+
     /// What an install said that it needs, in percent of what it takes.
     fn needed_pct(&self, on_disk: u64) -> u32 {
         let pct = u128::from(self.test_size) * 100 / u128::from(on_disk.max(1));
         pct.try_into().unwrap_or(u32::MAX)
     }
+}
+
+/// A mock has no folders on the disk that could be read.
+fn has_folders(core: &dyn Core) -> bool {
+    core.signature_ms().is_some()
+}
+
+/// Right after a sign-in the core may not know the apps of the account, or only some of them.
+fn knows_library(core: &mut dyn Core, script: &mut Script) -> Result<bool, CoreError> {
+    let online = *script.online.get_or_insert_with(Instant::now);
+    if script.moved.elapsed() >= script.settled {
+        let mut ids = Vec::new();
+        core.owned(&mut ids)?;
+        if !ids.is_empty() {
+            return Ok(true);
+        }
+    }
+    if online.elapsed() > LIBRARY_LIMIT {
+        script.quit("library");
+    }
+    Ok(false)
+}
+
+/// Why no order may be given that switches downloads on. An earlier one can have made the core look
+/// for updates of other apps.
+fn others_moved(core: &dyn Core, script: &Script) -> Option<&'static str> {
+    let before = script.before.as_ref().filter(|_| has_folders(core))?;
+    let now = Installed::read(&script.folders);
+    let changes = before.compare(&now, script.app);
+    if !(changes.readable && changes.others_same && changes.folders_same) {
+        return Some("others-changed");
+    }
+    (!now.is_idle(script.app)).then_some("not-idle")
 }
 
 fn log_end((step, why, code): (Step, &'static str, u8)) {
@@ -680,7 +819,10 @@ fn is_game_folder(dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::Rig;
     use super::*;
+    use fasteam_core::CoreEvent;
+    use fasteam_ipc::{Logon, Reach};
 
     #[test]
     fn scripts_stop_before_they_go_on_and_leave_nothing() {
@@ -715,7 +857,13 @@ mod tests {
     #[test]
     fn cleaning_up() {
         let update = [Do::Click(Act::Update), Do::End];
-        let uninstall = [Do::Click(Act::Uninstall), Do::End, Do::Quit];
+        let uninstall = [
+            Do::FindFile,
+            Do::Click(Act::Uninstall),
+            Do::End,
+            Do::LookForFile,
+            Do::Quit,
+        ];
         for state in [0, 1] {
             assert_eq!(clean_steps(state), [Do::Quit]);
         }
@@ -723,6 +871,307 @@ mod tests {
         for state in [0x402, 6, 0x406] {
             assert_eq!(clean_steps(state), [&update[..], &uninstall].concat());
         }
+    }
+
+    const TEST: u32 = 480;
+    const OTHER: &str = "steamapps/appmanifest_10.acf";
+
+    /// Signed in, with a library folder that holds one other game, and a core that knows the apps.
+    fn rig(name: &str, test: ContentTest) -> Rig {
+        let mut rig = Rig::signed_in_with(&format!("script-{name}"), Reach::Change);
+        let root = rig.folder.join("lib");
+        fs::create_dir_all(root.join("steamapps/common/T")).unwrap();
+        let acf = r#""AppState" { "appid" "10" "StateFlags" "4" "installdir" "G" "buildid" "3"
+            "InstalledDepots" { "1" { "manifest" "5" } } }"#;
+        fs::write(root.join(OTHER), acf).unwrap();
+        rig.core.path = Box::leak(
+            root.join(r"steamapps\common\T")
+                .to_str()
+                .unwrap()
+                .to_owned()
+                .into_boxed_str(),
+        );
+        rig.core.folders = vec![Folder {
+            index: 0,
+            usable: true,
+            free: 2 * LEAST_FREE,
+            total: 3 * LEAST_FREE,
+            path: root.to_str().unwrap().to_owned(),
+        }];
+        rig.core.signature = Some(1);
+        rig.core.owned = vec![10, TEST];
+        rig.core.test_app = Some(TEST);
+        rig.core.state = Ok(1);
+        let spec = fasteam_core::MockSpec::parse("id=script").unwrap();
+        let mut script = Script::new(test, &Mode::Mock(spec));
+        script.note = Some(rig.folder.join(NOTE));
+        script.settled = Duration::ZERO;
+        rig.thread.content.script = Some(script);
+        rig
+    }
+
+    fn script(rig: &mut Rig) -> &mut Script {
+        rig.thread.content.script.as_mut().unwrap()
+    }
+
+    fn long_ago() -> Instant {
+        Instant::now().checked_sub(OFFLINE_LIMIT * 2).unwrap()
+    }
+
+    /// Goes on with these steps, as if everything before them were over.
+    fn go_on(rig: &mut Rig, steps: &[Do]) {
+        let script = script(rig);
+        assert!(script.started && script.stopped.is_none());
+        script.steps = steps.iter().copied().collect();
+        script.since = Instant::now();
+    }
+
+    /// The core works on this job of the test app.
+    fn job(rig: &mut Rig, act: Act) {
+        let path = match act {
+            Act::Install => rig.core.folders[0].path.clone(),
+            _ => rig.core.path.to_owned(),
+        };
+        rig.thread.content.queue.add(Job::new(act, TEST, 0, path));
+        rig.core.state = Ok(if act == Act::Uninstall { 0x804 } else { 0x502 });
+        rig.tick(vec![]);
+        assert_eq!(rig.thread.content.queue.running(), Some((TEST, act)));
+    }
+
+    #[test]
+    fn begins_when_the_core_knows_the_apps() {
+        let mut rig = rig("early", ContentTest::Cycle);
+        rig.core.owned.clear();
+        rig.core.test_app = None;
+        rig.tick(vec![]);
+        assert!(!script(&mut rig).started && script(&mut rig).stopped.is_none());
+        // Some are there, and more are on their way.
+        rig.core.owned = vec![10];
+        script(&mut rig).settled = Duration::from_secs(5);
+        script(&mut rig).moved = long_ago();
+        rig.tick(vec![CoreEvent::LibraryChanged]);
+        assert!(!script(&mut rig).started);
+        rig.core.test_app = Some(TEST);
+        script(&mut rig).moved = long_ago();
+        rig.tick(vec![]);
+        assert!(script(&mut rig).started && script(&mut rig).stopped.is_none());
+
+        for test in [ContentTest::Read, ContentTest::Clean] {
+            let mut rig = self::rig(&format!("never-{test:?}"), test);
+            rig.core.owned.clear();
+            rig.tick(vec![]);
+            script(&mut rig).online = Some(long_ago());
+            rig.tick(vec![]);
+            assert_eq!(script(&mut rig).stopped, Some("library"));
+        }
+        let mut rig = self::rig("gone", ContentTest::Read);
+        script(&mut rig).started = true;
+        rig.core.owned.clear();
+        rig.tick(vec![]);
+        assert_eq!(script(&mut rig).stopped, Some("library"));
+    }
+
+    #[test]
+    fn the_note_about_another_test_app_is_kept() {
+        for (state, off, why) in [
+            (Ok(4), false, Some("clean-first")),
+            (Ok(0x402), false, Some("clean-first")),
+            (
+                Err(CoreError::Os { op: "x", code: 1 }),
+                false,
+                Some("clean-first"),
+            ),
+            (Ok(1), true, Some("blocked")),
+            (Ok(1), false, None),
+        ] {
+            let mut rig = rig("note", ContentTest::Cycle);
+            let note = rig.folder.join(NOTE);
+            fs::write(&note, "1007 0").unwrap();
+            rig.core.state = state;
+            rig.thread.content.off = off;
+            rig.tick(vec![]);
+            assert_eq!(script(&mut rig).stopped, why);
+            script(&mut rig).finish();
+            let left = fs::read_to_string(&note).ok();
+            let kept = why.map(|_| "1007 0".to_owned());
+            assert_eq!(left, kept, "{why:?}");
+        }
+        // It names another app than the one that is gone.
+        let mut rig = rig("note", ContentTest::Cycle);
+        rig.tick(vec![]);
+        fs::write(rig.folder.join(NOTE), "1007 0").unwrap();
+        script(&mut rig).finish();
+        assert!(rig.folder.join(NOTE).exists());
+    }
+
+    #[test]
+    fn no_second_round_after_a_change_of_another_app() {
+        for (from, to, why) in [
+            (
+                r#""StateFlags" "4""#,
+                r#""StateFlags" "6""#,
+                Some("not-idle"),
+            ),
+            (
+                r#""buildid" "3""#,
+                r#""buildid" "4""#,
+                Some("others-changed"),
+            ),
+            (r#""appid""#, "", Some("others-changed")),
+            ("", "", None),
+        ] {
+            for act in [Act::Install, Act::Verify, Act::Update] {
+                let mut rig = rig("round", ContentTest::Cycle);
+                rig.tick(vec![]);
+                let acf = rig.folder.join("lib").join(OTHER);
+                let text = fs::read_to_string(&acf).unwrap().replacen(from, to, 1);
+                fs::write(&acf, text).unwrap();
+                rig.thread.content.queue.clear();
+                rig.core.orders.clear();
+                go_on(&mut rig, &[Do::Click(act), Do::Active]);
+                rig.tick(vec![]);
+                rig.tick(vec![]);
+                assert_eq!(script(&mut rig).stopped, why);
+                assert_eq!(rig.core.orders.is_empty(), why.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_sign_in_ends_every_script() {
+        for step in [Do::Measure(OFFLINE_LIMIT), Do::End, Do::Percent(50)] {
+            let mut rig = rig("kick", ContentTest::Hold);
+            rig.tick(vec![]);
+            go_on(&mut rig, &[step]);
+            rig.tick(vec![CoreEvent::Disconnected(6)]);
+            assert_eq!(script(&mut rig).stopped, Some("sign-in"));
+        }
+        // It comes back by itself, but nothing was measured meanwhile.
+        for (step, why) in [
+            (Do::Measure(OFFLINE_LIMIT), Some("offline")),
+            (Do::End, None),
+        ] {
+            let mut rig = rig("offline", ContentTest::Hold);
+            rig.tick(vec![]);
+            go_on(&mut rig, &[step]);
+            rig.tick(vec![CoreEvent::Logon(Logon::Connecting)]);
+            assert_eq!(script(&mut rig).stopped, None);
+            script(&mut rig).offline = Some(long_ago());
+            rig.tick(vec![]);
+            assert_eq!(script(&mut rig).stopped, why);
+        }
+    }
+
+    #[test]
+    fn without_a_job_everything_is_a_stranger() {
+        for (with_job, app, stray) in [
+            (false, 0, false),
+            (false, 7, true),
+            (false, REDIST, true),
+            (false, TEST, true),
+            (true, REDIST, false),
+            (true, TEST, false),
+            (true, 7, true),
+        ] {
+            let mut rig = rig("stray", ContentTest::Cycle);
+            rig.tick(vec![]);
+            go_on(&mut rig, &[Do::End]);
+            if with_job {
+                job(&mut rig, Act::Install);
+            }
+            rig.core.app = Ok(app);
+            rig.tick(vec![]);
+            // One that is in front of our job was stopped, and then there is no job either.
+            let since = script(&mut rig).stray;
+            assert_eq!(since.is_some(), stray, "{with_job} {app}");
+        }
+    }
+
+    #[test]
+    fn an_uninstall_needs_our_file() {
+        let mut rig = rig("file", ContentTest::Cycle);
+        rig.tick(vec![]);
+        let file = Path::new(rig.core.path).join(OUR_FILE);
+        fs::write(&file, "").unwrap();
+        rig.core.state = Ok(4);
+        go_on(&mut rig, &[Do::PutFile, Do::Click(Act::Uninstall)]);
+        rig.tick(vec![]);
+        assert_eq!(script(&mut rig).stopped, Some("file"));
+        assert!(rig.thread.content.queue.current().is_none());
+
+        // The next `clean` takes it away.
+        let mut rig = self::rig("file-clean", ContentTest::Clean);
+        let dir = PathBuf::from(rig.core.path);
+        fs::write(dir.join(OUR_FILE), "").unwrap();
+        fs::write(rig.folder.join(NOTE), format!("{TEST} 0")).unwrap();
+        rig.core.state = Ok(4);
+        for _ in 0..3 {
+            rig.tick(vec![]);
+        }
+        assert!(rig.thread.content.queue.uninstalling() && dir.exists());
+        rig.core.state = Ok(1);
+        rig.tick(vec![]);
+        assert_eq!(script(&mut rig).stopped, None);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn a_pause_needs_something_to_stop() {
+        let mut rig = rig("pause", ContentTest::Cycle);
+        rig.tick(vec![]);
+        go_on(&mut rig, &[Do::Wait(OFFLINE_LIMIT)]);
+        job(&mut rig, Act::Install);
+        rig.core.state = Ok(0x402);
+        go_on(&mut rig, &[Do::Pause, Do::Wait(OFFLINE_LIMIT)]);
+        assert!(!rig.tick(vec![]).contains(&"hold"));
+        assert_eq!(script(&mut rig).steps.len(), 2);
+        rig.core.app = Ok(TEST);
+        assert!(rig.tick(vec![]).contains(&"hold"));
+        assert_eq!(script(&mut rig).steps.len(), 1);
+
+        for (act, why) in [(Act::Install, Some("ended-early")), (Act::Verify, None)] {
+            let mut rig = self::rig(&format!("pause-{}", act.code()), ContentTest::Cycle);
+            rig.tick(vec![]);
+            go_on(&mut rig, &[Do::Wait(OFFLINE_LIMIT)]);
+            job(&mut rig, act);
+            rig.tick(vec![]);
+            rig.core.state = Ok(4);
+            go_on(&mut rig, &[Do::Pause, Do::Wait(OFFLINE_LIMIT)]);
+            rig.tick(vec![]);
+            assert_eq!(script(&mut rig).stopped, why);
+        }
+    }
+
+    #[test]
+    fn the_job_stops_with_the_script() {
+        for (act, holds) in [(Act::Install, true), (Act::Uninstall, false)] {
+            let mut rig = rig("stop", ContentTest::Cycle);
+            rig.tick(vec![]);
+            go_on(&mut rig, &[Do::End]);
+            job(&mut rig, act);
+            script(&mut rig).since = Instant::now().checked_sub(STEP_LIMIT * 2).unwrap();
+            assert_eq!(rig.tick(vec![]).contains(&"hold"), holds);
+            assert_eq!(script(&mut rig).stopped, Some("too-long"));
+            assert_eq!(rig.thread.content.queue.running().is_none(), holds);
+        }
+    }
+
+    #[test]
+    fn the_longest_step_of_an_uninstall_is_measured() {
+        let mut rig = rig("longest", ContentTest::Cycle);
+        rig.tick(vec![]);
+        go_on(&mut rig, &[Do::Wait(OFFLINE_LIMIT)]);
+        let ms = Duration::from_millis;
+        let content = |rig: &mut Rig, took| {
+            rig.thread.content.stepped(took, &Default::default());
+            rig.thread.content.longest_step
+        };
+        assert_eq!(content(&mut rig, ms(900)), Duration::ZERO);
+        job(&mut rig, Act::Uninstall);
+        assert!(content(&mut rig, ms(800)) == ms(800) && content(&mut rig, ms(5)) == ms(800));
+        rig.core.state = Ok(1);
+        rig.tick(vec![]);
+        assert_eq!(rig.thread.content.longest_step, Duration::ZERO);
     }
 
     #[test]

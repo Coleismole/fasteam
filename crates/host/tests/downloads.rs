@@ -618,6 +618,23 @@ fn nothing_interrupts_an_uninstall() {
     assert_eq!(window.ask(Act::Uninstall, app(6), 0), Why::Busy);
 }
 
+/// The core goes on deleting without a sign-in, so it is not closed under it.
+fn a_lost_sign_in_does_not_free_the_way_during_an_uninstall() {
+    let (_mock, host, window) = begin(",signed_in=1,apps=20,kick=6,uninstall_ms=8000");
+    window.look_at(app(6));
+    assert_eq!(window.ask(Act::Uninstall, app(6), 0), Why::None);
+    window.wait_note(Stage::Held, Note::UsedElsewhere);
+    window.send(&UiMsg::SignOut);
+    window.send(&UiMsg::Quit);
+    wait_for("denials", LONG, || {
+        (window.denials(Denial::Busy) == 2).then_some(())
+    });
+    assert_eq!(window.job(app(6)).unwrap().step, Step::Running);
+    window.wait_job(app(6), Step::Finished);
+    window.send(&UiMsg::Quit);
+    assert_eq!(host.exit_code(LONG), Some(0));
+}
+
 // --- Privacy ---
 
 fn nothing_about_games_leaves_the_pipe() {
@@ -688,6 +705,10 @@ mod scripts {
                 "cycle" => {
                     assert_eq!(log.matches("probe.content.end step=finished").count(), 8);
                     assert!(orders > 10);
+                    let logged = |event: &str| log.matches(event).count();
+                    assert_eq!(logged("probe.content.longest_step ms="), 2);
+                    assert_eq!(logged("probe.content.pause at_work=true"), 4);
+                    assert!(logged("probe.content.first_error code=0") >= 8);
                 }
                 _ => assert_eq!(orders, 0),
             }
@@ -726,6 +747,24 @@ mod scripts {
         mock.quit();
     }
 
+    /// Only one fasteam at a time, and a window could disturb the script.
+    pub fn a_script_is_alone() {
+        let mock = product(",signed_in=1,apps=20,size_mb=1000000");
+        let host = mock.start(&["--content-test=cycle"]);
+        wait_for("script", 2 * LONG, || {
+            mock.host_log_has("probe.content.start").then_some(())
+        });
+        mock.show();
+        let second = mock.start(&["--content-test=read"]);
+        assert_eq!(second.exit_code(LONG), Some(4));
+        assert!(mock.host_log_has("probe.content.stopped why=already-running"));
+        std::thread::sleep(SECOND);
+        assert_eq!(count(&mock, " ui.started "), 0);
+        assert!(host.alive());
+        mock.quit();
+        assert_eq!(host.exit_code(LONG), Some(0));
+    }
+
     pub fn a_script_without_a_sign_in_ends() {
         let mock = product("");
         let log = run(&mock, "cycle");
@@ -749,6 +788,7 @@ fn main() {
         scripts::a_stopped_install_is_cleaned_up,
         scripts::a_script_meets_steam,
         scripts::a_script_without_a_sign_in_ends,
+        scripts::a_script_is_alone,
     ];
     #[cfg(not(feature = "attended"))]
     let attended: [Case; 0] = [];
@@ -776,6 +816,7 @@ fn main() {
         end_of_session_with_a_job,
         a_closed_window_stops_nothing,
         nothing_interrupts_an_uninstall,
+        a_lost_sign_in_does_not_free_the_way_during_an_uninstall,
         nothing_about_games_leaves_the_pipe,
     ];
     window::run_all(cases.into_iter().chain(attended).collect());

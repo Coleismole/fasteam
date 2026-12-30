@@ -105,6 +105,11 @@ impl Job {
         self.act == Act::Uninstall
     }
 
+    /// The core has the order to delete the game.
+    fn is_deleting(&self) -> bool {
+        self.given && self.is_uninstall()
+    }
+
     /// What to tell the core. After a pause it goes on, unless there is nothing to go on with: then
     /// it has to begin again.
     pub fn order(&self, state: u32) -> Order {
@@ -159,6 +164,9 @@ pub enum Todo {
     Stuck,
     /// The job is over. `last_end` says how. Downloads have to be stopped.
     Ended,
+    /// The job gets another order later. Until then downloads have to be stopped: nobody else would
+    /// do it after a pause.
+    Again,
 }
 
 #[derive(Default)]
@@ -208,7 +216,7 @@ impl Queue {
 
     /// Neither a Quit nor anything else may come in between.
     pub fn uninstalling(&self) -> bool {
-        self.given().is_some_and(Job::is_uninstall)
+        self.current().is_some_and(Job::is_deleting)
     }
 
     pub fn last(&self) -> Option<(u32, Act)> {
@@ -306,14 +314,16 @@ impl Queue {
         }
     }
 
-    /// Nobody waits for any of it any more.
+    /// Nobody waits for any of it any more. But the core goes on with an uninstall whatever happens.
     pub fn clear(&mut self) {
-        self.jobs.clear();
+        self.jobs.retain(Job::is_deleting);
         self.settle();
     }
 
+    /// All but an uninstall that the core is working on.
     pub fn fail_all(&mut self, why: Why) {
-        for job in self.jobs.iter_mut().filter(|job| job.ended.is_none()) {
+        let open = |job: &&mut Job| job.ended.is_none() && !job.is_deleting();
+        for job in self.jobs.iter_mut().filter(open) {
             job.fail(why, 0);
             self.ended = Some((job.act, why, 0));
         }
@@ -432,7 +442,7 @@ impl Queue {
         if matches!(error, 2..=4) && !job.repeated {
             job.repeated = true;
             job.given = false;
-            return Todo::Nothing;
+            return Todo::Again;
         }
         self.fail(Why::Steam, error)
     }
@@ -536,7 +546,7 @@ impl Job {
         self.still += time;
         if self.again && self.still >= STILL_LIMIT {
             self.given = false;
-            return Todo::Nothing;
+            return Todo::Again;
         }
         match self.active {
             true if self.still >= STILL_LIMIT => Todo::Stuck,
@@ -627,7 +637,7 @@ mod tests {
         let start = Instant::now();
         for (n, look) in looks.enumerate() {
             match queue.tick(look, SECOND, start + SECOND * n as u32) {
-                Todo::Nothing => {}
+                Todo::Nothing | Todo::Again => {}
                 Todo::Order => {
                     queue.answered(Ok(()));
                 }
@@ -774,7 +784,7 @@ mod tests {
             let wait = |queue: &mut Queue| queue.current_mut().unwrap().still = STILL_LIMIT;
             wait(&mut queue);
             let again = matches!(error, 2..=4);
-            assert_eq!(queue.stuck(error) == Todo::Nothing, again, "{error}");
+            assert_eq!(queue.stuck(error) == Todo::Again, again, "{error}");
             if again {
                 assert!(queue.tick(look(0x406, 0), SECOND, Instant::now()) == Todo::Order);
                 queue.answered(Ok(()));
@@ -1009,6 +1019,9 @@ mod tests {
         queue.add(job(Act::Uninstall, 7));
         assert_eq!(queue.entries().len(), 32);
         queue.answered(Ok(()));
+        // The core deletes it anyway, so it keeps its line and its end.
+        queue.fail_all(Why::Blocked);
+        assert!(queue.uninstalling());
         for act in [Act::Install, Act::Update, Act::Verify, Act::Uninstall] {
             assert_eq!(queue.refuses(act, 8), Some(Why::Busy));
         }
@@ -1016,6 +1029,11 @@ mod tests {
         assert_eq!(queue.remove(8), Err(Why::Busy));
         assert_eq!(queue.first(8), Err(Why::Busy));
         assert_eq!((queue.loading(), queue.query()), (None, 2));
+        queue.clear();
+        assert_eq!(ids(&queue), [(7, Step::Running)]);
+        assert!(queue.tick(look(1, 0), SECOND, Instant::now()) == Todo::Ended);
+        queue.clear();
+        assert!(queue.entries().is_empty());
     }
 
     #[test]
