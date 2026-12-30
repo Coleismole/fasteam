@@ -5,7 +5,7 @@
 //! numbers of its own around its arguments. As far as we know they belong to one form of the
 //! method, so we look for both of them.
 
-use crate::guard::{self, Ask, No, Now};
+use crate::guard::{self, Ask, No, Now, Target};
 use crate::library::{Buffer, Library};
 use crate::pe::Image;
 use crate::real::{function, Obj};
@@ -236,7 +236,7 @@ pub(crate) struct Content {
     stored_limit: Cell<Option<i32>>,
     gates: Gates,
     #[cfg(feature = "attended")]
-    test: Test,
+    test: Cell<Test>,
 }
 
 /// Whether this is a run that tests orders for real.
@@ -246,7 +246,8 @@ enum Test {
     No,
     /// Yes, but no app was chosen.
     Nothing,
-    Only(u32),
+    /// Only this app, and whether one of our tests has installed it.
+    Only(u32, bool),
 }
 
 impl Content {
@@ -297,7 +298,7 @@ impl Content {
                 uninstall: PROVEN_UNINSTALL,
             },
             #[cfg(feature = "attended")]
-            test: Test::No,
+            test: Cell::new(Test::No),
         }
     }
 
@@ -411,17 +412,21 @@ impl Content {
         path(text.checked()?, (1..=MAX_PATH).contains(&len))
     }
 
-    /// Index of the library folder and bytes, of the installed app or for a new install.
-    unsafe fn content_info(&self, app: u32, installed: bool) -> Result<(i32, u64), CoreError> {
+    /// Of the installed app or for a new install.
+    unsafe fn content_info(&self, app: u32, installed: bool) -> Result<Info, CoreError> {
         let Some(calls) = &self.calls else {
-            return Ok((-1, 0));
+            return Ok(Info {
+                folder: -1,
+                build: 0,
+                bytes: 0,
+            });
         };
         let mut build = Buffer::<u32>::new(1);
         let mut time = Buffer::<u32>::new(1);
         let mut total = Buffer::<u64>::new(1);
         // Bytes that `total` contains already.
         let mut part = Buffer::<u64>::new(1);
-        let index = (calls.content_info)(
+        let folder = (calls.content_info)(
             self.manager,
             app,
             installed.into(),
@@ -430,20 +435,25 @@ impl Content {
             total.as_mut_ptr(),
             part.as_mut_ptr(),
         );
-        build.checked()?;
+        let build = build.checked()?[0];
         time.checked()?;
         part.checked()?;
         let total = total.checked()?[0];
-        Ok((index, if total < TOO_BIG { total } else { 0 }))
+        Ok(Info {
+            folder,
+            build,
+            bytes: if total < TOO_BIG { total } else { 0 },
+        })
     }
 
     /// Whether this build of ours may do `act` with an app in this state.
     fn is_open(&self, app: u32, act: Act, state: u32) -> bool {
         #[cfg(feature = "attended")]
-        if self.test != Test::No {
+        if self.test.get() != Test::No {
             // For the speed limit, `app` is 0.
-            return match self.test {
-                Test::Only(only) => app == only || act == Act::Limit,
+            return match self.test.get() {
+                Test::Only(only, ours) if app == only => ours || act != Act::Uninstall,
+                Test::Only(..) => act == Act::Limit,
                 _ => false,
             };
         }
@@ -461,12 +471,12 @@ impl Content {
     }
 
     /// From now on everything is refused but orders for `app`, and those do not need the gates.
-    /// False, and then everything is refused, if it is none of the test apps.
+    /// The caller has checked that it is a test app. It can only be uninstalled if one of our
+    /// tests has installed it: an earlier one, as `ours` says, or this one.
     #[cfg(feature = "attended")]
-    pub fn test_only(&mut self, app: Option<u32>) -> bool {
-        let app = app.filter(|app| TEST_APPS.contains(app));
-        self.test = app.map_or(Test::Nothing, Test::Only);
-        app.is_some()
+    pub fn test_only(&self, app: Option<u32>, ours: bool) {
+        self.test
+            .set(app.map_or(Test::Nothing, |app| Test::Only(app, ours)));
     }
 
     /// # Safety
@@ -512,7 +522,12 @@ impl Content {
         Ok(match *order {
             // The last one would ask for a verify, not for an install.
             Order::Install { app, folder } => {
-                result((calls.install)(manager, app, folder.into(), 0))
+                let answer = result((calls.install)(manager, app, folder.into(), 0));
+                #[cfg(feature = "attended")]
+                if answer == Answer::Sent && self.test.get() != Test::No {
+                    self.test_only(Some(app), true);
+                }
+                answer
             }
             Order::Go(app) => yes((calls.place)(manager, app, FIRST)),
             Order::Verify(app) => yes((calls.verify)(manager, app)),
@@ -583,6 +598,14 @@ fn result(code: i32) -> Answer {
         // A number outside the list is still a no.
         _ => Answer::No(Why::Steam, u8::try_from(code).unwrap_or(u8::MAX)),
     }
+}
+
+/// From `GetAppContentInfo`.
+struct Info {
+    /// Index of the library folder, or -1.
+    folder: i32,
+    build: u32,
+    bytes: u64,
 }
 
 /// From the structure of `GetUpdateInfo`. `None` if the numbers cannot be true.
@@ -664,11 +687,43 @@ impl<'a> Live<'a> {
     }
 
     /// The library folder that the core names for an installed app.
+    #[cfg(feature = "attended")]
     pub fn library_of(&self, app: u32) -> Result<Option<Folder>, CoreError> {
         // SAFETY: see the type.
-        let (index, _) = unsafe { self.content.content_info(app, true) }?;
+        let index = unsafe { self.content.content_info(app, true) }?.folder;
         let folders = self.folders()?;
         Ok(folders.into_iter().find(|f| i32::from(f.index) == index))
+    }
+
+    /// Whether the app has DLC, and whether one of them has a licence agreement, owned or not. Both
+    /// are also true if this build cannot say.
+    #[cfg(feature = "attended")]
+    pub fn dlc(&self, app: u32) -> Result<(bool, bool), CoreError> {
+        // SAFETY: see the type.
+        unsafe {
+            let Some(dlc) = self.library.dlc(app)? else {
+                return Ok((true, true));
+            };
+            let mut licence = false;
+            for &dlc in &dlc {
+                licence = licence || self.library.has_licence(dlc)?;
+            }
+            Ok((!dlc.is_empty(), licence))
+        }
+    }
+
+    /// Without its DLC.
+    #[cfg(feature = "attended")]
+    pub fn app_has_licence(&self, app: u32) -> Result<bool, CoreError> {
+        // SAFETY: see the type.
+        unsafe { self.library.has_licence(app) }
+    }
+
+    /// The name of the folder that an install would get.
+    #[cfg(feature = "attended")]
+    pub fn folder_name(&self, app: u32) -> Result<String, CoreError> {
+        // SAFETY: see the type.
+        unsafe { self.library.folder_name(app) }
     }
 }
 
@@ -685,7 +740,18 @@ impl Ask for Live<'_> {
 
     fn has_licence(&self, app: u32) -> Result<bool, CoreError> {
         // SAFETY: see the type.
-        unsafe { self.library.has_licence(app) }
+        unsafe { Ok(self.library.has_licence(app)? || self.library.dlc_has_licence(app)?) }
+    }
+
+    fn replaces(&self, app: u32) -> Result<bool, CoreError> {
+        // SAFETY: see the type.
+        unsafe { self.library.replaces(app) }
+    }
+
+    fn occupied(&self, app: u32, folder: &Folder) -> Result<bool, CoreError> {
+        // SAFETY: see the type.
+        let name = unsafe { self.library.folder_name(app) }?;
+        Ok(guard::occupied(&folder.path, &name))
     }
 
     fn folders(&self) -> Result<Vec<Folder>, CoreError> {
@@ -695,12 +761,12 @@ impl Ask for Live<'_> {
 
     fn needed(&self, app: u32) -> Result<u64, CoreError> {
         // SAFETY: see the type.
-        Ok(unsafe { self.content.content_info(app, false) }?.1)
+        Ok(unsafe { self.content.content_info(app, false) }?.bytes)
     }
 
     fn on_disk(&self, app: u32) -> Result<u64, CoreError> {
         // SAFETY: see the type.
-        Ok(unsafe { self.content.content_info(app, true) }?.1)
+        Ok(unsafe { self.content.content_info(app, true) }?.bytes)
     }
 
     fn install_dir(&self, app: u32) -> Result<Option<String>, CoreError> {
@@ -708,13 +774,34 @@ impl Ask for Live<'_> {
         unsafe { self.content.install_dir(app) }
     }
 
-    fn removable(&self, app: u32) -> Result<(), No> {
-        let folder = self.library_of(app)?.filter(|folder| folder.usable);
+    fn removable(&self, app: u32, thorough: bool) -> Result<(), No> {
+        // SAFETY: see the type.
+        let info = unsafe { self.content.content_info(app, true) }?;
+        let folders = self.folders()?;
+        // If there may be more folders than we were told, one of them can have a game that matters.
         let dir = self.install_dir(app)?;
-        let (Some(folder), Some(dir)) = (folder, dir) else {
+        let Some(dir) = dir.filter(|_| folders.len() < MAX_FOLDERS) else {
             return Err(No::Why(Why::Folder));
         };
-        guard::removable(&self.content.steam, &folder.path, &dir, app).map_err(No::Why)
+        let target = Target {
+            app,
+            folder: info.folder,
+            dir: &dir,
+            build: info.build,
+        };
+        let steam = &self.content.steam;
+        let files = guard::removable(steam, &folders, &target).map_err(No::Why)?;
+        if thorough && !files.undamaged(steam) {
+            return Err(No::Why(Why::Files));
+        }
+        for source in files.sources {
+            // 0 is what the core says about an app that it does not know.
+            let state = self.state(source)?.unwrap_or(0);
+            if state == 0 || state & STATE_SHARED != 0 {
+                return Err(No::Why(Why::Shared));
+            }
+        }
+        Ok(())
     }
 }
 

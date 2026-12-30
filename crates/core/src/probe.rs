@@ -143,14 +143,23 @@ pub struct ContentShares {
     pub size_equal: u8,
     /// For every installed app all lists of its files are there and whole.
     pub manifests_whole: bool,
-    /// For every installed app an uninstall would pass all checks of the disk.
+    /// Of the installed apps: the app data names the same folder as the app's own file.
+    pub folder_named: u8,
+    /// At least one app is installed without work to do, and for each of those an uninstall would
+    /// pass all checks of the disk.
     pub all_removable: bool,
-    /// At least one app that was read has a licence agreement.
+    /// At least one app that was read has a licence agreement, without its DLC.
     pub licence_found: bool,
+    /// At least one app that was read has DLC. If not, the next one says nothing.
+    pub dlc_found: bool,
+    /// At least one DLC of them has a licence agreement, owned or not.
+    pub dlc_licence_found: bool,
     /// Of the apps that are not installed: the state is 0 or 1.
     pub idle: u8,
-    /// The longest time that one app took.
+    /// The longest time that one app took, as for `facts`.
     pub longest_ms: u32,
+    /// The longest time for the checks of the disk before an uninstall.
+    pub longest_removable_ms: u32,
 }
 
 /// The largest test app.
@@ -162,18 +171,24 @@ pub(crate) struct ContentTally {
     folder_equal: u32,
     size_equal: u32,
     whole: u32,
+    named: u32,
+    ready: u32,
     removable: u32,
     licence: bool,
+    dlc: bool,
+    dlc_licence: bool,
     others: u32,
     idle: u32,
     longest: Duration,
+    longest_removable: Duration,
 }
 
 impl ContentTally {
     /// Makes the checks although their gates are shut.
     pub fn read(&mut self, app: u32, ask: &Live) -> Result<(), CoreError> {
         let start = Instant::now();
-        self.licence |= ask.has_licence(app)?;
+        self.licence |= ask.app_has_licence(app)?;
+        ask.has_licence(app)?;
         let state = ask.state(app)?.unwrap_or(0);
         if state & STATE_INSTALLED == 0 {
             self.others += 1;
@@ -192,18 +207,36 @@ impl ContentTally {
                     want.to_string_lossy().to_lowercase() == dir.to_lowercase()
                 });
                 self.folder_equal += u32::from(same);
+                let named = ask.folder_name(app)?.to_lowercase();
+                self.named += u32::from(name.is_some_and(|name| name.to_lowercase() == named));
                 let size = acf.as_ref().and_then(|acf| acf.number("SizeOnDisk"));
                 self.size_equal += u32::from(size == Some(on_disk));
                 let whole = name.and_then(|name| guard::files_known(ask.steam(), &apps, name, app));
                 self.whole += u32::from(whole.is_some());
             }
-            match ask.removable(app) {
+            // Only for the time. What it says is counted below.
+            if let Err(guard::No::Core(error)) = ask.removable(app, false) {
+                return Err(error);
+            }
+        }
+        self.longest = self.longest.max(start.elapsed());
+
+        if state & STATE_INSTALLED != 0 && state & guard::NO_UNINSTALL == 0 {
+            self.ready += 1;
+            let start = Instant::now();
+            match ask.removable(app, true) {
                 Ok(()) => self.removable += 1,
                 Err(guard::No::Why(_)) => {}
                 Err(guard::No::Core(error)) => return Err(error),
             }
+            self.longest_removable = self.longest_removable.max(start.elapsed());
         }
-        self.longest = self.longest.max(start.elapsed());
+        // One is enough, and there can be thousands.
+        if !self.dlc_licence {
+            let (dlc, licence) = ask.dlc(app)?;
+            self.dlc |= dlc;
+            self.dlc_licence = licence;
+        }
         Ok(())
     }
 
@@ -212,10 +245,14 @@ impl ContentTally {
             folder_equal: percent(self.folder_equal, self.installed),
             size_equal: percent(self.size_equal, self.installed),
             manifests_whole: self.whole == self.installed,
-            all_removable: self.removable == self.installed,
+            folder_named: percent(self.named, self.installed),
+            all_removable: self.ready > 0 && self.removable == self.ready,
             licence_found: self.licence,
+            dlc_found: self.dlc,
+            dlc_licence_found: self.dlc_licence,
             idle: percent(self.idle, self.others),
             longest_ms: self.longest.as_millis() as u32,
+            longest_removable_ms: self.longest_removable.as_millis() as u32,
         })
     }
 }
@@ -223,16 +260,28 @@ impl ContentTally {
 /// `owned`: the apps of the account, without those of others that are only installed here.
 pub(crate) fn find_test_app(owned: &[u32], ask: &dyn Ask) -> Result<Option<u32>, CoreError> {
     for app in TEST_APPS {
-        let fits = owned.contains(&app)
-            && ask.type_known(app)?
-            && matches!(ask.state(app)?, Some(0 | STATE_UNINSTALLED))
-            && !ask.has_licence(app)?
-            && (1..TEST_SIZE).contains(&ask.needed(app)?);
-        if fits {
+        if is_test_app(app, false, owned, ask)? {
             return Ok(Some(app));
         }
     }
     Ok(None)
+}
+
+/// `ours`: an earlier test has installed it, so it may be there already.
+pub(crate) fn is_test_app(
+    app: u32,
+    ours: bool,
+    owned: &[u32],
+    ask: &dyn Ask,
+) -> Result<bool, CoreError> {
+    Ok(TEST_APPS.contains(&app)
+        && owned.contains(&app)
+        && ask.type_known(app)?
+        && !ask.has_licence(app)?
+        && match ask.state(app)? {
+            Some(0 | STATE_UNINSTALLED) => (1..TEST_SIZE).contains(&ask.needed(app)?),
+            state => ours && state.is_some(),
+        })
 }
 
 /// The shared redistributables. An install can update them.

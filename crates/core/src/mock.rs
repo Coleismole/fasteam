@@ -583,8 +583,8 @@ impl Core for MockCore {
     }
 
     #[cfg(feature = "attended")]
-    fn content_test(&mut self, app: Option<u32>) -> bool {
-        self.content.test_only(app)
+    fn content_test(&mut self, app: Option<u32>, ours: bool) -> Result<bool, CoreError> {
+        Ok(self.content.content_test(app, ours))
     }
 
     #[cfg(feature = "attended")]
@@ -1444,14 +1444,15 @@ mod tests {
     #[test]
     fn a_content_test_of_the_mock_has_one_app() {
         let (mut core, _site, _cleanup) = content_core("");
-        assert!(!core.content_test(None));
+        assert_eq!(core.content_test(None, true), Ok(false));
         let no = Ok(Answer::No(fasteam_ipc::Why::Unsupported, 0));
         assert_eq!(core.order(&install(1)), no);
         let app = core.find_test_app().unwrap();
         assert_eq!(app, Some(mock_app_id(1)));
-        assert!(core.content_test(app));
+        assert_eq!(core.content_test(app, false), Ok(true));
         assert_eq!(core.order(&Order::Go(mock_app_id(9))), no);
         assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
+        assert_eq!(core.content_test(Some(mock_app_id(6)), true), Ok(false));
     }
 
     #[test]

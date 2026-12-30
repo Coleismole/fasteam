@@ -226,10 +226,14 @@ pub trait Core {
     }
     /// Makes this a run that tests orders for real: from now on `order` refuses every app but
     /// this one, and with `None` every app. The gates of this build do not count for it, all other
-    /// checks do. False, and then every app is refused, if `app` is none of the test apps.
+    /// checks do. False, and then every app is refused, if `find_test_app` could not have found it.
+    ///
+    /// `ours`: a note in our own data folder says that an earlier test has installed this app. Only
+    /// then may it be there already. It can be uninstalled if that is so, or once this run has
+    /// installed it.
     #[cfg(feature = "attended")]
-    fn content_test(&mut self, _app: Option<u32>) -> bool {
-        false
+    fn content_test(&mut self, _app: Option<u32>, _ours: bool) -> Result<bool, CoreError> {
+        Ok(false)
     }
     /// The first test app that belongs to the account, is not installed, has no licence agreement
     /// and is small enough.

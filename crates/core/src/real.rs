@@ -685,8 +685,20 @@ impl Core for SteamCore {
     }
 
     #[cfg(feature = "attended")]
-    fn content_test(&mut self, app: Option<u32>) -> bool {
-        self.content.test_only(app)
+    fn content_test(&mut self, app: Option<u32>, ours: bool) -> Result<bool, CoreError> {
+        self.content.test_only(None, false);
+        let Some(app) = app else {
+            return Ok(false);
+        };
+        // SAFETY: as in `step`.
+        let fits = unsafe {
+            let ask = content::Live::new(&self.content, &self.library);
+            probe::is_test_app(app, ours, &self.library.subscribed()?, &ask)?
+        };
+        if fits {
+            self.content.test_only(Some(app), ours);
+        }
+        Ok(fits)
     }
 
     #[cfg(feature = "attended")]
@@ -988,18 +1000,22 @@ mod tests {
         out: *mut u8,
         size: i32,
     ) -> i32 {
-        note("app data", world(|w| w.apps_iface == this) && size == 512);
         // SAFETY: C string of the caller.
         let key = unsafe { CStr::from_ptr(key) }.to_str().unwrap();
+        let room = match key {
+            "extended/listofdlc" => 65_536,
+            _ => 512,
+        };
+        note("app data", world(|w| w.apps_iface == this) && size == room);
         world(|w| {
             if let Some(value) = w.data.get(&(id, key)) {
-                assert!(value.len() <= 512);
+                assert!(value.len() <= room as usize);
                 // SAFETY: the caller has at least `size` + 4096 bytes.
                 unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
             }
             if w.overrun == Overrun::Text {
                 // SAFETY: as above.
-                unsafe { *out.add(512) = 0 };
+                unsafe { *out.add(room as usize) = 0 };
             }
             w.data_result
         })
@@ -1105,7 +1121,7 @@ mod tests {
             1 => w.disk.installed.get(&app).map_or((-1, 0), |i| (i.0, i.1)),
             _ => (3, w.disk.needed.get(&app).copied().unwrap_or(0)),
         });
-        fill("content info", 0, &[9; 4], build, 4);
+        fill("content info", 0, &[3, 0, 0, 0], build, 4);
         fill("content info", 1, &[9; 4], time, 4);
         fill("content info", 2, &size.to_le_bytes(), total, 8);
         fill("content info", 3, &[9; 8], part, 8);
@@ -2231,6 +2247,8 @@ mod tests {
             w.logon = 4;
             w.states = [(10, 4), (20, 1)].into();
             w.data.insert((20, "common/type"), b"game".to_vec());
+            w.data.insert((20, "config/installdir"), b"New".to_vec());
+            w.data.insert((10, "config/installdir"), b"game".to_vec());
             let dir = format!(r"{steam}\steamapps\common\Game");
             w.disk.folders = vec![String::new(), steam];
             w.disk.installed.insert(10, (1, 1000, dir));
@@ -2360,7 +2378,7 @@ mod tests {
         let go = Order::Go(30);
         let uninstall = Order::Uninstall(10);
         type Damage = fn(&mut World);
-        let checks: [(Order, Damage, Why); 17] = [
+        let checks: [(Order, Damage, Why); 21] = [
             (install, |w| w.logon = 3, Why::SignedOut),
             (install, |w| w.games = 1, Why::GameRuns),
             (install, |w| w.games = -1, Why::GameRuns),
@@ -2374,17 +2392,111 @@ mod tests {
             (install, |w| w.disk.needed.clear(), Why::NoSize),
             (install, |w| w.set_needed(20, 1 << 53), Why::NoSize),
             (install, |w| w.set_needed(20, 1 << 52), Why::Space),
+            (
+                install,
+                |w| drop(w.data.insert((20, "config/installdir"), b"Game".to_vec())),
+                Why::Folder,
+            ),
+            (
+                install,
+                |w| drop(w.data.remove(&(20, "config/installdir"))),
+                Why::Folder,
+            ),
+            (install, |w| replace(w, 20), Why::Unsupported),
+            (Order::Verify(10), |w| replace(w, 10), Why::Unsupported),
             (go, |_| {}, Why::State),
             (Order::Verify(10), |w| w.set_state(10, 0x104), Why::State),
             (uninstall, |w| w.set_state(10, 6), Why::State),
             (uninstall, |w| w.logon = 5, Why::SignedOut),
         ];
         for (i, (order, damage, want)) in checks.into_iter().enumerate() {
-            let (_test, mut core) = content_ready();
+            let (test, mut core) = content_ready();
+            std::fs::write(test.steam_dir.join(r"steamapps\common\Game\x"), "").unwrap();
             world(damage);
             assert_eq!(core.order(&order), Ok(Answer::No(want, 0)), "{i}");
             assert_eq!(sent(), [], "{i}");
         }
+    }
+
+    fn replace(w: &mut World, app: u32) {
+        let key = (app, "config/replaceinstalledappid");
+        w.data.insert(key, b"30".to_vec());
+    }
+
+    #[test]
+    fn a_licence_of_a_dlc_counts_if_it_would_come_along() {
+        const LIST: &str = "extended/listofdlc";
+        let order = |owned: &[u32], list: &[u8], damage: fn(&mut World)| {
+            let (_test, mut core) = content_ready();
+            world(|w| {
+                w.owned = owned.to_vec();
+                w.data.insert((20, LIST), list.to_vec());
+                for dlc in [21, 22] {
+                    w.data.insert((dlc, "common/type"), b"dlc".to_vec());
+                }
+                damage(w);
+            });
+            let answer = core.order(&INSTALL).unwrap();
+            assert_eq!(sent().len(), usize::from(answer == Answer::Sent));
+            assert!(!calls().contains(&"bad arguments"));
+            answer
+        };
+        let no = Answer::No(Why::Eula, 0);
+        let licence: fn(&mut World) =
+            |w| drop(w.data.insert((22, "common/eulas/1/url"), b"x".to_vec()));
+        assert_eq!(order(&[20, 21, 22], b"21,22", |_| {}), Answer::Sent);
+        assert_eq!(order(&[20, 21, 22], b"21,22", licence), no);
+        assert_eq!(order(&[20, 21, 22], b" 21, 22,", licence), no);
+        assert_eq!(order(&[20, 21], b"21,22", licence), Answer::Sent);
+        assert_eq!(order(&[], b"21,22", licence), no, "a game of the family");
+        assert_eq!(order(&[20, 22, 23], b"23", |_| {}), no, "unknown DLC");
+        for list in [
+            &b"21;22"[..],
+            b"x",
+            b"\xFF",
+            &[b'1'; 65_535],
+            &[b','; 65_536],
+        ] {
+            assert_eq!(order(&[20], list, |_| {}), no);
+        }
+    }
+
+    #[test]
+    fn an_uninstall_that_would_reach_a_lender_is_refused() {
+        // State of the app that lends a depot, and whether the game may go.
+        for (state, want) in [
+            (Some(4), Answer::Sent),
+            (Some(6), Answer::Sent),
+            (Some(0x44), Answer::No(Why::Shared, 0)),
+            (Some(0x40), Answer::No(Why::Shared, 0)),
+            (Some(0), Answer::No(Why::Shared, 0)),
+            (None, Answer::No(Why::Shared, 0)),
+        ] {
+            let (test, mut core) = content_ready();
+            let shared = r#""SharedDepots" { "98" "40" "99" "30" }"#;
+            let text = guard::fake::acf(10, "Game", &guard::fake::DEPOTS, shared);
+            std::fs::write(test.steam_dir.join("steamapps/appmanifest_10.acf"), text).unwrap();
+            world(|w| {
+                w.set_state(40, 4);
+                w.states.extend(state.map(|state| (30, state)));
+            });
+            assert_eq!(core.order(&Order::Uninstall(10)), Ok(want), "{state:?}");
+            assert_eq!(sent().len(), usize::from(want == Answer::Sent));
+            let can = core.facts(10).ok().unwrap().can & fasteam_ipc::CAN_UNINSTALL;
+            assert_eq!(can != 0, want == Answer::Sent);
+        }
+    }
+
+    #[test]
+    fn a_damaged_list_of_files_stops_an_uninstall() {
+        let (test, mut core) = content_ready();
+        let path = test.steam_dir.join("depotcache/12_5.manifest");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[10] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+        let no = Ok(Answer::No(Why::Files, 0));
+        assert_eq!(core.order(&Order::Uninstall(10)), no);
+        assert_eq!(sent(), []);
     }
 
     #[test]
@@ -2421,7 +2533,22 @@ mod tests {
     #[test]
     fn an_uninstall_looks_at_the_disk_every_time() {
         type Damage = fn(&mut World, &Path);
-        let damages: [(Damage, Why); 8] = [
+        let damages: [(Damage, Why); 10] = [
+            (
+                |_, steam| {
+                    let text = guard::fake::acf(10, "Game", &guard::fake::DEPOTS, "");
+                    let text = text.replace("\"3\"", "\"4\"");
+                    std::fs::write(steam.join("steamapps/appmanifest_10.acf"), text).unwrap();
+                },
+                Why::Files,
+            ),
+            (
+                |w, steam| {
+                    let more = steam.to_str().unwrap().to_owned();
+                    w.disk.folders.extend(vec![more; 25]);
+                },
+                Why::Folder,
+            ),
             (
                 |w, _| w.disk.installed.get_mut(&10).unwrap().0 = 0,
                 Why::Folder,
@@ -2578,7 +2705,9 @@ mod tests {
         let no = Ok(Answer::No(Why::Unsupported, 0));
         world(|w| {
             w.states.insert(480, 1);
+            w.owned = vec![480];
             w.data.insert((480, "common/type"), b"game".to_vec());
+            w.data.insert((480, "config/installdir"), b"Test".to_vec());
             w.disk.needed.insert(480, 500);
         });
         let test_app = Order::Install {
@@ -2587,12 +2716,12 @@ mod tests {
         };
         // Even though the gates are open here.
         for app in [None, Some(10), Some(0)] {
-            assert!(!core.content_test(app));
+            assert_eq!(core.content_test(app, true), Ok(false));
             for order in [test_app, INSTALL, Order::Uninstall(10), Order::Limit(1)] {
                 assert_eq!(core.order(&order), no);
             }
         }
-        assert!(core.content_test(Some(480)));
+        assert_eq!(core.content_test(Some(480), false), Ok(true));
         for order in [
             INSTALL,
             Order::Verify(10),
@@ -2609,6 +2738,74 @@ mod tests {
         set(480, "common/eulas/3/id", b"x");
         assert_eq!(core.order(&test_app), Ok(Answer::No(Why::Eula, 0)));
         assert_eq!(core.facts(10).ok().unwrap().can, 0);
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn a_content_test_never_removes_what_the_owner_installed() {
+        let ready = || {
+            let (test, mut core) = content_ready();
+            guard::fake::install(&test.steam_dir, 480, "Test");
+            let dir = test.steam_dir.join(r"steamapps\common\Test");
+            world(|w| {
+                w.owned = vec![480];
+                w.data.insert((480, "common/type"), b"game".to_vec());
+                w.data.insert((480, "config/installdir"), b"Test".to_vec());
+                w.set_state(480, 4);
+                let dir = dir.to_str().unwrap().to_owned();
+                w.disk.installed.insert(480, (1, 1000, dir));
+            });
+            assert_eq!(core.content_test(None, true), Ok(false));
+            (test, core)
+        };
+        let uninstall = Order::Uninstall(480);
+        let no = Ok(Answer::No(Why::Unsupported, 0));
+        let (_test, mut core) = ready();
+        assert_eq!(core.content_test(Some(480), false), Ok(false));
+        for order in [uninstall, Order::Verify(480), Order::Limit(1)] {
+            assert_eq!(core.order(&order), no);
+        }
+        // An earlier test has installed it.
+        assert_eq!(core.content_test(Some(480), true), Ok(true));
+        assert_eq!(core.order(&uninstall), Ok(Answer::Sent));
+        assert_eq!(core.content_test(Some(1007), true), Ok(false));
+        assert_eq!(core.order(&uninstall), no);
+
+        // The conditions that stay for it, and those of an app that is not there.
+        let conditions: [fn(&mut World); 5] = [
+            |w| w.owned.clear(),
+            |w| drop(w.data.remove(&(480, "common/type"))),
+            |w| drop(w.data.insert((480, "common/eulas/0/id"), b"x".to_vec())),
+            |w| w.set_state(480, 1),
+            |w| {
+                w.set_state(480, 0);
+                w.set_needed(480, 500_000_000);
+            },
+        ];
+        for (i, damage) in conditions.into_iter().enumerate() {
+            let (_test, mut core) = ready();
+            world(damage);
+            assert_eq!(core.content_test(Some(480), true), Ok(false), "{i}");
+        }
+
+        // This run installs it, but only if the core has taken the order.
+        let (_test, mut core) = ready();
+        world(|w| {
+            w.set_state(480, 1);
+            w.set_needed(480, 500);
+        });
+        assert_eq!(core.content_test(Some(480), false), Ok(true));
+        let install = Order::Install {
+            app: 480,
+            folder: 1,
+        };
+        world(|w| w.disk.code = 5);
+        assert_eq!(core.order(&install), Ok(Answer::No(Why::Steam, 5)));
+        world(|w| w.disk.code = 0);
+        assert_eq!(core.order(&uninstall), no);
+        assert_eq!(core.order(&install), Ok(Answer::Sent));
+        world(|w| w.set_state(480, 4));
+        assert_eq!(core.order(&uninstall), Ok(Answer::Sent));
     }
 
     #[cfg(feature = "attended")]
@@ -2660,14 +2857,34 @@ mod tests {
             folder_equal: 100,
             size_equal: 100,
             manifests_whole: true,
+            folder_named: 100,
             all_removable: true,
             licence_found: false,
+            dlc_found: false,
+            dlc_licence_found: false,
             idle: 100,
             longest_ms: shares.longest_ms,
+            longest_removable_ms: shares.longest_removable_ms,
         };
         assert_eq!(shares, want);
 
+        // An app that needs an update could not be uninstalled anyway.
+        world(|w| w.set_state(10, 6));
+        core.read_content(10).unwrap();
+        assert!(core.probe(None).content.unwrap().all_removable);
+        world(|w| w.set_state(10, 4));
+
+        set(20, "extended/listofdlc", b"21");
+        core.read_content(20).unwrap();
+        let shares = core.probe(None).content.unwrap();
+        assert!(shares.dlc_found && !shares.dlc_licence_found && !shares.licence_found);
+        set(21, "common/eulas/2/id", b"x");
+        core.read_content(20).unwrap();
+        let shares = core.probe(None).content.unwrap();
+        assert!(shares.dlc_licence_found && !shares.licence_found);
+
         set(20, "common/eulas/2/id", b"x");
+        set(10, "config/installdir", b"other");
         world(|w| {
             w.states.insert(20, 0x402);
             w.disk.installed.get_mut(&10).unwrap().1 = 999;
@@ -2677,12 +2894,16 @@ mod tests {
         core.read_content(20).unwrap();
         let shares = core.probe(None).content.unwrap();
         let want = crate::ContentShares {
-            size_equal: 50,
+            size_equal: 66,
             manifests_whole: false,
+            folder_named: 66,
             all_removable: false,
             licence_found: true,
-            idle: 50,
+            dlc_found: true,
+            dlc_licence_found: true,
+            idle: 75,
             longest_ms: shares.longest_ms,
+            longest_removable_ms: shares.longest_removable_ms,
             ..want
         };
         assert_eq!(shares, want);

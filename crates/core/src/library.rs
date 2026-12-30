@@ -59,8 +59,15 @@ const LICENCE_KEYS: [&CStr; 20] = [
     c"common/eulas/9/url",
 ];
 
+/// The numbers of the DLC, with commas between them.
+const DLC: &CStr = c"extended/listofdlc";
+const INSTALL_DIR: &CStr = c"config/installdir";
+/// An app that the core uninstalls when this one is installed or updated.
+const REPLACES: &CStr = c"config/replaceinstalledappid";
+
 /// Sizes that we tell the core.
 const MAX_TEXT: usize = 512;
+const MAX_DLC_TEXT: usize = 65_536;
 const MAX_IDS: usize = 65_536;
 /// What we really allocate behind them, in bytes.
 const SPARE: usize = 4096;
@@ -261,18 +268,18 @@ impl Library {
     }
 
     /// One entry of the app data. All zero if the core does not have it.
-    unsafe fn entry(&self, id: u32, key: &CStr) -> Result<Buffer<u8>, CoreError> {
+    unsafe fn entry(&self, id: u32, key: &CStr, size: usize) -> Result<Buffer<u8>, CoreError> {
         let m = self.data.as_ref().ok_or(unavailable())?;
-        let mut text = Buffer::<u8>::new(MAX_TEXT);
+        let mut text = Buffer::<u8>::new(size);
         // The returned number is not used: what it counts was never confirmed. The buffer is
         // zeroed, so the text ends at the first zero or at the end.
-        let _ = (m.call)(m.this, id, key.as_ptr(), text.as_mut_ptr(), MAX_TEXT as i32);
+        let _ = (m.call)(m.this, id, key.as_ptr(), text.as_mut_ptr(), size as i32);
         text.checked()?;
         Ok(text)
     }
 
     unsafe fn text(&self, id: u32, key: &CStr) -> Result<String, CoreError> {
-        let text = self.entry(id, key)?;
+        let text = self.entry(id, key, MAX_TEXT)?;
         let text = text.checked()?;
         let len = text.iter().position(|&c| c == 0).unwrap_or(text.len());
         Ok(String::from_utf8_lossy(&text[..len]).into_owned())
@@ -318,11 +325,77 @@ impl Library {
         }
         for key in LICENCE_KEYS {
             // Any byte counts, not only what would make a text.
-            if self.entry(id, key)?.checked()?.iter().any(|&b| b != 0) {
+            let entry = self.entry(id, key, MAX_TEXT)?;
+            if entry.checked()?.iter().any(|&b| b != 0) {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// The DLC of an app. `None` if this build cannot say, or not in a form that we know.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn dlc(&self, id: u32) -> Result<Option<Vec<u32>>, CoreError> {
+        if self.data.is_none() {
+            return Ok(None);
+        }
+        let text = self.entry(id, DLC, MAX_DLC_TEXT)?;
+        let text = text.checked()?;
+        // Without a zero near the end the list may have been cut off.
+        let end = text[..MAX_DLC_TEXT - 1].iter().position(|&c| c == 0);
+        let text = end.and_then(|end| std::str::from_utf8(&text[..end]).ok());
+        Ok(text.and_then(|text| {
+            let ids = text.split(',').map(str::trim).filter(|id| !id.is_empty());
+            ids.map(|id| id.parse().ok()).collect()
+        }))
+    }
+
+    /// Whether a DLC that the account owns has a licence agreement. Also true if it cannot be
+    /// found out. If the app is not one of the account's own, all its DLC count.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn dlc_has_licence(&self, id: u32) -> Result<bool, CoreError> {
+        let Some(dlc) = self.dlc(id)? else {
+            return Ok(true);
+        };
+        if dlc.is_empty() {
+            return Ok(false);
+        }
+        if self.subscribed.is_none() {
+            return Ok(true);
+        }
+        let owned = self.subscribed()?;
+        let all = !owned.contains(&id);
+        for dlc in dlc {
+            let comes = all || owned.contains(&dlc);
+            if comes && (!self.type_known(dlc)? || self.has_licence(dlc)?) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The name of the folder that an install would get. Empty if unknown.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn folder_name(&self, id: u32) -> Result<String, CoreError> {
+        match self.data {
+            Some(_) => self.text(id, INSTALL_DIR),
+            None => Ok(String::new()),
+        }
+    }
+
+    /// Whether the core uninstalls another app when this one is installed or updated. Also true if
+    /// this build cannot say.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn replaces(&self, id: u32) -> Result<bool, CoreError> {
+        Ok(self.data.is_none() || !matches!(self.text(id, REPLACES)?.as_str(), "" | "0"))
     }
 
     /// The name, the type and the art path as the core has them, for the live tests.

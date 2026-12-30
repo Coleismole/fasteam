@@ -402,8 +402,11 @@ impl MockContent {
     }
 
     #[cfg(feature = "attended")]
-    pub fn test_only(&mut self, app: Option<u32>) -> bool {
-        let app = app.filter(|&app| app == crate::mock::TEST_APP);
+    pub fn content_test(&mut self, app: Option<u32>, ours: bool) -> bool {
+        let app = app.filter(|&app| {
+            let there = self.state_of(app) & STATE_INSTALLED != 0;
+            app == crate::mock::TEST_APP && (ours || !there)
+        });
         self.only = Some(app);
         app.is_some()
     }
@@ -427,6 +430,14 @@ impl Ask for MockContent {
 
     fn has_licence(&self, app: u32) -> Result<bool, CoreError> {
         Ok(index(app) == Some(WITH_LICENCE))
+    }
+
+    fn replaces(&self, _app: u32) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+
+    fn occupied(&self, _app: u32, _folder: &Folder) -> Result<bool, CoreError> {
+        Ok(false)
     }
 
     fn folders(&self) -> Result<Vec<Folder>, CoreError> {
@@ -461,7 +472,7 @@ impl Ask for MockContent {
         Ok(index(app).map(|n| format!(r"X:\Mock\steamapps\common\Sample {n}")))
     }
 
-    fn removable(&self, app: u32) -> Result<(), No> {
+    fn removable(&self, app: u32, _thorough: bool) -> Result<(), No> {
         match index(app) {
             Some(NO_MANIFEST) => Err(No::Why(Why::Files)),
             Some(_) => Ok(()),
