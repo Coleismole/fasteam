@@ -1073,6 +1073,8 @@ impl App {
                 // A folder that cannot be named cannot be asked about.
                 Why::None if info.can & CAN_UNINSTALL != 0 && !buttons[3] => Why::Folder,
                 Why::None if info.can == 0 => Why::State,
+                // Means only what has no button now, such as an uninstall before an update.
+                Why::State if info.can != 0 => Why::None,
                 why => why,
             });
         game.set_why(why.map_or(String::new(), |why| text::why(why, 0)).into());

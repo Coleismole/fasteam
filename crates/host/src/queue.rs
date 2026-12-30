@@ -21,6 +21,10 @@ pub const MAX_JOBS: usize = 32;
 const START_LIMIT: Duration = Duration::from_secs(60);
 /// Without any work on a job that had begun.
 const STILL_LIMIT: Duration = Duration::from_secs(30);
+/// The same if the core names a reason that does not pass by itself.
+const LASTING_LIMIT: Duration = Duration::from_secs(3);
+/// Disk faults, a full disk, no permission, a file in use.
+const LASTING: [u8; 9] = [10, 11, 12, 15, 30, 37, 38, 39, 43];
 /// The core waits up to 250 s for the uninstall program of a game.
 const UNINSTALL_LIMIT: Duration = Duration::from_secs(280);
 /// From the end of an uninstall until the game must be gone.
@@ -421,6 +425,9 @@ impl Queue {
         let Some(job) = self.current_mut() else {
             return Todo::Nothing;
         };
+        if job.still < STILL_LIMIT && !LASTING.contains(&error) {
+            return Todo::Nothing;
+        }
         // No fault: somebody has interrupted it.
         if matches!(error, 2..=4) && !job.repeated {
             job.repeated = true;
@@ -533,6 +540,8 @@ impl Job {
         }
         match self.active {
             true if self.still >= STILL_LIMIT => Todo::Stuck,
+            // Asked once, in the round that passes the limit.
+            true if self.still >= LASTING_LIMIT && self.still - time < LASTING_LIMIT => Todo::Stuck,
             false if self.still >= START_LIMIT => self.fail(Why::NotStarted, 0),
             _ => Todo::Nothing,
         }
@@ -733,7 +742,7 @@ mod tests {
                     assert_eq!(n, 31);
                     queue.answered(Ok(()));
                 }
-                Todo::Stuck => {
+                Todo::Stuck if queue.stuck(0) == Todo::Ended => {
                     end = Some(n);
                     break;
                 }
@@ -744,14 +753,32 @@ mod tests {
     }
 
     #[test]
+    fn a_lasting_fault_is_told_early() {
+        for (error, seconds) in [(12, 3), (39, 3), (6, 30), (13, 30), (0, 30)] {
+            let mut queue = given(Act::Update);
+            queue.tick(look(WORKS, APP), SECOND, Instant::now());
+            let mut asked = 0;
+            let end = (1..100).find(|_| {
+                let todo = queue.tick(look(0x406, 0), SECOND, Instant::now());
+                asked += u32::from(todo == Todo::Stuck);
+                todo == Todo::Stuck && queue.stuck(error) == Todo::Ended
+            });
+            assert_eq!((end, asked), (Some(seconds), 1 + u32::from(seconds > 3)));
+        }
+    }
+
+    #[test]
     fn an_interruption_is_no_fault_the_first_time() {
         for error in 0..=57 {
             let mut queue = given(Act::Update);
+            let wait = |queue: &mut Queue| queue.current_mut().unwrap().still = STILL_LIMIT;
+            wait(&mut queue);
             let again = matches!(error, 2..=4);
             assert_eq!(queue.stuck(error) == Todo::Nothing, again, "{error}");
             if again {
                 assert!(queue.tick(look(0x406, 0), SECOND, Instant::now()) == Todo::Order);
                 queue.answered(Ok(()));
+                wait(&mut queue);
                 assert!(queue.stuck(error) == Todo::Ended);
             }
             let end = (Act::Update, Why::Steam, error);

@@ -264,9 +264,9 @@ A `VecDeque` of at most 32 jobs in memory. Only the first one is given to the co
 
 - **Active** means: an `AppState` of the app had 0x100, or `downloading()` named it. Events are queued, so a short job is seen too.
 - **Finished:** the job was seen active, the state has 4 and none of 2, 8, 0x100, 0x400, 0x800, and `downloading()` is 0 or foreign. Without "seen active" a job never counts as finished: a Verify that did not start looks exactly like one that found nothing.
-- **Failed:** the core refused (`Steam` with its code); not active within 60 s (`NotStarted`); active before, then inactive for 30 s and not finished (`Steam` with the error of `Progress`, which is not a fault for 2, 3 and 4: then `Go` once more, after that `Steam`).
+- **Failed:** the core refused (`Steam` with its code); not active within 60 s (`NotStarted`); active before, then inactive for 30 s and not finished (`Steam` with the error of `Progress`, which is not a fault for 2, 3 and 4: then `Go` once more, after that `Steam`). The disk faults 10, 11, 12, 15, 30, 37, 38, 39 and 43 do not pass by themselves, so they are told after 3 s.
 - **Uninstall** is accepted only if no other job waits, runs or is paused, otherwise `Busy`. *Why:* behind a long download it would delete hours after the question. It runs with the switch off, and cannot be paused. While it runs, every other `Change` for an app gets `Busy`. It cannot be removed once it runs (`Busy`). It gets 280 s, because the core waits up to 250 s for the game's uninstall script [B]. Afterwards bit 4 still set: `StillThere`. Bit 0x40 set: `Shared`, nothing was deleted because other apps need it.
-- **All these clocks stand still** while the job is paused, a game runs, or the connection is lost.
+- **All these clocks stand still** while the job is paused, a game runs, or the connection is lost. Not that of an uninstall: Quit is denied meanwhile, so there must be an end.
 - Bit 0x40 is tested before bit 4: the core keeps both if other apps still need the files.
 - A new job replaces an ended one of the same app, so that a line in the window always means one job.
 - A finished or failed job stays in the list until it is removed, or until the process ends. The next job starts after a finished or failed one.

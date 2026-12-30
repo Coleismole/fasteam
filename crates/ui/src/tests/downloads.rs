@@ -542,6 +542,21 @@ fn install_goes_to_the_chosen_folder() {
 }
 
 #[test]
+fn a_page_with_buttons_does_not_say_that_nothing_is_allowed() {
+    let test = start("allowed");
+    test.open(1);
+    let flags = INSTALLED | UPDATE_NEEDED;
+    let with = |can| AppInfo {
+        why: Why::State,
+        ..info(1, flags, can)
+    };
+    test.info(with(CAN_UPDATE | CAN_VERIFY));
+    assert!(!test.has_text("Steam does not allow this at the moment."));
+    test.info(with(0));
+    assert!(test.has_text("Steam does not allow this at the moment."));
+}
+
+#[test]
 fn verify_asks_and_update_does_not() {
     let test = start("verify");
     test.open(1);
