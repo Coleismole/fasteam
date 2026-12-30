@@ -214,7 +214,9 @@ impl CoreThread {
         // Before anything else: no app may be changed until the script has chosen its own.
         #[cfg(feature = "attended")]
         if self.content.script.is_some() {
-            _core.content_test(None);
+            if let Err(error) = _core.content_test(None, false) {
+                self.give_up(_core, error);
+            }
         }
     }
 

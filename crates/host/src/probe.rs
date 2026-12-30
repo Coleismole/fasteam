@@ -46,10 +46,14 @@ pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
             folder_equal = pct(content.folder_equal),
             size_equal = pct(content.size_equal),
             manifests_whole = content.manifests_whole,
+            folder_named = pct(content.folder_named),
             all_removable = content.all_removable,
             licence_found = content.licence_found,
+            dlc_found = content.dlc_found,
+            dlc_licence_found = content.dlc_licence_found,
             idle = pct(content.idle),
-            longest = Ms(content.longest_ms)
+            longest = Ms(content.longest_ms),
+            longest_removable = Ms(content.longest_removable_ms)
         );
     }
     for (id, len) in probe.callbacks {

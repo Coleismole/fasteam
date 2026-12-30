@@ -395,7 +395,9 @@ impl CoreThread {
             // Never one that the owner has installed himself.
             false => note.map(|(app, _)| app),
         };
-        let Some(app) = script.app.filter(|&app| core.content_test(Some(app))) else {
+        // Only with a note of ours may it be there already.
+        let accepted = script.app.is_some() && core.content_test(script.app, !installs)?;
+        let Some(app) = script.app.filter(|_| accepted) else {
             script.quit("no-test-app");
             return Ok(());
         };
