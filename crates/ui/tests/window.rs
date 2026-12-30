@@ -8,8 +8,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
-    read_ui, write_host, AuthView, ByeReason, CoreState, HostMsg, Kind, LoadBuilder, Logon, Note,
-    Row, Snapshot, Stage, Trust, UiMsg, BUILD_ID, PROTO,
+    read_ui, write_host, Act, AppInfo, AuthView, ByeReason, CoreState, Downloads, Entry, Folder,
+    HostMsg, Kind, LoadBuilder, Logon, Note, Part, Reach, Row, Run, Snapshot, Stage, Step, Trust,
+    UiMsg, Why, BUILD_ID, LIMIT_OF_STEAM, PROTO,
 };
 
 struct Window {
@@ -144,6 +145,39 @@ fn a_session_leaves_nothing_private_in_the_log() {
     }
     let to = window.to.as_mut().unwrap();
     load.finish(0, 0).write_to(to).unwrap();
+    window.send(&HostMsg::Folders(vec![Folder {
+        index: 0,
+        usable: true,
+        free: 88_123_456_789,
+        total: 88_123_456_789,
+        path: r"X:\Marker Folder".to_owned(),
+    }]));
+    window.send(&HostMsg::App(AppInfo {
+        id: 77_000_001,
+        flags: 0,
+        can: 0,
+        why: Why::None,
+        needed: 88_123_456_789,
+        on_disk: 88_123_456_789,
+        path: r"X:\Marker Folder\Marker Game".to_owned(),
+    }));
+    window.send(&HostMsg::Downloads(Downloads {
+        reach: Reach::Change,
+        run: Run::Running,
+        held: false,
+        rate: 88_123_456,
+        limit_kbps: LIMIT_OF_STEAM,
+        entries: vec![Entry {
+            id: 77_000_001,
+            act: Act::Install,
+            step: Step::Running,
+            part: Part::Download,
+            why: Why::None,
+            code: 0,
+            done: 88_123_456,
+            total: 88_123_456_789,
+        }],
+    }));
     // Time to draw and to look for covers.
     std::thread::sleep(Duration::from_secs(1));
     window.send(&HostMsg::Bye(ByeReason::Refresh));
@@ -153,7 +187,7 @@ fn a_session_leaves_nothing_private_in_the_log() {
     assert!(log.contains("cover.stats loaded=0"), "{log}");
     assert!(log.contains("ui.end code=0"), "{log}");
     let lower = log.to_lowercase();
-    for private in ["marker", "77000", "499", ":\\"] {
+    for private in ["marker", "77000", "499", "88123", ":\\"] {
         assert!(!lower.contains(private), "{private} in {log}");
     }
 }

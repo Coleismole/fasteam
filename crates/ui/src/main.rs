@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod covers;
+mod downloads;
 mod fonts;
 mod library;
 mod link;
@@ -25,17 +26,21 @@ use fasteam_log::{log, Os, Proc};
 use qrcode::{Color, EcLevel, QrCode};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, PlatformError, Rgb8Pixel, Rgba8Pixel,
-    SharedPixelBuffer, SharedString,
+    SharedPixelBuffer, SharedString, VecModel,
 };
 
 use covers::Covers;
+use downloads::Content;
 use library::{Filter, Games, Show, Sort, Table};
 use link::{Event, Link};
 use view::{Offer, State};
 
 slint::slint! {
     #[edition = "1.19"]
-    export { GameRow, Library, Main, MainWindow, Page, Palette, SignIn } from "ui/main.slint";
+    export {
+        Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, MainWindow, Page, Palette,
+        SignIn, Tab
+    } from "ui/main.slint";
 }
 
 const EXIT_BAD_ARGS: u8 = 2;
@@ -130,7 +135,8 @@ fn run(instance: Option<String>) -> Result<(), PlatformError> {
         to_window(move |app| {
             let id = done.id;
             app.games.covers().finished(done);
-            app.games.cover_changed(id);
+            app.games.row_changed(id);
+            app.refresh_content();
         });
     });
     let app = App::new(Link::stdout().map_err(failed)?, covers, instance)?;
@@ -170,6 +176,9 @@ struct App {
     window: MainWindow,
     state: RefCell<State>,
     games: Rc<Games>,
+    content: RefCell<Content>,
+    /// The tab Downloads. Empty while nobody sees it.
+    lines: Rc<VecModel<Line>>,
     link: Link,
     instance: Option<String>,
     /// The address in the QR code that is shown.
@@ -186,6 +195,8 @@ impl App {
             window: MainWindow::new()?,
             state: RefCell::new(State::new()),
             games: Rc::new(Games::new(Rc::new(covers))),
+            content: RefCell::default(),
+            lines: Rc::default(),
             link,
             instance,
             qr_address: RefCell::default(),
@@ -197,6 +208,7 @@ impl App {
             .global::<Library>()
             .set_rows(ModelRc::from(app.games.clone()));
         app.connect();
+        app.connect_content();
         app.refresh();
         Ok(app)
     }
@@ -298,6 +310,9 @@ impl App {
                     && view::in_attempt(self.state.borrow().auth.stage);
                 if self.state.borrow_mut().set_auth(view) {
                     self.set_table(None);
+                    self.content.borrow_mut().sign_in_ended();
+                    self.games.set_jobs(Vec::new());
+                    self.window.global::<Library>().set_scroll_y(0.0);
                 }
                 if signed_out || replaced {
                     // The next user must not see what this one looked for.
@@ -314,9 +329,14 @@ impl App {
                 self.state.borrow_mut().set_library(table.unknown);
                 self.set_table(Some(*table));
             }
+            Event::Downloads(picture) => return self.set_picture(picture),
+            Event::Folders(folders) => return self.set_folders(folders),
+            Event::App(info) => return self.set_info(info),
+            Event::RowState { id, flags } => return self.set_row_state(id, flags),
+            Event::Done { request, why, code } => return self.set_done(request, why, code),
             Event::Lost => {
                 self.state.borrow_mut().set_lost();
-                self.window.global::<Main>().set_tab(0);
+                self.window.global::<Main>().set_tab(Tab::Games);
             }
         }
         self.refresh();
@@ -442,10 +462,11 @@ impl App {
         main.set_lost(state.lost());
         let (notice, offer) = state.notice();
         main.set_notice(notice.into());
-        main.set_notice_for_games(state.page() == Page::Library && state.online());
+        main.set_notice_for_games(state.notice_for_games());
         main.set_notice_button(offer.label().into());
         main.set_core(state.core().into());
         main.set_trust(state.trust().into());
+        main.set_signed_in(state.signed_in());
 
         let sign_in = self.window.global::<SignIn>();
         sign_in.set_busy(state.busy);
@@ -470,6 +491,8 @@ impl App {
             sign_in.set_qr(qr_image(address).unwrap_or_default());
             *self.qr_address.borrow_mut() = address.to_owned();
         }
+        drop(state);
+        self.refresh_content();
         // Last, so that a new page starts with the right content.
         main.set_page(page);
     }

@@ -6,8 +6,8 @@ use std::io::{self, Read};
 use std::os::windows::io::AsHandle;
 
 use fasteam_ipc::{
-    read_host, rows, write_ui, AuthView, Denial, HostMsg, LibGap, ReadError, Snapshot, UiMsg,
-    BUILD_ID, PROTO,
+    read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg, LibGap,
+    ReadError, Snapshot, UiMsg, Why, BUILD_ID, PROTO,
 };
 use fasteam_log::{log, Code};
 
@@ -28,6 +28,19 @@ pub enum Event {
     Auth(AuthView),
     Library(Box<Table>),
     Gap(LibGap),
+    Downloads(Downloads),
+    Folders(Vec<Folder>),
+    App(AppInfo),
+    RowState {
+        id: u32,
+        flags: u8,
+    },
+    /// The answer to one `Change`.
+    Done {
+        request: u32,
+        why: Why,
+        code: u8,
+    },
     Denied(Denial),
     Focus,
     Bye,
@@ -146,12 +159,13 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
             *load = None;
             Event::Gap(gap)
         }
-        // Not shown yet.
-        HostMsg::Downloads(_)
-        | HostMsg::Folders(_)
-        | HostMsg::App(_)
-        | HostMsg::RowState { .. }
-        | HostMsg::Done { .. } => return Some(Taken::Part),
+        HostMsg::Downloads(downloads) => Event::Downloads(downloads),
+        HostMsg::Folders(folders) => Event::Folders(folders),
+        HostMsg::App(info) => Event::App(info),
+        HostMsg::RowState { id, flags } => Event::RowState { id, flags },
+        HostMsg::Done {
+            request, why, code, ..
+        } => Event::Done { request, why, code },
         HostMsg::LibStart => {
             *load = Some(Load::default());
             return Some(Taken::Part);
@@ -229,6 +243,11 @@ mod tests {
                 Event::Auth(_) => "auth".to_owned(),
                 Event::Library(table) => format!("library {}", table.unknown),
                 Event::Gap(gap) => format!("gap {}", gap.code()),
+                Event::Downloads(_) => "downloads".to_owned(),
+                Event::Folders(folders) => format!("folders {}", folders.len()),
+                Event::App(_) => "app".to_owned(),
+                Event::RowState { flags, .. } => format!("row {flags}"),
+                Event::Done { request, why, .. } => format!("done {request} {}", why.code()),
                 Event::Denied(_) => "denied".to_owned(),
                 Event::Focus => "focus".to_owned(),
                 Event::Bye => "bye".to_owned(),
@@ -248,6 +267,16 @@ mod tests {
             HostMsg::LibNone(LibGap::Reading),
         ]);
         input.extend(load(300));
+        input.extend(bytes(&[
+            HostMsg::Folders(Vec::new()),
+            HostMsg::RowState { id: 1, flags: 5 },
+            HostMsg::Done {
+                request: 7,
+                app: 1,
+                why: Why::Busy,
+                code: 0,
+            },
+        ]));
         input.extend(bytes(&[HostMsg::Bye(ByeReason::Refresh), HostMsg::Focus]));
         let want = [
             "hello true true",
@@ -255,6 +284,9 @@ mod tests {
             "focus",
             "gap reading",
             "library 2",
+            "folders 0",
+            "row 5",
+            "done 7 busy",
             "bye",
         ];
         assert_eq!(events(&input), want);

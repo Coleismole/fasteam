@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fasteam_ipc::{
-    Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
+    Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PARTLY, PLAYED_KNOWN, UPDATE_NEEDED,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use slint::{Model, ModelNotify, ModelTracker};
@@ -112,6 +112,10 @@ impl Table {
         self.slice(start, app.fold_len as usize)
     }
 
+    fn find(&self, id: u32) -> Option<usize> {
+        self.apps.iter().position(|app| app.id == id)
+    }
+
     /// Positions of the entries to show, in order.
     fn select(&self, filter: &Filter) -> Vec<u32> {
         let mut query = String::new();
@@ -167,6 +171,7 @@ impl App {
     fn state_text(&self) -> &'static str {
         match self.installed() {
             None => UNKNOWN,
+            Some(false) if self.has(PARTLY) => "Not finished",
             Some(false) => "Not installed",
             Some(true) if self.has(UPDATE_NEEDED) => "Installed, update needed",
             Some(true) => "Installed",
@@ -186,6 +191,14 @@ pub enum Sort {
     Name,
     LastPlayed,
     Playtime,
+}
+
+/// An app with an update or a begun install.
+pub struct Unfinished {
+    pub id: u32,
+    pub name: String,
+    pub state: &'static str,
+    pub partly: bool,
 }
 
 pub struct Filter {
@@ -335,6 +348,8 @@ pub struct Games {
     visible: RefCell<Vec<u32>>,
     /// App id of the selected entry. It outlives a reload and a filter that hides it.
     selected: Cell<Option<u32>>,
+    /// What stands in place of the install state while an app has a job.
+    jobs: RefCell<Vec<(u32, &'static str)>>,
     covers: Rc<Covers>,
     notify: ModelNotify,
 }
@@ -345,6 +360,7 @@ impl Games {
             table: RefCell::default(),
             visible: RefCell::default(),
             selected: Cell::default(),
+            jobs: RefCell::default(),
             covers,
             notify: ModelNotify::default(),
         }
@@ -391,8 +407,84 @@ impl Games {
         self.row_of(self.selected.get()?)
     }
 
-    /// Draws the row of an app again, because its cover has arrived.
-    pub fn cover_changed(&self, id: u32) {
+    pub fn selected_id(&self) -> Option<u32> {
+        self.selected_row().and_then(|row| self.id(row))
+    }
+
+    /// `None` without an entry or without a name.
+    pub fn name(&self, id: u32) -> Option<String> {
+        let table = self.table.borrow();
+        let table = table.as_ref()?;
+        let name = table.name(&table.apps[table.find(id)?]);
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    pub fn flags(&self, id: u32) -> Option<u8> {
+        let table = self.table.borrow();
+        let table = table.as_ref()?;
+        Some(table.apps[table.find(id)?].flags)
+    }
+
+    /// Takes a new install state of one app. What is known about the playtime stays, and so do the
+    /// place in the list and the selection.
+    pub fn set_state(&self, id: u32, flags: u8, filter: &Filter) {
+        {
+            let mut table = self.table.borrow_mut();
+            let Some(table) = table.as_mut() else { return };
+            let Some(at) = table.find(id) else { return };
+            let app = &mut table.apps[at];
+            let flags = flags | (app.flags & (MINUTES_KNOWN | PLAYED_KNOWN));
+            if app.flags == flags {
+                return;
+            }
+            app.flags = flags;
+        }
+        let visible = self.table.borrow().as_ref().map(|t| t.select(filter));
+        if visible.as_ref() == Some(&*self.visible.borrow()) {
+            self.row_changed(id);
+        } else {
+            // A filter shows it now, or no longer.
+            self.apply(filter);
+        }
+    }
+
+    pub fn set_jobs(&self, jobs: Vec<(u32, &'static str)>) {
+        let old = self.jobs.replace(jobs);
+        let new = self.jobs.borrow().clone();
+        let changed = |from: &[(u32, &'static str)], to: &[(u32, &'static str)]| {
+            let ids = from.iter().filter(|job| !to.contains(job));
+            ids.map(|job| job.0).collect::<Vec<_>>()
+        };
+        for id in [changed(&old, &new), changed(&new, &old)].concat() {
+            self.row_changed(id);
+        }
+    }
+
+    /// Every app that an update or a second try would help, by name.
+    pub fn unfinished(&self) -> Vec<Unfinished> {
+        let table = self.table.borrow();
+        let Some(table) = table.as_ref() else {
+            return Vec::new();
+        };
+        let wanted = |app: &&App| match app.installed() {
+            Some(true) => app.has(UPDATE_NEEDED),
+            Some(false) => app.has(PARTLY),
+            None => false,
+        };
+        let entry = |app: &App| Unfinished {
+            id: app.id,
+            name: match table.name(app) {
+                "" => UNKNOWN.to_owned(),
+                name => name.to_owned(),
+            },
+            state: app.state_text(),
+            partly: app.installed() == Some(false),
+        };
+        table.apps.iter().filter(wanted).map(entry).collect()
+    }
+
+    /// Draws the row of an app again.
+    pub fn row_changed(&self, id: u32) {
         if let Some(row) = self.row_of(id) {
             self.notify.row_changed(row);
         }
@@ -411,32 +503,24 @@ impl Games {
         Some(self.table.borrow().as_ref()?.apps[at as usize].id)
     }
 
-    fn row_of(&self, id: u32) -> Option<usize> {
-        let table = self.table.borrow();
-        let apps = &table.as_ref()?.apps;
-        let visible = self.visible.borrow();
-        visible.iter().position(|&at| apps[at as usize].id == id)
-    }
-}
-
-impl Model for Games {
-    type Data = GameRow;
-
-    fn row_count(&self) -> usize {
-        self.visible.borrow().len()
+    /// The entry of an app, whether the list shows it or not.
+    pub fn entry(&self, id: u32) -> Option<GameRow> {
+        let at = self.table.borrow().as_ref()?.find(id)?;
+        self.build(at)
     }
 
-    fn row_data(&self, row: usize) -> Option<GameRow> {
-        let at = *self.visible.borrow().get(row)?;
+    fn build(&self, at: usize) -> Option<GameRow> {
         let table = self.table.borrow();
         let table = table.as_ref()?;
-        let app = &table.apps[at as usize];
+        let app = table.apps.get(at)?;
 
         let name = match table.name(app) {
             "" => UNKNOWN,
             name => name,
         };
-        let state = app.state_text();
+        let jobs = self.jobs.borrow();
+        let job = jobs.iter().find(|job| job.0 == app.id);
+        let state = job.map_or(app.state_text(), |job| job.1);
         let playtime = playtime_text(app.minutes());
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |now| now.as_secs());
@@ -457,6 +541,26 @@ impl Model for Games {
             has_cover: cover.is_some(),
             cover: cover.unwrap_or_default(),
         })
+    }
+
+    fn row_of(&self, id: u32) -> Option<usize> {
+        let table = self.table.borrow();
+        let apps = &table.as_ref()?.apps;
+        let visible = self.visible.borrow();
+        visible.iter().position(|&at| apps[at as usize].id == id)
+    }
+}
+
+impl Model for Games {
+    type Data = GameRow;
+
+    fn row_count(&self) -> usize {
+        self.visible.borrow().len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<GameRow> {
+        let at = *self.visible.borrow().get(row)?;
+        self.build(at as usize)
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -637,6 +741,9 @@ mod tests {
                 INSTALL_KNOWN | INSTALLED | UPDATE_NEEDED,
                 "Installed, update needed",
             ),
+            (INSTALL_KNOWN | PARTLY, "Not finished"),
+            (INSTALL_KNOWN | PARTLY | UPDATE_NEEDED, "Not finished"),
+            (PARTLY, "Unknown"),
         ] {
             let row = Row {
                 flags,

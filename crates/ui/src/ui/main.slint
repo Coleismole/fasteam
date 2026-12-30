@@ -1,30 +1,33 @@
 import { Button, Palette } from "std-widgets.slint";
-import { GameRow, Library, Main, Page, SignIn } from "state.slint";
-import { Body, FocusHolder, Heading } from "parts.slint";
+import { Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, SignIn, Tab } from "state.slint";
+import { Body, FocusHolder, Heading, LeaveQuestion } from "parts.slint";
 import { GuardPage, QrPage, SignInPage, WorkingPage } from "signin.slint";
 import { LibraryPage } from "library.slint";
+import { GamePage } from "game.slint";
+import { DownloadsPage } from "downloads.slint";
 import { AboutPage, AccountPage } from "account.slint";
 
-export { GameRow, Library, Main, Page, Palette, SignIn }
+export { Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, Palette, SignIn, Tab }
 
 component TabButton inherits Rectangle {
+    in property <Tab> target;
     in property <string> title;
     in property <int> index;
     in property <bool> focused;
-    property <bool> current: Main.tab == index;
+    property <bool> current: Main.tab == target;
 
     accessible-role: tab;
     accessible-label: title;
     accessible-item-index: index;
     accessible-item-selectable: true;
     accessible-item-selected: current;
-    accessible-action-default => { Main.tab = index; }
+    accessible-action-default => { Main.tab = target; }
 
     min-width: label.preferred-width + 32px;
     background: touch.has-hover && !current ? Palette.control-background : transparent;
 
     touch := TouchArea {
-        clicked => { Main.tab = index; }
+        clicked => { Main.tab = target; }
     }
     label := Text {
         text: title;
@@ -49,27 +52,34 @@ component TabButton inherits Rectangle {
 }
 
 component Tabs inherits Rectangle {
-    property <[string]> titles: ["Games", "Account", "About"];
+    property <[{tab: Tab, title: string}]> tabs: [
+        { tab: Tab.games, title: "Games" },
+        { tab: Tab.downloads, title: "Downloads" },
+        { tab: Tab.account, title: "Account" },
+        { tab: Tab.about, title: "About" },
+    ];
+    property <int> current: Main.tab == Tab.games ? 0 : Main.tab == Tab.downloads ? 1
+        : Main.tab == Tab.account ? 2 : 3;
 
     accessible-role: tab-list;
     accessible-orientation: horizontal;
-    accessible-item-count: titles.length;
+    accessible-item-count: tabs.length;
     accessible-delegate-focus: keys.at;
     forward-focus: keys;
     height: 40px;
 
     keys := FocusScope {
-        property <int> at: Main.tab;
+        property <int> at: root.current;
         x: 0;
         width: 0; // clicks belong to the tabs
-        focus-gained => { self.at = Main.tab; }
+        focus-gained => { self.at = root.current; }
         key-pressed(event) => {
             if event.text == Key.LeftArrow {
                 self.at = max(0, self.at - 1);
             } else if event.text == Key.RightArrow {
-                self.at = min(titles.length - 1, self.at + 1);
+                self.at = min(tabs.length - 1, self.at + 1);
             } else if event.text == Key.Return || event.text == Key.Space {
-                Main.tab = self.at;
+                Main.tab = tabs[self.at].tab;
             } else {
                 return reject;
             }
@@ -79,8 +89,9 @@ component Tabs inherits Rectangle {
     HorizontalLayout {
         padding-left: 8px;
         alignment: start;
-        for title[index] in titles: TabButton {
-            title: title;
+        for tab[index] in tabs: TabButton {
+            target: tab.tab;
+            title: tab.title;
             index: index;
             focused: keys.has-focus && keys.at == index;
         }
@@ -118,12 +129,24 @@ component Notice inherits Rectangle {
 }
 
 component StatusPage inherits VerticalLayout {
+    // "Quit" was chosen while a download runs.
+    property <bool> quitting;
+    property <bool> asking: quitting && Main.job-runs && !Main.lost;
+
     padding: 24px;
     spacing: 12px;
     alignment: start;
     Heading { text: Main.title; }
     if Main.detail != "": Body { text: Main.detail; }
-    HorizontalLayout {
+    if asking: LeaveQuestion {
+        confirm: "Quit";
+        yes => {
+            quitting = false;
+            Main.quit();
+        }
+        no => { quitting = false; }
+    }
+    if !asking: HorizontalLayout {
         padding-top: 4px;
         spacing: 8px;
         alignment: start;
@@ -148,7 +171,13 @@ component StatusPage inherits VerticalLayout {
         }
         if !Main.lost: Button {
             text: "Quit";
-            clicked => { Main.quit(); }
+            clicked => {
+                if Main.job-runs {
+                    quitting = true;
+                } else {
+                    Main.quit();
+                }
+            }
         }
     }
 }
@@ -176,6 +205,19 @@ component HeldPage inherits VerticalLayout {
     }
 }
 
+// What the tab Games shows while there is no library.
+component StartPages inherits Rectangle {
+    // Pages without a control to start with.
+    if Main.page == Page.status && !Main.can-resume && !Main.lost && SignIn.saved-button == "": FocusHolder { }
+
+    if Main.page == Page.status: StatusPage { }
+    if Main.page == Page.sign-in: SignInPage { }
+    if Main.page == Page.working: WorkingPage { }
+    if Main.page == Page.qr: QrPage { }
+    if Main.page == Page.guard: GuardPage { }
+    if Main.page == Page.held: HeldPage { }
+}
+
 export component MainWindow inherits Window {
     title: "fasteam";
     icon: Main.icon;
@@ -185,6 +227,9 @@ export component MainWindow inherits Window {
     min-height: 480px;
     background: Palette.background;
 
+    property <Tab> tab: Main.tab;
+    changed tab => { Main.tab-changed(); }
+
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
@@ -193,13 +238,18 @@ export component MainWindow inherits Window {
                 return reject;
             }
             if event.text == "1" {
-                Main.tab = 0;
+                Main.tab = Tab.games;
             } else if event.text == "2" {
-                Main.tab = 1;
+                Main.tab = Tab.downloads;
             } else if event.text == "3" {
-                Main.tab = 2;
+                Main.tab = Tab.account;
+            } else if event.text == "4" {
+                Main.tab = Tab.about;
             } else if event.text == "f" && Main.page == Page.library {
-                Main.tab = 0;
+                Main.tab = Tab.games;
+                if Game.open {
+                    Game.back();
+                }
                 Library.find = true;
             } else {
                 return reject;
@@ -218,24 +268,41 @@ export component MainWindow inherits Window {
                 }
             }
             Tabs { }
-            if Main.notice != "" && (Main.tab == 0 || !Main.notice-for-games): Notice { }
+            if Main.notice != "" && (Main.tab == Tab.games || !Main.notice-for-games): Notice { }
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
-                // Pages without a control to start with.
-                if Main.tab == 0 && Main.page == Page.status && !Main.can-resume && !Main.lost && SignIn.saved-button == "": FocusHolder { }
-                if Main.tab == 1 && !SignIn.can-sign-out: FocusHolder { }
-                if Main.tab == 2: FocusHolder { }
+                if Main.tab == Tab.account && !SignIn.can-sign-out: FocusHolder { }
+                if Main.tab == Tab.about: FocusHolder { }
 
-                if Main.tab == 0 && Main.page == Page.status: StatusPage { }
-                if Main.tab == 0 && Main.page == Page.sign-in: SignInPage { }
-                if Main.tab == 0 && Main.page == Page.working: WorkingPage { }
-                if Main.tab == 0 && Main.page == Page.qr: QrPage { }
-                if Main.tab == 0 && Main.page == Page.guard: GuardPage { }
-                if Main.tab == 0 && Main.page == Page.held: HeldPage { }
-                if Main.tab == 0 && Main.page == Page.library: LibraryPage { }
-                if Main.tab == 1: AccountPage { }
-                if Main.tab == 2: AboutPage { }
+                if Main.tab == Tab.games && Main.page != Page.library: StartPages { }
+                if Main.tab == Tab.games && Main.page == Page.library && !Game.open: LibraryPage { }
+                if Main.tab == Tab.games && Main.page == Page.library && Game.open: GamePage { }
+                if Main.tab == Tab.downloads && !Main.signed-in: VerticalLayout {
+                    HorizontalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        padding-top: 16px;
+                        Body { text: "Sign in first."; }
+                    }
+                    StartPages { vertical-stretch: 1; }
+                }
+                if Main.tab == Tab.downloads && Main.signed-in: DownloadsPage { }
+                if Main.tab == Tab.account: AccountPage { }
+                if Main.tab == Tab.about: AboutPage { }
+
+                // Nobody sees it. It tells a screen reader on every tab what a job does now.
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: 1px;
+                    height: 1px;
+                    opacity: 0;
+                    text: Main.said;
+                    accessible-role: text;
+                    accessible-label: Main.said;
+                    accessible-live-region: polite;
+                }
             }
         }
     }

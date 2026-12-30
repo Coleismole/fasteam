@@ -1,6 +1,9 @@
 //! All text that this program picks at run time. Fixed labels stand in the `.slint` files.
 
-use fasteam_ipc::{Denial, Note, Trust, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE};
+use fasteam_ipc::{
+    Act, Denial, Entry, Note, Part, Step, Trust, Why, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
+    WAY_PHONE,
+};
 
 pub const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
 
@@ -42,6 +45,28 @@ pub const NO_GAMES: &str = "This account has no games.";
 pub const NO_DETAILS: &str = "Steam has not loaded the details of your games yet.";
 pub const NO_MATCH: &str = "No game matches your search.";
 pub const NOTHING_HERE: &str = "No game fits this filter.";
+
+pub const UNKNOWN: &str = "Unknown";
+pub const OTHER_CONTENT: &str = "Other Steam content";
+pub const PAUSED: &str = "Paused";
+pub const GAME_RUNS: &str = "Waiting until the game is closed";
+pub const NO_DOWNLOAD: &str = "Nothing is downloading";
+pub const PAUSE_ALL: &str = "Pause all";
+pub const RESUME: &str = "Resume";
+pub const LIMIT_OF_STEAM: &str = "As set in Steam";
+pub const HELD: &str = "Steam wanted to update something by itself. fasteam stopped it.";
+pub const NO_CHANGE: &str = "Installing does not work with this Steam version yet.";
+pub const NO_BRAKE: &str = "Steam's core may update games by itself.";
+pub const UNFINISHED: &str = "Updates and unfinished installs";
+pub const NOTHING_UNFINISHED: &str = "Nothing to update.";
+pub const MAY_BE_OLD: &str =
+    "This list can be out of date. Steam looks for updates only while it is open.";
+pub const STOP: &str = "Stop";
+pub const UPDATE_ALL: &str = "Update all";
+pub const UPDATE: &str = "Update";
+pub const CONTINUE: &str = "Continue";
+pub const FOLDERS: &str = "Library folders";
+pub const FOLDERS_IN_STEAM: &str = "Add or remove folders in Steam.";
 
 const APP_AND_PHONE: &str = "Approve it on your phone, or enter the code from the app.";
 const APP_CODE: &str = "Enter the code from the Steam app.";
@@ -149,5 +174,211 @@ pub fn no_details(unknown: u32) -> String {
     match unknown {
         1 => "1 entry has no details yet.".to_owned(),
         _ => format!("{unknown} entries have no details yet."),
+    }
+}
+
+/// Why something was refused or has failed. `code` is Valve's number and counts only for `Steam`.
+pub fn why(why: Why, code: u8) -> String {
+    let text = match why {
+        Why::None => "",
+        Why::Eula => {
+            "This game has a licence agreement. Install it once in Steam, where you can read and \
+             accept it."
+        }
+        Why::NoSize => "Steam has not told the size yet. Try again in a moment.",
+        Why::Files => {
+            "fasteam cannot tell which files belong to this game. Verify it, or uninstall it in \
+             Steam."
+        }
+        Why::Busy => "This game is already in the list, or something else has to finish first.",
+        Why::GameRuns => "Close the running game first.",
+        Why::SignedOut => "Not connected to Steam. Sign in, or wait until the connection is back.",
+        Why::Unsupported => "This does not work with this Steam version yet.",
+        Why::State => "Steam does not allow this at the moment.",
+        Why::Folder => "The folder of this game or library cannot be used.",
+        Why::Space => "Not enough free space on this drive.",
+        Why::Blocked => "Something went wrong with a download. Quit fasteam and start it again.",
+        Why::QueueFull => "The list is full.",
+        Why::Foreign => "Steam keeps starting another update. Open Steam to finish it.",
+        Why::NotStarted => "Steam did not start this download.",
+        Why::StillThere => "The game is still installed. Look at it in Steam.",
+        Why::Shared => "Other Steam content still needs these files. Nothing was deleted.",
+        Why::Steam => return format!("{} (code {code})", steam_error(code)),
+    };
+    text.to_owned()
+}
+
+fn steam_error(code: u8) -> &'static str {
+    match code {
+        5 => "Your account does not own this.",
+        6 | 7 | 21 => "No connection to Steam's download servers.",
+        10 | 11 | 37 => "The disk could not be read or written.",
+        12 | 43 => "Not enough free space on this drive.",
+        13 | 31 | 36 | 42 => "Files are damaged. Verify the game.",
+        15 | 30 | 38 | 39 => "Windows does not allow writing to this folder, or a file is in use.",
+        16 => "The game is running.",
+        20 => "Steam is still busy with this game.",
+        24 | 25 | 26 | 40 => "This is not available for you at the moment.",
+        45 => "Family settings do not allow this.",
+        _ => "Steam reported an error.",
+    }
+}
+
+/// Name of what a job does.
+pub fn act(act: Act) -> &'static str {
+    match act {
+        Act::Install => "Install",
+        Act::Update => UPDATE,
+        Act::Verify => "Verify",
+        Act::Uninstall => "Uninstall",
+        // These are for the queue and never the work of a job.
+        Act::Remove | Act::First | Act::Pause | Act::Resume | Act::Limit => "",
+    }
+}
+
+/// What a job does now, for the middle of a sentence.
+pub fn step(job: &Entry) -> &'static str {
+    match (job.step, job.part) {
+        (Step::Waiting, _) => "in the queue",
+        (Step::Paused, _) => "paused",
+        (Step::Finished, _) => "finished",
+        (Step::Failed, _) => "failed",
+        (Step::Running, Part::Download) => "downloading",
+        (Step::Running, Part::Finish) => "finishing",
+        (Step::Running, Part::Check) => "checking files",
+        (Step::Running, Part::Remove) => "uninstalling",
+    }
+}
+
+/// The same in place of the install state of a row. `None` once the job has ended.
+pub fn row_state(job: &Entry) -> Option<&'static str> {
+    match (job.step, job.part) {
+        (Step::Finished | Step::Failed, _) => None,
+        (Step::Waiting | Step::Paused, _) => Some("In the queue"),
+        (Step::Running, Part::Download | Part::Finish) => Some("Downloading"),
+        (Step::Running, Part::Check) => Some("Checking files"),
+        (Step::Running, Part::Remove) => Some("Uninstalling"),
+    }
+}
+
+const UNITS: [(u128, &str); 4] = [
+    (1 << 10, "KB"),
+    (1 << 20, "MB"),
+    (1 << 30, "GB"),
+    (1 << 40, "TB"),
+];
+
+/// The largest unit in which the number is at least 1. As in Windows, 1 KB is 1,024 bytes.
+fn unit(bytes: u64) -> (u128, &'static str) {
+    let fits = |unit: &&(u128, &str)| in_tenths(bytes, unit.0) >= 10;
+    *UNITS.iter().rev().find(fits).unwrap_or(&UNITS[0])
+}
+
+fn in_tenths(bytes: u64, unit: u128) -> u128 {
+    (u128::from(bytes) * 10 + unit / 2) / unit
+}
+
+fn number(bytes: u64, unit: u128) -> String {
+    let tenths = in_tenths(bytes, unit);
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+pub fn size(bytes: u64) -> String {
+    let (unit, name) = unit(bytes);
+    format!("{} {name}", number(bytes, unit))
+}
+
+/// "1.2 of 8.0 GB".
+pub fn amount(done: u64, total: u64) -> String {
+    let (unit, name) = unit(total);
+    let done = number(done.min(total), unit);
+    format!("{done} of {} {name}", number(total, unit))
+}
+
+pub fn downloading_at(rate: u32) -> String {
+    format!("Downloading at {}/s", size(rate.into()))
+}
+
+pub fn free_space(free: u64, total: u64) -> String {
+    format!("{} free of {}", size(free), size(total))
+}
+
+pub fn needs(needed: u64, free: u64) -> String {
+    match needed {
+        0 => format!("The size is not known. Free: {}.", size(free)),
+        _ => format!("Needs {}. Free: {}.", size(needed), size(free)),
+    }
+}
+
+pub fn ask_install(name: &str) -> String {
+    format!("Install {name}?")
+}
+
+pub fn ask_verify(name: &str) -> String {
+    format!(
+        "Check the files of {name}? Changed or missing files are downloaded again. Mods can be \
+         lost."
+    )
+}
+
+pub fn ask_uninstall(name: &str, folder: &str) -> String {
+    format!(
+        "Uninstall {name}? This deletes the game's files in {folder}. Saves, mods and Workshop \
+         content can be lost. Steam also runs the game's own uninstall program, if it has one."
+    )
+}
+
+pub fn ask_stop(name: &str) -> String {
+    format!("Stop {name}? What was downloaded stays on the disk. Steam may finish it later.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_reason_has_its_own_text() {
+        let whys = || (0..=u8::MAX).filter_map(Why::from_u8);
+        let mut texts: Vec<_> = whys().map(|w| why(w, 0)).collect();
+        assert_eq!(texts.iter().filter(|text| text.is_empty()).count(), 1);
+        let count = texts.len();
+        texts.sort();
+        texts.dedup();
+        assert_eq!((texts.len(), count), (18, 18));
+    }
+
+    #[test]
+    fn steam_errors_always_show_their_number() {
+        for (code, want) in [
+            (0, "Steam reported an error. (code 0)"),
+            (12, "Not enough free space on this drive. (code 12)"),
+            (21, "No connection to Steam's download servers. (code 21)"),
+            (48, "Steam reported an error. (code 48)"),
+        ] {
+            assert_eq!(why(Why::Steam, code), want);
+        }
+        assert_eq!(why(Why::Space, 9), "Not enough free space on this drive.");
+    }
+
+    #[test]
+    fn sizes() {
+        const MB: u64 = 1 << 20;
+        const GB: u64 = 1 << 30;
+        for (bytes, want) in [
+            (0, "0.0 KB"),
+            (1536, "1.5 KB"),
+            (MB - 1, "1.0 MB"),
+            (100 * MB, "100.0 MB"),
+            (8 * GB, "8.0 GB"),
+            (3 * GB * 1024 / 2, "1.5 TB"),
+            (u64::MAX, "16777216.0 TB"),
+        ] {
+            assert_eq!(size(bytes), want);
+        }
+        assert_eq!(amount(GB * 6 / 5, 8 * GB), "1.2 of 8.0 GB");
+        assert_eq!(amount(MB, 8 * GB), "0.0 of 8.0 GB");
+        assert_eq!(amount(9 * GB, 8 * GB), "8.0 of 8.0 GB");
+        assert_eq!(downloading_at(13_002_342), "Downloading at 12.4 MB/s");
+        assert_eq!(needs(0, GB), "The size is not known. Free: 1.0 GB.");
     }
 }

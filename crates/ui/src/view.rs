@@ -285,6 +285,25 @@ impl State {
         }
     }
 
+    /// What the notice says is about the list of games. An answer to a click never is.
+    pub fn notice_for_games(&self) -> bool {
+        self.denied.is_none() && self.page() == Page::Library && self.online()
+    }
+
+    /// The host takes a `Watch` only from a window that knows of a sign-in.
+    pub fn listening(&self) -> bool {
+        !self.lost && self.snapshot.state == CoreState::Ready && self.auth.stage == Stage::In
+    }
+
+    /// Also while a lost connection is made again.
+    pub fn signed_in(&self) -> bool {
+        self.listening()
+            || (!self.lost
+                && self.snapshot.state == CoreState::Ready
+                && self.auth.stage == Stage::Connecting
+                && self.library.is_some())
+    }
+
     pub fn online(&self) -> bool {
         self.auth.stage == Stage::In && self.snapshot.logon == Logon::In
     }
@@ -503,6 +522,7 @@ mod tests {
         assert_eq!(state.page(), Page::Library);
         assert_eq!(state.notice().0, text::CONNECTION_LOST);
         assert_eq!(state.connection(), text::CONNECTION_LOST);
+        assert!(state.signed_in() && !state.listening());
 
         for end in [Stage::Out, Stage::Held] {
             let mut state = at(Stage::In, Note::None, 0);
@@ -510,6 +530,7 @@ mod tests {
             assert_eq!(state.notice().0, "");
             assert!(state.set_auth(auth(end, Note::None, 0)));
             assert_ne!(state.page(), Page::Library);
+            assert!(!state.signed_in());
         }
     }
 
@@ -690,6 +711,7 @@ mod tests {
         state.set_library(5);
         state.set_lost();
         assert_eq!(state.page(), Page::Status);
+        assert!(!state.signed_in() && !state.listening());
         assert_eq!(state.title(), text::LOST);
         assert!(!state.can_resume() && !state.can_sign_out());
         assert_eq!(state.notice().0, "");

@@ -1,10 +1,14 @@
 import { AboutSlint, Button, Palette, ScrollView } from "std-widgets.slint";
 import { Main, SignIn } from "state.slint";
-import { Body, Heading, Hint } from "parts.slint";
+import { Body, Heading, Hint, LeaveQuestion, QuestionBox } from "parts.slint";
 
 export component AccountPage inherits VerticalLayout {
     // "Sign out" was chosen and is not confirmed yet.
     property <bool> asking;
+    // The same for "Quit", which asks only while a download runs.
+    property <bool> quitting;
+    property <bool> ask-sign-out: asking && SignIn.can-sign-out;
+    property <bool> ask-quit: quitting && Main.job-runs && !Main.lost;
 
     padding: 24px;
     spacing: 12px;
@@ -18,27 +22,32 @@ export component AccountPage inherits VerticalLayout {
         if Main.trust != "": Body { text: Main.trust; }
         if SignIn.expiry != "": Body { text: SignIn.expiry; font-weight: 600; }
     }
-    if asking && SignIn.can-sign-out: VerticalLayout {
-        spacing: 8px;
-        Body { text: "Sign out of fasteam on this PC?"; font-weight: 600; }
-        HorizontalLayout {
-            alignment: start;
-            spacing: 8px;
-            Button {
-                text: "Sign out";
-                clicked => {
-                    asking = false;
-                    SignIn.sign-out();
-                }
-            }
-            Button {
-                text: "Cancel";
-                clicked => { asking = false; }
-                init => { self.focus(); }
-            }
+    if ask-sign-out && Main.job-runs: LeaveQuestion {
+        confirm: "Sign out";
+        yes => {
+            asking = false;
+            SignIn.sign-out();
         }
+        no => { asking = false; }
     }
-    if !(asking && SignIn.can-sign-out): HorizontalLayout {
+    if ask-sign-out && !Main.job-runs: QuestionBox {
+        text: "Sign out of fasteam on this PC?";
+        confirm: "Sign out";
+        yes => {
+            asking = false;
+            SignIn.sign-out();
+        }
+        no => { asking = false; }
+    }
+    if ask-quit && !ask-sign-out: LeaveQuestion {
+        confirm: "Quit";
+        yes => {
+            quitting = false;
+            Main.quit();
+        }
+        no => { quitting = false; }
+    }
+    if !ask-sign-out && !ask-quit: HorizontalLayout {
         alignment: start;
         spacing: 8px;
         if SignIn.can-sign-out: Button {
@@ -49,7 +58,13 @@ export component AccountPage inherits VerticalLayout {
         }
         if !Main.lost: Button {
             text: "Quit";
-            clicked => { Main.quit(); }
+            clicked => {
+                if Main.job-runs {
+                    quitting = true;
+                } else {
+                    Main.quit();
+                }
+            }
         }
     }
     Hint { text: "Closing this window keeps fasteam running in the tray."; }

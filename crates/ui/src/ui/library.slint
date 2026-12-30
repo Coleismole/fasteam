@@ -1,4 +1,4 @@
-import { CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { GameRow, Library } from "state.slint";
 
 // Widths of the columns, shared by the header and the rows. The name gets the rest.
@@ -30,12 +30,36 @@ component Header inherits HorizontalLayout {
     Text { text: "Last played"; font-size: 12px; opacity: 0.8; width: Columns.played; accessible-role: none; }
 }
 
+export component CoverBox inherits Rectangle {
+    in property <GameRow> game;
+
+    width: Columns.cover;
+    background: game.has-cover ? transparent : Palette.alternate-background;
+    border-radius: game.has-cover ? 0px : 4px;
+    clip: true;
+    if game.has-cover: Image {
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+        source: game.cover;
+        accessible-role: none;
+    }
+    if !game.has-cover: Text {
+        text: game.letter;
+        font-family: game.font;
+        font-size: 26px;
+        opacity: 0.6;
+        accessible-role: none;
+    }
+}
+
 component GameItem inherits Rectangle {
     in property <GameRow> game;
     in property <int> index;
     in property <bool> selected;
     in property <bool> focused;
     callback clicked();
+    callback opened();
 
     height: Columns.height;
 
@@ -58,6 +82,7 @@ component GameItem inherits Rectangle {
     }
     TouchArea {
         clicked => { root.clicked(); }
+        double-clicked => { root.opened(); }
     }
     HorizontalLayout {
         padding-left: Columns.pad;
@@ -65,26 +90,7 @@ component GameItem inherits Rectangle {
         padding-top: 3px;
         padding-bottom: 3px;
         spacing: Columns.pad;
-        Rectangle {
-            width: Columns.cover;
-            background: game.has-cover ? transparent : Palette.alternate-background;
-            border-radius: game.has-cover ? 0px : 4px;
-            clip: true;
-            if game.has-cover: Image {
-                width: 100%;
-                height: 100%;
-                image-fit: contain;
-                source: game.cover;
-                accessible-role: none;
-            }
-            if !game.has-cover: Text {
-                text: game.letter;
-                font-family: game.font;
-                font-size: 26px;
-                opacity: 0.6;
-                accessible-role: none;
-            }
-        }
+        CoverBox { game: root.game; }
         Cell {
             text: game.name;
             font-family: game.font;
@@ -126,7 +132,13 @@ component GameRows inherits ListView {
         self.content-y = 0;
     }
 
+    init => {
+        // The height first: a place outside of the content would be scrolled back to the top.
+        self.content-height = Library.rows.length * Columns.height;
+        self.content-y = Library.scroll-y;
+    }
     changed content-y => {
+        Library.scroll-y = self.content-y;
         Library.scrolled(floor(-self.content-y / Columns.height),
             ceil(self.visible-height / Columns.height) + 1);
     }
@@ -141,6 +153,7 @@ component GameRows inherits ListView {
             Library.select(index);
             root.clicked();
         }
+        opened => { Library.open(); }
     }
 }
 
@@ -169,6 +182,8 @@ component GameList inherits GameRows {
                 root.go(0);
             } else if event.text == Key.End {
                 root.go-last();
+            } else if event.text == Key.Return && Library.current >= 0 {
+                Library.open();
             } else {
                 return reject;
             }
@@ -251,6 +266,12 @@ export component LibraryPage inherits VerticalLayout {
             text: "Include demos and tools";
             checked <=> Library.extras;
             toggled => { filter(); }
+        }
+        Button {
+            max-width: self.preferred-width;
+            text: "Details";
+            enabled: Library.current >= 0;
+            clicked => { Library.open(); }
         }
     }
     VerticalLayout {

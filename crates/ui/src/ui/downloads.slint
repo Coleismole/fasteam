@@ -1,0 +1,234 @@
+import { Button, ComboBox, ListView, Palette } from "std-widgets.slint";
+import { Ask, Downloads, Line, LineKind } from "state.slint";
+import { Body, Heading, Hint } from "parts.slint";
+import { JobText, OpenQuestion } from "game.slint";
+
+component LineButton inherits Button {
+    // Name of the button inside its line.
+    in property <string> key;
+
+    changed has-focus => {
+        if self.has-focus {
+            Downloads.focused = key;
+        } else if Downloads.focused == key {
+            Downloads.focused = "";
+        }
+    }
+}
+
+component LineItem inherits VerticalLayout {
+    in property <Line> line;
+    in property <int> index;
+    property <bool> title: line.kind == LineKind.heading || line.kind == LineKind.note;
+
+    accessible-role: list-item;
+    accessible-label: line.label;
+    accessible-item-index: index;
+
+    padding-left: 24px;
+    padding-right: 24px;
+    padding-top: line.kind == LineKind.heading ? 16px : 6px;
+    padding-bottom: 6px;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: line.text;
+                min-width: 0;
+                font-family: line.font;
+                font-size: line.kind == LineKind.heading ? 15px : 14px;
+                font-weight: line.kind == LineKind.heading || line.kind == LineKind.job ? 600 : 400;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+            if line.kind == LineKind.job: JobText { job: line.job; }
+            if line.detail != "": Hint {
+                text: line.detail;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if line.can-first: LineButton {
+                    key: "\{line.key}/first";
+                    text: "Do next";
+                    enabled: !line.busy;
+                    accessible-description: line.text;
+                    clicked => { Downloads.first(line.id); }
+                }
+                if line.can-remove: LineButton {
+                    key: "\{line.key}/remove";
+                    text: "Remove";
+                    enabled: !line.busy;
+                    accessible-description: line.text;
+                    clicked => { Downloads.remove(line.id); }
+                }
+                if line.button != "": LineButton {
+                    key: "\{line.key}/button";
+                    text: line.button;
+                    enabled: !line.busy;
+                    accessible-description: line.text;
+                    clicked => {
+                        if title {
+                            Downloads.update-all();
+                        } else {
+                            Downloads.update(line.id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DownloadsPage inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    property <bool> asking: Ask.open;
+    property <int> lost: Downloads.focus-lost;
+
+    changed asking => {
+        if !asking {
+            holder.focus();
+        }
+    }
+    changed lost => {
+        if !asking {
+            holder.focus();
+        }
+    }
+
+    // Scrolling can take the line away that has the focus.
+    function leave-line() {
+        if Downloads.focused != "" {
+            Downloads.focused = "";
+            holder.focus();
+        }
+    }
+
+    function scroll(by: length) {
+        let lowest = min(0px, list.visible-height - list.content-height);
+        list.content-y = clamp(list.content-y + by, lowest, 0px);
+        leave-line();
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Escape && Ask.open {
+            Ask.no();
+        } else if event.text == Key.PageDown {
+            scroll(-0.9 * list.visible-height);
+        } else if event.text == Key.PageUp {
+            scroll(0.9 * list.visible-height);
+        } else {
+            return reject;
+        }
+        accept
+    }
+
+    // Has the focus when no button can have it.
+    holder := FocusScope {
+        x: 0;
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+    }
+
+    init => {
+        if Downloads.can-pause {
+            pause.focus();
+        } else {
+            holder.focus();
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 12px;
+            Heading {
+                text: Downloads.status;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            pause := Button {
+                text: Downloads.pause-text;
+                enabled: Downloads.can-pause;
+                clicked => { Downloads.pause(); }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 8px;
+            Text { text: "Speed limit"; vertical-alignment: center; accessible-role: none; }
+            ComboBox {
+                width: 160px;
+                accessible-label: "Speed limit";
+                enabled: Downloads.can-limit;
+                model: Downloads.limits;
+                current-index <=> Downloads.limit;
+                selected => { Downloads.limit-chosen(); }
+            }
+            Hint {
+                text: "Applies until fasteam closes.";
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        if Downloads.refused != "" && !asking: HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            Body {
+                text: Downloads.refused;
+                font-weight: 600;
+                accessible-live-region: polite;
+            }
+        }
+        if asking: HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            OpenQuestion { }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            Rectangle {
+                height: 1px;
+                background: Palette.border;
+            }
+            list := ListView {
+                vertical-stretch: 1;
+                accessible-label: "Downloads";
+                accessible-item-count: Downloads.lines.length;
+
+                scrolled => { leave-line(); }
+
+                for line[index] in Downloads.lines: LineItem {
+                    width: list.visible-width;
+                    line: line;
+                    index: index;
+                    property <bool> here: Downloads.focused != "" && (Downloads.focused == "\{line.key}/first"
+                        || Downloads.focused == "\{line.key}/remove" || Downloads.focused == "\{line.key}/button");
+                    changed here => {
+                        if here {
+                            // The lines next to it, too, so that the next Tab finds their buttons.
+                            list.ensure-row-visible(max(0, index - 1), ScrollBehavior.instant);
+                            list.ensure-row-visible(min(Downloads.lines.length - 1, index + 1), ScrollBehavior.instant);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

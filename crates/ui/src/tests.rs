@@ -3,6 +3,8 @@
 //!
 //! With `FASTEAM_SHOTS=<folder>` every view is also written there as a picture.
 
+mod downloads;
+
 use std::fs;
 use std::io::PipeReader;
 use std::os::windows::io::OwnedHandle;
@@ -232,7 +234,7 @@ impl Test {
         self.labels(AccessibleRole::Text).iter().any(|t| t == text)
     }
 
-    fn tab(&self) -> i32 {
+    fn tab(&self) -> Tab {
         self.app.window.global::<Main>().get_tab()
     }
 
@@ -248,7 +250,7 @@ impl Test {
         while let Ok(done) = self.covers.recv_timeout(Duration::from_millis(500)) {
             let id = done.id;
             self.app.games.covers().finished(done);
-            self.app.games.cover_changed(id);
+            self.app.games.row_changed(id);
         }
         self.settle();
     }
@@ -270,10 +272,11 @@ impl Test {
             );
             if checked {
                 let (at, size) = (element.absolute_position(), element.size());
+                // These pages scroll.
+                let scrolls = name.starts_with("game-") || name.starts_with("downloads-");
                 let inside = at.x >= 0.0
-                    && at.y >= 0.0
                     && at.x + size.width <= bounds.0
-                    && at.y + size.height <= bounds.1;
+                    && (scrolls || (at.y >= 0.0 && at.y + size.height <= bounds.1));
                 let label = element.accessible_label().unwrap_or_default();
                 assert!(inside, "{name}: '{label}' is cut off at {at:?} {size:?}");
             }
@@ -508,6 +511,20 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
                 t.stage(Stage::Connecting);
             }),
         ),
+        ("game-other", Box::new(downloads::plain_game)),
+        ("game-installed", Box::new(downloads::installed_game)),
+        (
+            "game-ask-uninstall",
+            Box::new(|t| t.click(&t.button("Uninstall"))),
+        ),
+        ("game-ask-install", Box::new(downloads::ask_install)),
+        ("game-job", Box::new(downloads::game_with_job)),
+        ("downloads-jobs", Box::new(downloads::all_jobs)),
+        ("downloads-ask", Box::new(|t| t.click(&t.button("Remove")))),
+        ("downloads-end", Box::new(downloads::end_of_list)),
+        ("downloads-held", Box::new(downloads::held)),
+        ("downloads-empty", Box::new(downloads::empty)),
+        ("downloads-no-core", Box::new(downloads::no_core)),
         (
             "account",
             Box::new(|t| {
@@ -516,10 +533,18 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
                     v.account = "made_up_name".to_owned();
                     v.expires_days = 9;
                 });
-                t.control("2");
+                t.control("3");
             }),
         ),
-        ("account-ask", Box::new(|t| t.click(&t.button("Sign out")))),
+        ("account-ask-quit", Box::new(downloads::ask_quit)),
+        (
+            "account-ask",
+            Box::new(|t| {
+                t.press(Key::Return);
+                t.event(Event::Downloads(downloads::no_job()));
+                t.click(&t.button("Sign out"));
+            }),
+        ),
         (
             "account-signed-out",
             Box::new(|t| {
@@ -528,7 +553,8 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
                 t.stage(Stage::Out);
             }),
         ),
-        ("about", Box::new(|t| t.control("3"))),
+        ("downloads-signed-out", Box::new(|t| t.control("2"))),
+        ("about", Box::new(|t| t.control("4"))),
         ("lost", Box::new(|t| t.event(Event::Lost))),
     ]
 }
@@ -684,7 +710,12 @@ fn a_new_view_clears_the_password() {
     test.press(Key::Return);
     assert!(test.sent().is_empty());
     test.write("secret");
+    // Also by the tab that shows the same page.
     test.control("2");
+    let field = test.find(AccessibleRole::TextInput, "Password").unwrap();
+    test.click(&field);
+    test.press(Key::Return);
+    assert!(test.sent().is_empty());
     test.control("1");
     let field = test.find(AccessibleRole::TextInput, "Password").unwrap();
     test.click(&field);
@@ -910,8 +941,8 @@ fn a_test_window_has_no_way_to_the_network() {
 fn account_tab() {
     let test = Test::new("account");
     test.library(many(3));
-    test.control("2");
-    assert_eq!(test.tab(), 1);
+    test.control("3");
+    assert_eq!(test.tab(), Tab::Account);
     assert!(test.has_text("Signed in as made_up_name"));
     assert!(
         test.has_text("Quit fasteam before you play. Cloud saves have not been tested with it.")
@@ -936,25 +967,31 @@ fn account_tab() {
 fn shortcuts_and_tabs() {
     let test = Test::new("tabs");
     test.event(Event::State(Snapshot::START));
-    for (key, tab) in [("3", 2), ("2", 1), ("1", 0), ("3", 2)] {
+    for (key, tab) in [
+        ("4", Tab::About),
+        ("3", Tab::Account),
+        ("2", Tab::Downloads),
+        ("1", Tab::Games),
+        ("4", Tab::About),
+    ] {
         test.control(key);
         assert_eq!(test.tab(), tab);
     }
     test.click(&test.find(AccessibleRole::Tab, "Games").unwrap());
-    assert_eq!(test.tab(), 0);
+    assert_eq!(test.tab(), Tab::Games);
     // Without a library there is nothing to search.
     test.control("f");
-    assert_eq!(test.tab(), 0);
+    assert_eq!(test.tab(), Tab::Games);
 
     test.library(many(50));
     test.control("3");
     test.control("f");
-    assert_eq!(test.tab(), 0);
+    assert_eq!(test.tab(), Tab::Games);
     test.write("game 4");
     assert_eq!(test.rows().len(), 14);
     // The shortcuts work from inside a field, too.
-    test.control("2");
-    assert_eq!(test.tab(), 1);
+    test.control("3");
+    assert_eq!(test.tab(), Tab::Account);
     // The search is kept.
     test.control("1");
     assert_eq!(test.rows().len(), 14);
@@ -1008,13 +1045,7 @@ fn keys_and_selection() {
     let third = &test.with_role(AccessibleRole::ListItem)[2];
     test.click(third);
     assert_eq!(selected(), [2]);
-    test.press(Key::Return);
-    test.click(third);
-    test.click(third);
-    assert!(
-        test.sent().is_empty(),
-        "nothing happens on Enter or a double click"
-    );
+    assert!(test.sent().is_empty(), "one click only selects");
 
     // The same game stays selected in another order and after a reload.
     let name = test.rows()[2].clone();
@@ -1135,7 +1166,7 @@ fn roles_and_labels() {
     let test = Test::new("roles");
     test.ready(Logon::Out);
     test.stage(Stage::Out);
-    let tabs = ["Games", "Account", "About"];
+    let tabs = ["Games", "Downloads", "Account", "About"];
     assert_eq!(test.labels(AccessibleRole::Tab), tabs);
     let fields = ["Account name", "Password"];
     assert_eq!(test.labels(AccessibleRole::TextInput), fields);
@@ -1157,7 +1188,7 @@ fn roles_and_labels() {
     }
 
     // Nothing that can be used is without a name.
-    for tab in ["1", "2", "3"] {
+    for tab in ["1", "2", "3", "4"] {
         test.control(tab);
         for element in test.all() {
             let named = matches!(
@@ -1207,9 +1238,9 @@ fn focus_order() {
     test.stage(Stage::Out);
     (0..TO_TABS).for_each(|_| test.press(Key::Tab));
     test.press(Key::RightArrow);
-    assert_eq!(test.tab(), 0, "chosen only by Return");
+    assert_eq!(test.tab(), Tab::Games, "chosen only by Return");
     test.press(Key::Return);
-    assert_eq!(test.tab(), 1);
+    assert_eq!(test.tab(), Tab::Downloads);
     assert!(test.sent().is_empty());
 }
 
@@ -1219,7 +1250,7 @@ fn a_lost_host_offers_a_restart() {
     test.library(many(5));
     test.control("2");
     test.event(Event::Lost);
-    assert_eq!(test.tab(), 0);
+    assert_eq!(test.tab(), Tab::Games);
     assert!(test.has_text(text::LOST));
     assert_eq!(test.labels(AccessibleRole::Button), ["Restart"]);
 }

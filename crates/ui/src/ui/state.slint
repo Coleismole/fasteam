@@ -1,13 +1,14 @@
 // What the program tells the window, and what the window tells the program.
 
+export enum Tab { games, downloads, account, about }
+
 export enum Page { status, sign-in, working, qr, guard, held, library }
 
 export global Main {
     in property <image> icon;
     in property <string> version;
     in property <bool> mock;
-    // 0 Games, 1 Account, 2 About
-    in-out property <int> tab;
+    in-out property <Tab> tab;
     // What the tab Games shows.
     in property <Page> page;
     in property <string> title;
@@ -21,7 +22,13 @@ export global Main {
     in property <string> notice-button;
     in property <string> core;
     in property <string> trust;
+    in property <bool> signed-in;
+    // A download would stop if fasteam quits or signs out.
+    in property <bool> job-runs;
+    // The last change of a job, for a screen reader only.
+    in property <string> said;
 
+    callback tab-changed();
     callback resume();
     callback quit();
     callback restart();
@@ -80,8 +87,117 @@ export global Library {
     in-out property <bool> extras;
     // Ctrl+F was pressed, and the search field has not taken the focus yet.
     in-out property <bool> find;
+    // Where the list stands, also while a game page hides it.
+    in-out property <length> scroll-y;
 
     callback filter-edited();
     callback select(row: int);
+    // Opens the page of the selected game.
+    callback open();
     callback scrolled(first: int, count: int);
+}
+
+export struct Job {
+    // "Update: downloading", or why it failed.
+    state: string,
+    // "1.2 of 8.0 GB", empty if there is nothing to say.
+    amount: string,
+    // 0 to 1, below 0 if unknown.
+    progress: float,
+    // All of it with the name, for a screen reader.
+    label: string,
+}
+
+// The page of one game, inside the tab Games.
+export global Game {
+    in property <bool> open;
+    in property <GameRow> row;
+    in property <string> size-title;
+    in property <string> size;
+    in property <string> folder;
+    in property <string> folder-font;
+    // Why something cannot be done with this game.
+    in property <string> why;
+    // The answer to the last click, if it was no.
+    in property <string> refused;
+    // The host has not answered the last click on this game yet.
+    in property <bool> busy;
+    in property <bool> can-install;
+    in property <bool> can-update;
+    in property <string> update-text;
+    in property <bool> can-verify;
+    in property <bool> can-uninstall;
+    in property <bool> has-job;
+    in property <Job> job;
+    in property <bool> can-pause;
+    in property <bool> can-remove;
+    // Another number whenever other buttons are shown.
+    in property <int> buttons;
+
+    callback back();
+    callback install();
+    callback update();
+    callback verify();
+    callback uninstall();
+    callback remove();
+}
+
+export enum LineKind { note, heading, job, update, folder }
+
+// One line of the tab Downloads. All of them share one list, so only the visible ones exist.
+export struct Line {
+    // Tells lines apart, so that the focus stays with the same game when others come and go.
+    key: string,
+    kind: LineKind,
+    id: int,
+    // Name, path or title.
+    text: string,
+    font: string,
+    detail: string,
+    job: Job,
+    // Of the button: "Update", "Continue" or "Update all". Empty for none.
+    button: string,
+    busy: bool,
+    can-first: bool,
+    can-remove: bool,
+    label: string,
+}
+
+export global Downloads {
+    in property <string> status;
+    in property <string> pause-text;
+    in property <bool> can-pause;
+    in property <bool> can-limit;
+    in-out property <int> limit;
+    in property <[string]> limits;
+    in property <string> refused;
+    in property <[Line]> lines;
+    // Line and button that have the focus, as "key/button".
+    in-out property <string> focused;
+    // Counts how often a line with the focus has gone.
+    in property <int> focus-lost;
+
+    // Or resume.
+    callback pause();
+    callback limit-chosen();
+    callback first(id: int);
+    callback remove(id: int);
+    callback update(id: int);
+    callback update-all();
+}
+
+// The question that is open on the game page or the tab Downloads.
+export global Ask {
+    in property <bool> open;
+    in property <string> text;
+    in property <string> font;
+    in property <string> confirm;
+    // To choose from when installing.
+    in property <[string]> folders;
+    in-out property <int> folder;
+    in property <string> space;
+
+    callback yes();
+    callback no();
+    callback folder-chosen();
 }

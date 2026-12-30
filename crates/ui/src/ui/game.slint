@@ -1,0 +1,227 @@
+import { Button, ComboBox, Palette, ProgressIndicator, ScrollView } from "std-widgets.slint";
+import { Ask, Downloads, Game, Job } from "state.slint";
+import { Body, Heading, QuestionBox } from "parts.slint";
+import { CoverBox } from "library.slint";
+
+// What a job does, and how far it is. One label for a screen reader.
+export component JobText inherits VerticalLayout {
+    in property <Job> job;
+
+    accessible-role: text;
+    accessible-label: job.label;
+
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: job.state;
+            min-width: 0;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        if job.amount != "": Text {
+            text: job.amount;
+            accessible-role: none;
+        }
+    }
+    if job.progress >= 0: ProgressIndicator {
+        height: 4px;
+        progress: job.progress;
+        accessible-role: none;
+    }
+}
+
+export component OpenQuestion inherits QuestionBox {
+    text: Ask.text;
+    font: Ask.font;
+    confirm: Ask.confirm;
+    yes => { Ask.yes(); }
+    no => { Ask.no(); }
+
+    if Ask.folders.length > 0: ComboBox {
+        accessible-label: "Folder";
+        model: Ask.folders;
+        current-index <=> Ask.folder;
+        selected => { Ask.folder-chosen(); }
+    }
+    if Ask.space != "": Body { text: Ask.space; }
+}
+
+component Fact inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> value;
+    in property <string> font;
+
+    accessible-role: text;
+    accessible-label: "\{title}: \{value}";
+
+    spacing: 12px;
+    Text {
+        text: title;
+        width: 96px;
+        opacity: 0.8;
+        accessible-role: none;
+    }
+    Text {
+        text: value;
+        min-width: 0;
+        font-family: font;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        accessible-role: none;
+    }
+}
+
+component Action inherits Button {
+    callback reached();
+    enabled: !Game.busy;
+    changed has-focus => {
+        if self.has-focus {
+            root.reached();
+        }
+    }
+}
+
+export component GamePage inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if event.text != Key.Escape {
+            return reject;
+        }
+        if Ask.open {
+            Ask.no();
+        } else {
+            Game.back();
+        }
+        accept
+    }
+
+    property <bool> asking: Ask.open;
+    property <int> buttons: Game.buttons;
+
+    // A button that is gone takes the focus with it, and the keys of the window would stop working.
+    // "Back" is always there, and Enter on it changes nothing.
+    changed asking => {
+        if !asking {
+            back.focus();
+        }
+    }
+    changed buttons => {
+        if !asking {
+            back.focus();
+        }
+    }
+
+    // All buttons but "Back" are at the end.
+    function to-end() {
+        scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
+    }
+
+    scroll := ScrollView {
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, page.preferred-height);
+        changed content-height => {
+            if asking {
+                to-end();
+            }
+        }
+
+        page := VerticalLayout {
+            width: scroll.visible-width;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 12px;
+            padding-bottom: 16px;
+            spacing: 12px;
+            alignment: start;
+
+            HorizontalLayout {
+                alignment: start;
+                back := Button {
+                    text: "Back";
+                    clicked => { Game.back(); }
+                    init => { self.focus(); }
+                    changed has-focus => {
+                        if self.has-focus {
+                            scroll.content-y = 0;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    alignment: start;
+                    CoverBox {
+                        height: 90px;
+                        game: Game.row;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: start;
+                    spacing: 4px;
+                    Heading {
+                        text: Game.row.name;
+                        font-family: Game.row.font;
+                    }
+                    Fact { title: "State"; value: Game.row.state; }
+                    Fact { title: "Playtime"; value: Game.row.playtime; }
+                    Fact { title: "Last played"; value: Game.row.played; }
+                    if Game.size != "": Fact { title: Game.size-title; value: Game.size; }
+                    if Game.folder != "": Fact {
+                        title: "Folder";
+                        value: Game.folder;
+                        font: Game.folder-font;
+                    }
+                }
+            }
+            if Game.has-job: JobText { job: Game.job; }
+            if Game.why != "" && !asking: Body { text: Game.why; }
+            if Game.refused != "" && !asking: Body {
+                text: Game.refused;
+                font-weight: 600;
+                accessible-live-region: polite;
+            }
+            if asking: OpenQuestion { }
+            if !asking && Game.buttons != 0: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                if Game.can-install: Action {
+                    text: "Install";
+                    primary: true;
+                    reached => { to-end(); }
+                    clicked => { Game.install(); }
+                }
+                if Game.can-update: Action {
+                    text: Game.update-text;
+                    primary: true;
+                    reached => { to-end(); }
+                    clicked => { Game.update(); }
+                }
+                if Game.can-verify: Action {
+                    text: "Verify files";
+                    reached => { to-end(); }
+                    clicked => { Game.verify(); }
+                }
+                if Game.can-uninstall: Action {
+                    text: "Uninstall";
+                    reached => { to-end(); }
+                    clicked => { Game.uninstall(); }
+                }
+                if Game.can-pause: Action {
+                    text: Downloads.pause-text == "Resume" ? "Resume" : "Pause";
+                    reached => { to-end(); }
+                    clicked => { Downloads.pause(); }
+                }
+                if Game.can-remove: Action {
+                    text: "Remove from queue";
+                    reached => { to-end(); }
+                    clicked => { Game.remove(); }
+                }
+            }
+        }
+    }
+}

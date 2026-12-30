@@ -1,4 +1,4 @@
-import { Palette } from "std-widgets.slint";
+import { Button, Palette } from "std-widgets.slint";
 
 // Takes the focus where a page has no control, so that the shortcuts of the window keep working.
 export component FocusHolder inherits FocusScope {
@@ -8,20 +8,60 @@ export component FocusHolder inherits FocusScope {
     init => { self.focus(); }
 }
 
+// Names and paths can hold a word that is wider than the page. Without the minimum it is broken,
+// otherwise it would make the page wider than the window.
 export component Heading inherits Text {
+    min-width: 0;
     font-size: 18px;
     font-weight: 600;
     wrap: word-wrap;
 }
 
 export component Body inherits Text {
+    min-width: 0;
     wrap: word-wrap;
 }
 
 export component Hint inherits Text {
+    min-width: 0;
     font-size: 12px;
     wrap: word-wrap;
     opacity: 0.8;
+}
+
+// Takes the place of what it asks about. The focus is on Cancel, so Enter alone never confirms.
+export component QuestionBox inherits VerticalLayout {
+    in property <string> text;
+    in property <string> font;
+    in property <string> confirm;
+    callback yes();
+    callback no();
+
+    spacing: 8px;
+    Body {
+        text: root.text;
+        font-family: root.font;
+        font-weight: 600;
+    }
+    @children
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Button {
+            text: root.confirm;
+            clicked => { root.yes(); }
+        }
+        Button {
+            text: "Cancel";
+            accessible-description: root.text;
+            clicked => { root.no(); }
+            init => { self.focus(); }
+        }
+    }
+}
+
+export component LeaveQuestion inherits QuestionBox {
+    text: "A download is running. It stops now, and Steam or fasteam can continue it later.";
 }
 
 // For the password only. The stock field has a button that shows it, and gives it to every program
