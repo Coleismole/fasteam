@@ -280,7 +280,16 @@ impl CoreThread {
                 match core.games_running() {
                     Ok(0) => return self.quit(core, LOG_OFF_QUIT),
                     // Closing the core under a game hangs that game.
-                    _ => self.post(DENIED),
+                    Ok(_) => self.post(DENIED),
+                    Err(error) => {
+                        // Unknown counts as a running game. Say so, or the denial looks wrong.
+                        log!(
+                            Error,
+                            "core.games_unknown",
+                            detail = Count(error.detail().into())
+                        );
+                        self.post(DENIED);
+                    }
                 }
             }
             let asked = self.take(TAKEOVER);

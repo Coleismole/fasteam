@@ -392,6 +392,9 @@ fn show(window: &MainWindow) {
 }
 
 /// A test window must never start the real core, so it asks for a mock with the same name.
+///
+/// The new host inherits copies of our two pipe ends and keeps them unused. That is harmless: the
+/// other ends are gone, and it passes only listed handles on.
 fn start_host(instance: Option<&str>) -> io::Result<()> {
     let mut exe: PathBuf = std::env::current_exe()?;
     exe.set_file_name("fasteam.exe");

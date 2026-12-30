@@ -16,6 +16,15 @@ pub fn host_mutex(instance: Option<&str>) -> String {
     }
 }
 
+/// Event that exists while an ended host has a parked successor, from before the old one gives up
+/// `host_mutex`. It tells `--quit` that a free mutex does not mean that nothing runs.
+pub fn successor_event(instance: Option<&str>) -> String {
+    match instance {
+        None => "Local\\fasteam-successor".to_owned(),
+        Some(name) => format!("Local\\fasteam-successor-{name}"),
+    }
+}
+
 // Window messages, registered with RegisterWindowMessageW.
 pub const MSG_SHOW: &str = "fasteam.show";
 pub const MSG_QUIT: &str = "fasteam.quit";
@@ -37,5 +46,10 @@ mod tests {
         assert_eq!(window_class(Some("mock-a1")), "fasteam.host.mock-a1");
         assert_eq!(host_mutex(None), r"Local\fasteam-host");
         assert_eq!(host_mutex(Some("mock-a1")), r"Local\fasteam-host-mock-a1");
+        assert_eq!(successor_event(None), r"Local\fasteam-successor");
+        assert_eq!(
+            successor_event(Some("mock-a1")),
+            r"Local\fasteam-successor-mock-a1"
+        );
     }
 }

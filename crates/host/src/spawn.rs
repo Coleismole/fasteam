@@ -10,12 +10,16 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+use fasteam_ipc::control;
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
-    UpdateProcThreadAttribute, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    STARTUPINFOW,
+    CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    InitializeProcThreadAttributeList, OpenEventW, UpdateProcThreadAttribute,
+    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 pub struct Child {
@@ -40,6 +44,51 @@ pub fn start_self(args: &[String]) -> io::Result<Child> {
     let mut info: STARTUPINFOW = unsafe { zeroed() };
     info.cb = size_of::<STARTUPINFOW>() as u32;
     unsafe { create(&exe, args, false, 0, &info) }
+}
+
+/// Marks that a successor is on its way (see `control::successor_event`). Windows removes the mark
+/// when the last process that holds it ends, so a crash cannot leave a false one behind.
+pub struct SuccessorMark(OwnedHandle);
+
+impl SuccessorMark {
+    pub fn new(instance: Option<&str>) -> io::Result<Self> {
+        let name = wide(control::successor_event(instance));
+        let handle = unsafe { CreateEventW(null(), 1, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(handle) }))
+    }
+
+    pub fn exists(instance: Option<&str>) -> bool {
+        let name = wide(control::successor_event(instance));
+        let handle = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return false;
+        }
+        drop(unsafe { OwnedHandle::from_raw_handle(handle) });
+        true
+    }
+
+    /// Lets the successor hold the mark for the rest of its life. It needs no code for that.
+    pub fn give_to(&self, child: &Child) -> io::Result<()> {
+        let mut theirs = null_mut();
+        let ok = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                self.0.as_raw_handle(),
+                child.process.as_raw_handle(),
+                &mut theirs,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 /// Starts the window process. It inherits exactly these two pipe ends, which are closed here.

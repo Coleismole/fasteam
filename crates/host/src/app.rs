@@ -31,16 +31,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::args::Args;
 use crate::core_thread::{self, End, Shared, SiteResult};
-use crate::spawn::{self, wide};
+use crate::spawn::{self, wide, SuccessorMark};
 use crate::tray::{self, Tray};
 use crate::ui_link::{Incoming, UiLink, WM_UI};
 use crate::{HostMutex, PRODUCT};
 
 const TIMER_WATCHDOG: usize = 1;
 const TIMER_HELLO: usize = 2;
+const TIMER_QUIT_ANSWER: usize = 3;
 
 const TAKEOVER_LIMIT_MS: u32 = 5_000;
 const QUIT_LIMIT_MS: u32 = 10_000;
+/// For the core to deny a Quit or to begin to stop.
+const QUIT_ANSWER_LIMIT_MS: u32 = 10_000;
 const HELLO_LIMIT_MS: u32 = 10_000;
 const SESSION_END_LIMIT_MS: u32 = 4_000;
 const UI_BYE_LIMIT: Duration = Duration::from_secs(2);
@@ -49,6 +52,9 @@ const UI_BYE_LIMIT: Duration = Duration::from_secs(2);
 const UI_EXIT_MISMATCH: u32 = 4;
 
 const TEXT_GAME_RUNNING: &str = "A game is running. Close it first, then quit.";
+const TEXT_NOT_RESPONDING: &str =
+    "The Steam core is not responding. Choose Quit again to force it. \
+     A running game may stop working.";
 const TEXT_MISMATCH: &str = "Program files do not match. Unpack all files of one version again.";
 const TEXT_NO_WINDOW: &str = "The window could not be opened.";
 
@@ -81,6 +87,10 @@ struct App {
     link: Option<UiLink>,
     watchdog: bool,
     quit_wanted: bool,
+    /// The clock for the answer to a Quit runs.
+    quit_pending: bool,
+    /// The user was told that the core does not answer, so the next Quit may force the end.
+    quit_unanswered: bool,
     finished: bool,
 }
 
@@ -117,6 +127,8 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         link: None,
         watchdog: false,
         quit_wanted: false,
+        quit_pending: false,
+        quit_unanswered: false,
         finished: false,
         args,
     };
@@ -268,6 +280,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     0
 }
 
+fn mark_failed(e: &io::Error) {
+    let code = e.raw_os_error().unwrap_or(0) as u32;
+    log!(Warn, "host.mark_failed", code = Os(code));
+}
+
+fn asks_to_quit(ids: &MessageIds, msg: u32, w: WPARAM) -> bool {
+    msg == WM_CLOSE || msg == ids.quit || (msg == WM_COMMAND && w & 0xffff == tray::QUIT)
+}
+
 fn low_word(value: LPARAM) -> u32 {
     value as u32 & 0xffff
 }
@@ -305,20 +326,22 @@ impl App {
 
     fn on_message(&mut self, ids: &MessageIds, msg: u32, w: WPARAM, l: LPARAM) {
         if self.finished {
+            // Too late for anything but the choice between an end and a parked successor.
+            self.quit_wanted |= asks_to_quit(ids, msg, w);
             return;
         }
         match msg {
-            WM_CLOSE => self.quit(),
+            _ if asks_to_quit(ids, msg, w) => self.quit(),
             WM_COMMAND => match w & 0xffff {
                 tray::OPEN => self.show_ui(),
                 tray::RESUME => self.resume(),
-                tray::QUIT => self.quit(),
                 _ => {}
             },
             WM_ENDSESSION if w != 0 => self.session_ends(),
             WM_TIMER => match w {
                 TIMER_WATCHDOG => self.watchdog_expired(),
                 TIMER_HELLO => self.hello_expired(),
+                TIMER_QUIT_ANSWER => self.quit_answer_expired(),
                 _ => {}
             },
             WM_UI => self.ui_messages(),
@@ -334,7 +357,6 @@ impl App {
             },
             tray::WM_TRAY if matches!(low_word(l), NIN_SELECT | NIN_KEYSELECT) => self.show_ui(),
             _ if msg == ids.show => self.show_ui(),
-            _ if msg == ids.quit => self.quit(),
             _ if msg == ids.taskbar_created => self.tray.add(),
             _ => {}
         }
@@ -359,6 +381,8 @@ impl App {
                 if snapshot.games > 0 {
                     self.stop_watchdog();
                 } else {
+                    // The watchdog takes over from here.
+                    self.quit_answered();
                     self.start_watchdog(match self.shared.end() {
                         Some(End::Quit) => QUIT_LIMIT_MS,
                         _ => TAKEOVER_LIMIT_MS,
@@ -386,11 +410,38 @@ impl App {
 
     fn quit(&mut self) {
         self.quit_wanted = true;
+        if self.quit_unanswered {
+            log!(Error, "host.quit_forced");
+            self.cut_off();
+        }
         self.shared.send(core_thread::QUIT);
+        // A repeated request does not extend the clock.
+        if !self.quit_pending {
+            self.quit_pending = true;
+            unsafe { SetTimer(self.hwnd, TIMER_QUIT_ANSWER, QUIT_ANSWER_LIMIT_MS, None) };
+        }
+    }
+
+    fn quit_answered(&mut self) {
+        self.quit_pending = false;
+        self.quit_unanswered = false;
+        unsafe { KillTimer(self.hwnd, TIMER_QUIT_ANSWER) };
+    }
+
+    /// The core hangs, but a game may depend on it. Only the user can decide to end it.
+    fn quit_answer_expired(&mut self) {
+        let pending = self.quit_pending;
+        self.quit_answered();
+        if pending {
+            log!(Error, "host.quit_unanswered");
+            self.quit_unanswered = true;
+            self.tray.balloon(TEXT_NOT_RESPONDING, true);
+        }
     }
 
     fn quit_denied(&mut self) {
         log!(Info, "host.quit_denied");
+        self.quit_answered();
         self.quit_wanted = false;
         self.tray.balloon(TEXT_GAME_RUNNING, false);
         self.send_ui(HostMsg::Denied(Denial::GamesRunning));
@@ -443,6 +494,11 @@ impl App {
             return;
         }
         log!(Error, "host.watchdog");
+        self.cut_off();
+    }
+
+    /// Ends this process although the core thread still runs. The next start repairs the registry.
+    fn cut_off(&mut self) -> ! {
         let end = self.end();
         let had_ui = self.link.is_some();
         // Without us this window would only report that the core has stopped.
@@ -451,9 +507,12 @@ impl App {
         if let End::Park(reason, detail) = end {
             // The successor must not find this window and hand over to a dying process.
             unsafe { DestroyWindow(self.hwnd) };
-            self.relaunch(reason, detail, had_ui);
+            let mark = self.mark_successor();
+            self.relaunch(reason, detail, had_ui, mark);
         }
         unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        // Not reached: a process that terminates itself does not return from that call.
+        std::process::abort()
     }
 
     /// A user who asked to quit does not want a parked successor.
@@ -565,27 +624,58 @@ impl App {
     // --- End ---
 
     fn tear_down(mut self, mutex: HostMutex) {
-        let end = self.end();
         self.key_watch = None;
         let mut had_ui = false;
         if let Some(link) = self.link.take() {
             had_ui = link.exit_code().is_none();
-            link.send(HostMsg::Bye(match end {
+            link.send(HostMsg::Bye(match self.end() {
                 End::Quit => ByeReason::Quit,
                 End::Park(..) => ByeReason::Restarting,
             }));
             link.exited_within(UI_BYE_LIMIT);
         }
         self.tray.remove();
+        // Nobody read the queue while we waited for the window. After DestroyWindow a sender
+        // learns that we are gone, but a Quit from before must still count.
+        self.take_late_quit();
+        let end = self.end();
+        // Before the mutex is free, so that `--quit` never finds a moment in which nothing seems to run.
+        let mark = match end {
+            End::Park(..) => self.mark_successor(),
+            End::Quit => None,
+        };
         unsafe { DestroyWindow(self.hwnd) };
         drop(mutex);
         if let End::Park(reason, detail) = end {
-            self.relaunch(reason, detail, had_ui);
+            self.relaunch(reason, detail, had_ui, mark);
         }
     }
 
+    fn take_late_quit(&mut self) {
+        let Some(ids) = IDS.get() else {
+            return;
+        };
+        let mut msg: MSG = unsafe { zeroed() };
+        while unsafe { PeekMessageW(&mut msg, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
+            self.quit_wanted |= asks_to_quit(ids, msg.message, msg.wParam);
+        }
+    }
+
+    /// Without the mark everything still works, except that a Quit in the next moment can be lost.
+    fn mark_successor(&self) -> Option<SuccessorMark> {
+        SuccessorMark::new(self.instance.as_deref())
+            .inspect_err(mark_failed)
+            .ok()
+    }
+
     /// Starts a fresh process that does not load the core until the user resumes.
-    fn relaunch(&self, reason: ParkReason, detail: u16, with_ui: bool) {
+    fn relaunch(
+        &self,
+        reason: ParkReason,
+        detail: u16,
+        with_ui: bool,
+        mark: Option<SuccessorMark>,
+    ) {
         let mut args = vec![format!("--parked={}:{detail}", reason.code())];
         if let Some(mock) = &self.args.mock {
             args.push(format!("--mock={}", mock.text));
@@ -594,7 +684,12 @@ impl App {
             args.push("--tray".to_owned());
         }
         match spawn::start_self(&args) {
-            Ok(_) => log!(Info, "host.relaunched", park = Code(reason.code())),
+            Ok(child) => {
+                log!(Info, "host.relaunched", park = Code(reason.code()));
+                if let Some(Err(e)) = mark.map(|mark| mark.give_to(&child)) {
+                    mark_failed(&e);
+                }
+            }
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0) as u32;
                 log!(Error, "host.relaunch_failed", code = Os(code));

@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::control;
+use fasteam_ipc::{control, CoreState, Snapshot};
 use fasteam_log::{log, Proc};
 use windows_sys::Win32::Foundation::{HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
@@ -23,11 +23,11 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
-    RegisterWindowMessageW,
+    RegisterWindowMessageW, SendMessageTimeoutW, SMTO_NORMAL,
 };
 
 use args::Args;
-use spawn::wide;
+use spawn::{wide, SuccessorMark};
 
 /// Product name, also used in all tray text.
 pub const PRODUCT: &str = "fasteam";
@@ -36,8 +36,11 @@ const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
 
-const START_LIMIT: Duration = Duration::from_secs(10);
+/// Longer than the slowest end of an old host: its watchdog of 10 s plus its window process.
+const START_LIMIT: Duration = Duration::from_secs(15);
 const QUIT_LIMIT: Duration = Duration::from_secs(15);
+/// A host that is starting or ending does not answer for a moment. We ask again then.
+const QUERY_LIMIT_MS: u32 = 500;
 
 fn main() -> ExitCode {
     let Ok(args) = Args::parse(std::env::args_os().skip(1)) else {
@@ -108,17 +111,25 @@ fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
         let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), wait_ms) };
         // Abandoned means that the last host was killed. The mutex is ours then, too.
         if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-            return Ok(HostMutex(handle));
+            if !(args.quit && SuccessorMark::exists(instance)) {
+                return Ok(HostMutex(handle));
+            }
+            // A parked successor is starting. Leave the mutex to it, then ask it to quit.
+            unsafe { ReleaseMutex(handle.as_raw_handle()) };
+            std::thread::sleep(Duration::from_millis(20));
         }
         // The other process may just be starting, or ending, and have no window at the moment.
         if let Some(hwnd) = find_host(instance) {
-            if args.quit {
-                return Err(ask_to_quit(hwnd, limit.saturating_sub(start.elapsed())));
+            // None: that host is ending or has just gone. Its successor or the free mutex shows up
+            // in a later round.
+            let code = if args.quit {
+                ask_to_quit(hwnd, instance, limit.saturating_sub(start.elapsed()))
+            } else {
+                hand_over(hwnd, !args.tray)
+            };
+            if let Some(code) = code {
+                return Err(code);
             }
-            if !args.tray {
-                ask_to_show(hwnd);
-            }
-            return Err(0);
         }
         if start.elapsed() >= limit {
             return Err(timeout_code);
@@ -132,37 +143,64 @@ fn find_host(instance: Option<&str>) -> Option<HWND> {
     (!hwnd.is_null()).then_some(hwnd)
 }
 
-fn ask_to_show(hwnd: HWND) {
-    unsafe {
-        // The user started us, so we may bring a window to the front. Pass that right on.
-        AllowSetForegroundWindow(process_of(hwnd));
-        PostMessageW(
-            hwnd,
-            RegisterWindowMessageW(wide(control::MSG_SHOW).as_ptr()),
-            0,
-            0,
-        );
+/// Leaves the work to the running host and returns our exit code, or `None` if it is ending.
+fn hand_over(hwnd: HWND, show: bool) -> Option<u8> {
+    let state = query_state(hwnd)?;
+    if state.state == CoreState::Stopping && state.games == 0 {
+        return None;
     }
+    if show {
+        // The user started us, so we may bring a window to the front. Pass that right on.
+        unsafe { AllowSetForegroundWindow(process_of(hwnd)) };
+        if !post(hwnd, control::MSG_SHOW) {
+            return None;
+        }
+    }
+    Some(0)
 }
 
-/// Waits for the end of the process and returns our exit code.
-fn ask_to_quit(hwnd: HWND, limit: Duration) -> u8 {
-    unsafe {
-        let process = OpenProcess(PROCESS_SYNCHRONIZE, 0, process_of(hwnd));
-        if process.is_null() {
-            return 0; // ended just now
-        }
-        let process = OwnedHandle::from_raw_handle(process);
-        PostMessageW(
+fn query_state(hwnd: HWND) -> Option<Snapshot> {
+    let mut answer = 0;
+    let answered = unsafe {
+        SendMessageTimeoutW(
             hwnd,
-            RegisterWindowMessageW(wide(control::MSG_QUIT).as_ptr()),
+            RegisterWindowMessageW(wide(control::MSG_QUERY).as_ptr()),
+            control::QUERY_SNAPSHOT,
             0,
-            0,
-        );
-        match WaitForSingleObject(process.as_raw_handle(), limit.as_millis() as u32) {
-            WAIT_OBJECT_0 => 0,
-            _ => EXIT_STILL_RUNNING,
-        }
+            SMTO_NORMAL,
+            QUERY_LIMIT_MS,
+            &mut answer,
+        )
+    };
+    if answered == 0 {
+        return None;
+    }
+    Snapshot::from_bytes((answer as u64).to_le_bytes())
+}
+
+/// False if the window is gone or does not take messages from us.
+fn post(hwnd: HWND, name: &str) -> bool {
+    unsafe { PostMessageW(hwnd, RegisterWindowMessageW(wide(name).as_ptr()), 0, 0) != 0 }
+}
+
+/// Waits for the end of the process and returns our exit code. `None` means look again: it was not
+/// asked, or it left a successor behind.
+fn ask_to_quit(hwnd: HWND, instance: Option<&str>, limit: Duration) -> Option<u8> {
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, process_of(hwnd)) };
+    if process.is_null() {
+        return None;
+    }
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    // Without the request its end proves nothing: it may be leaving a parked successor behind.
+    if !post(hwnd, control::MSG_QUIT) {
+        return None;
+    }
+    let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), limit.as_millis() as u32) };
+    match wait {
+        // It had already decided on a successor when we asked. Ask that one, too.
+        WAIT_OBJECT_0 if SuccessorMark::exists(instance) => None,
+        WAIT_OBJECT_0 => Some(0),
+        _ => Some(EXIT_STILL_RUNNING),
     }
 }
 

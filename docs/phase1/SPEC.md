@@ -63,6 +63,7 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+trim-paths = "all"
 ```
 
 `rust-toolchain.toml`: channel `1.101.0`, components `rustfmt`, `clippy`.
@@ -93,6 +94,7 @@ Never set the `RUSTFLAGS` environment variable in CI: it would override this fil
 - *No shared Win32 crate:* it would be a fifth owner's bottleneck. Each crate wraps the few calls it needs.
 - *Edition 2021:* the spike code ports without new `unsafe` lints.
 - *Thin LTO:* relinks took 38 s against 85 s [P], for about 1 MB of size.
+- *Trimmed paths:* panic locations of dependencies otherwise hold the Windows user name of whoever built the program.
 - *`panic = "abort"`:* continuing after a panic beside live Valve code is not safer. Revisit before launching is offered.
 
 ## 4. `fasteam-ipc` (owner 1)
@@ -178,6 +180,7 @@ Bad length, kind, enum value, bool or non-zero byte 3 is `Protocol`. The length 
 ```rust
 pub fn window_class(instance: Option<&str>) -> String; // "fasteam.host" or "fasteam.host.mock-<id>"
 pub fn host_mutex(instance: Option<&str>) -> String;   // "Local\\fasteam-host" or "Local\\fasteam-host-mock-<id>"
+pub fn successor_event(instance: Option<&str>) -> String; // "Local\\fasteam-successor" or "...-mock-<id>"
 pub const MSG_SHOW: &str  = "fasteam.show";   // all three via RegisterWindowMessageW
 pub const MSG_QUIT: &str  = "fasteam.quit";
 pub const MSG_QUERY: &str = "fasteam.query";
@@ -385,7 +388,7 @@ Each tick: `ProcessWatch::poll()` first. If true, start takeover and skip the st
 
 ### 7.4 Startup
 1. Parse arguments, init log, `WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP)`.
-2. Take `control::host_mutex`. If owned: find the window by class. If found, `AllowSetForegroundWindow` for its process, post `fasteam.show` or `fasteam.quit`, and exit. If there is no window, wait up to 10 s for the mutex, then continue or exit 1. An abandoned mutex counts as acquired. `--quit` with nothing running exits 0.
+2. Take `control::host_mutex`. If owned: find the window by class. If found, `AllowSetForegroundWindow` for its process, post `fasteam.show` or `fasteam.quit`, and exit. If there is no window, or a start finds a host that is ending (`QUERY_SNAPSHOT` says `Stopping` with no game, or gets no answer), keep looking for up to 15 s, longer than the watchdog of the old host, then exit 1. A start is so never lost to a host that is going away. An abandoned mutex counts as acquired. `--quit` with nothing running exits 0.
 3. Create a hidden **top-level** window. Message-only windows miss the `TaskbarCreated` broadcast.
 4. Add the tray icon by window and id. Failure is logged as `Warn`; retry on `TaskbarCreated`.
 5. Start `fs-core`: `Site::new`, `repair_stale`, then `open` unless `--parked`. Main creates the `KeyWatch` before `open` and drops it when parked. If `KeyWatch::new` fails, log it and rely on `ProcessWatch`.
@@ -418,8 +421,9 @@ If the core has not answered a Quit within 10 s (neither denied nor `Stopping`),
 **A `step` error** outside quit or takeover: finish like a takeover, but park as `Failed`.
 
 ### 7.7 End of process and relaunch
-After "finished": send `Bye`, give the UI 2 s, then terminate it; remove the icon; destroy the window; release the host mutex. If parking is needed, start our own exe with `--parked=<code>:<detail>`, the same `--mock`, and `--tray` if no UI was open. Then exit normally.
+After "finished": send `Bye`, give the UI 2 s, then terminate it; remove the icon; take any Quit still in the queue, which cancels a parked successor; destroy the window; release the host mutex. If parking is needed, start our own exe with `--parked=<code>:<detail>`, the same `--mock`, and `--tray` if no UI was open. Then exit normally.
 
+- **No gap for `--quit`:** before it releases the mutex, a parking host creates the event `control::successor_event` and then duplicates its handle into the successor, which holds it until it ends. A `--quit` that gets the mutex, or sees the old host end, while the event exists keeps looking and asks the successor.
 - Relaunch uses `CreateProcessW` with `bInheritHandles = FALSE`, so no Valve handle leaks out, and our own folder as current directory.
 - A parked process has never loaded the DLL, does not poll, and never resumes by itself. Steam restarts itself during updates, so only the user's Resume starts the core again. Resume checks for stock Steam as part of `open`.
 
@@ -512,13 +516,13 @@ RAM and commit: the **highest** sample. CPU and wakes: the **lowest** window, be
 ### 9.3 Budgets (`budgets.rs`; 1 MB = 1,048,576 bytes)
 | Scenario | Private | Commit | CPU | Our wakes/s |
 |---|---|---|---|---|
-| mock `tray` | 5 MB | 8 MB | 0.10% | 1.0 loop counter; 5.0 thread switches |
+| mock `tray` | 5 MB | 8 MB | 0.10% | 1.0 loop counter; 5.0 thread switches, all threads |
 | mock `ui-open` | 20 MB | 28 MB | 0.20% | reported |
-| mock `ui-closed` | 6 MB | 9 MB | 0.10% | 1.0 loop counter; 5.0 thread switches |
+| mock `ui-closed` | 6 MB | 9 MB | 0.10% | 1.0 loop counter; 5.0 thread switches, all threads |
 | real `tray` | 100 MB | 150 MB | under 0.5% | 1.0, loop counter only |
 | real `ui-open`, `ui-closed` | 100 MB | 150 MB | reported | reported |
 
-- *Why two wake limits (changed after integration):* the budget is about our own wakeups. The loop counter measures exactly those (0.90/s). Thread switches also count Windows interrupting a thread that is already awake: 1.00 to 1.50/s on the same files, with no extra wakeup, so a 1.0 limit on them failed at random. The 5.0 limit stays as a guard against a thread or timer that the loop counter does not see. Both are always reported.
+- *Why two wake limits (changed after integration):* the budget is about our own wakeups. The loop counter measures exactly those (0.90/s). Thread switches also count Windows interrupting a thread that is already awake: 1.00 to 1.50/s on the same files, with no extra wakeup, so a 1.0 limit on them failed at random. The 5.0 limit stays as a guard against a thread or timer that the loop counter does not see. It counts every thread of our processes, because such a thread may have no `fs-` name; with the mock core all of them are ours. The switches of the named threads alone are held to the same limit. All values are always reported.
 - *Why the real wake gate uses only the loop counter:* `fs-core` also blocks inside Valve's code, and those switches are not ours. They are reported.
 - A unit test asserts every mock budget plus Valve's 40.6 and 97.7 MB stays within 100 and 150 MB. That is a projection. CI output must never present it as a measurement of the product.
 - The mock limits are estimates from a 1.0 / 1.4 MB prototype and a 5.1 / 5.8 MB Slint window [P]. After the first green CI run owner 4 sets them once to measured + 20%. Later increases need a reviewed reason.
@@ -527,7 +531,7 @@ RAM and commit: the **highest** sample. CPU and wakes: the **lowest** window, be
 - `real` refuses with exit 2 if `steam.exe`, `cargo.exe`, `rustc.exe` or `link.exe` runs. It never closes Steam. It exits 2 if `steam.exe` appears during a window.
 - `no-steam`: exit 2 if `HKCU\Software\Valve\Steam` has a `SteamPath`. Otherwise start the shipped `fasteam.exe --tray` without a mock, expect `Parked/NoInstall` within 10 s, quit it, expect 0. CI only.
 - `pe`: x64; GUI subsystem; ASLR, high-entropy VA and DEP set; load-config `DependentLoadFlags` (+0x4E) equals 0x800; every import exists in System32 or is an `api-ms-`/`ext-ms-` set; no `vcruntime*`, `msvcp*` or Valve file; none of the strings `EmptyWorkingSet`, `SetProcessWorkingSetSize`, `LaunchApp`.
-- JSON: `tool_version`, `commit`, `windows_build`, `core`, `trust`, and per scenario `private_mb`, `commit_mb`, `cpu_pct_cycles`, `cpu_pct_times`, `wakes_threads`, `wakes_loop`, `windows[]`, `limits`, `failed[]`. No paths, pids or user names.
+- JSON: `tool_version`, `commit`, `windows_build`, `core`, `trust`, and per scenario `private_mb`, `commit_mb`, `cpu_pct_cycles`, `cpu_pct_times`, `wakes_threads` (named threads), `switches_all` (every thread), `wakes_loop`, `windows[]`, `limits`, `failed[]`. No paths, pids or user names.
 
 ## 10. CI and packaging (owner 4)
 
@@ -549,7 +553,7 @@ RAM and commit: the **highest** sample. CPU and wakes: the **lowest** window, be
 
 **`tools/sign.ps1 -Files <exe[]> [-Thumbprint <hex>] [-NoTimestamp]`:** the thumbprint defaults to `$env:FASTEAM_SIGN_THUMBPRINT`. Empty: print `UNSIGNED`, change nothing, exit 0. Otherwise use `signtool` (newest x64 under the Windows SDK `bin`) with SHA-256 and an RFC 3161 timestamp, then verify. Any failure exits 1. Adding a real certificate later needs only the certificate and this variable in a protected environment.
 
-**`tools/package.ps1 -BinDir <dir> -OutDir <dir>`:** zip `fasteam-0.1.0-x64-unsigned.zip`; `-unsigned` disappears only if both exes carry a valid signature. Exactly four files: `fasteam.exe`, `fasteam-ui.exe`, `README.txt`, `THIRD-PARTY.txt` (name, version, licence and licence text of every shipped dependency). Add `LICENSE` once the owner picks one. Fails above 25 MB or if VERSIONINFO differs from the workspace version. Hashes are made last.
+**`tools/package.ps1 -BinDir <dir> -OutDir <dir>`:** zip `fasteam-0.1.0-x64-unsigned.zip`; `-unsigned` disappears only if both exes carry a valid signature. Exactly four files: `fasteam.exe`, `fasteam-ui.exe`, `README.txt`, `THIRD-PARTY.txt` (name, version, licence and licence text of every shipped dependency, and the notices that the toolchain ships for the Rust standard library). Add `LICENSE` once the owner picks one. Fails above 25 MB, if VERSIONINFO differs from the workspace version, or if a program holds a path below a user folder. Hashes are made last.
 
 **`tools/check-repo.ps1`** fails on:
 - a tracked file that starts with `MZ`, ends in `.dll`, `.exe` or `.dmp`, or has a file name from `docs/phase0/data/valve-files.json`;
@@ -584,6 +588,8 @@ Host and mock tests must use `--mock`, so they are safe while the owner's real S
 - Takeover by process only, and by registry only: the core closes, the parked host appears within 5 s, the registry matches 6.4, and Resume works after the fake Steam has gone.
 - Fake Steam already running at start: parked without `open`.
 - `close_hang=1` and `step_hang_after=N` during takeover: the old process is gone within 7 s and a parked one runs.
+- `step_hang_after=1`: one Quit leaves the process alive and shows the balloon after 10 s; the next Quit ends it with exit 1 and no successor.
+- A start during a slow end takes over afterwards. A Quit during the teardown of a takeover leaves nothing running.
 - `games=1`: Quit is denied and `--quit` returns 3; takeover keeps the core and arms no kill.
 - `refuse=5`: parked as `Refused` with detail 5, in a new process.
 - UI killed: the host stays up and a new UI opens. UI silent or with a wrong build id: terminated, core still ticking.

@@ -21,7 +21,10 @@ fn main() {
     if args.iter().any(|arg| arg == "--link") {
         return play_window(&std::env::var(MODE).unwrap_or_default());
     }
-    let cases: [Case; 5] = [
+    if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {
+        return std::thread::sleep(Duration::from_secs(120));
+    }
+    let cases: [Case; 7] = [
         ("silent_window", || rejected("silent", "ui.mismatch")),
         ("wrong_build", || rejected("wrong-build", "ui.mismatch")),
         ("wrong_build_seen_by_window", || {
@@ -29,6 +32,11 @@ fn main() {
         }),
         ("garbage", || rejected("garbage", "ui.protocol_error")),
         ("deaf_window", deaf_window),
+        ("quit_during_teardown", quit_during_teardown),
+        (
+            "quit_at_any_moment_of_parking",
+            quit_at_any_moment_of_parking,
+        ),
     ];
     let listing = args.iter().any(|arg| arg == "--list");
     let filters: Vec<_> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
@@ -114,4 +122,43 @@ fn deaf_window() {
         mock.host_log_has("ui.hangs").then_some(())
     });
     mock.wait_state("ready", |s| s.state == CoreState::Ready);
+}
+
+/// While the old host waits for a window that ignores its goodbye, nobody reads its messages. A
+/// Quit from that time must still prevent the parked successor.
+fn quit_during_teardown() {
+    let mock = host_with_fake_window("deaf");
+    let host = mock.start_ready(&[]);
+    wait_for("window", LONG, || mock.last_ui_pid());
+    let _steam = mock.start_fake_steam();
+    wait_for("teardown", LONG, || {
+        mock.host_log_has("core.closed").then_some(())
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(host.alive(), "still waits for the window");
+    let quit = mock.start(&["--quit"]);
+    assert_eq!(quit.exit_code(LONG), Some(0));
+    assert_eq!(host.exit_code(LONG), Some(0));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(mock.window().is_none(), "no parked successor is left");
+}
+
+/// The old host is gone and its successor not there yet for a few milliseconds. A `--quit` in that
+/// gap once reported success while the successor came up.
+fn quit_at_any_moment_of_parking() {
+    for delay in (0..200).step_by(8) {
+        let mock = Mock::new(",refuse=5,open_ms=60");
+        let host = mock.start(&["--tray"]);
+        std::thread::sleep(Duration::from_millis(delay));
+        let quit = mock.start(&["--quit"]);
+        assert_eq!(quit.exit_code(LONG), Some(0), "delay {delay}");
+        // A --quit before the host took its mutex rightly finds nothing.
+        let too_early = !mock.host_log_has("host.start");
+        std::thread::sleep(Duration::from_millis(400));
+        if too_early {
+            mock.quit();
+        }
+        assert!(mock.window().is_none(), "left over at delay {delay}");
+        assert!(host.exit_code(LONG).is_some());
+    }
 }

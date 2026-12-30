@@ -142,17 +142,18 @@ fn to_table(core: CoreKind, report: &Report) -> String {
         CoreKind::Mock => "Mock core: our own overhead only, without Valve's code\n".to_owned(),
         CoreKind::Real => "Real core\n".to_owned(),
     };
-    out += "scenario   private MB  commit MB  CPU %   wakes/s threads  wakes/s loop  failed\n";
+    out += "scenario   private MB  commit MB  CPU %   wakes/s loop  switches/s ours  all threads  failed\n";
     for o in &report.outcomes {
         let t = &o.totals;
         out += &format!(
-            "{:<10} {:>10.2} {:>10.2} {:>6.3} {:>16.2} {:>13.2}  {}\n",
+            "{:<10} {:>10.2} {:>10.2} {:>6.3} {:>14.2} {:>16.2} {:>12.2}  {}\n",
             o.scenario.name(),
             t.private_mb,
             t.commit_mb,
             t.cpu_pct_cycles,
-            t.wakes_threads,
             t.wakes_loop,
+            t.wakes_threads,
+            t.switches_all,
             failed_names(o).join(" "),
         );
     }
@@ -169,12 +170,14 @@ fn to_json(core: CoreKind, report: &Report) -> String {
     let totals = |t: &budgets::Totals| {
         format!(
             "\"private_mb\": {:.3}, \"commit_mb\": {:.3}, \"cpu_pct_cycles\": {:.4}, \
-             \"cpu_pct_times\": {:.4}, \"wakes_threads\": {:.3}, \"wakes_loop\": {:.3}",
+             \"cpu_pct_times\": {:.4}, \"wakes_threads\": {:.3}, \"switches_all\": {:.3}, \
+             \"wakes_loop\": {:.3}",
             t.private_mb,
             t.commit_mb,
             t.cpu_pct_cycles,
             t.cpu_pct_times,
             t.wakes_threads,
+            t.switches_all,
             t.wakes_loop
         )
     };
@@ -188,10 +191,9 @@ fn to_json(core: CoreKind, report: &Report) -> String {
                 .iter()
                 .map(|w| {
                     format!(
-                        "        {{ \"seconds\": {:.2}, {}, \"switches_all\": {:.2} }}",
+                        "        {{ \"seconds\": {:.2}, {} }}",
                         w.seconds,
-                        totals(&w.totals),
-                        w.switches_all
+                        totals(&w.totals)
                     )
                 })
                 .collect();
@@ -200,7 +202,7 @@ fn to_json(core: CoreKind, report: &Report) -> String {
             format!(
                 "    \"{}\": {{\n      {},\n      \"windows\": [\n{}\n      ],\n      \
                  \"limits\": {{ \"private_mb\": {}, \"commit_mb\": {}, \"cpu_pct\": {}, \
-                 \"wakes_threads\": {}, \"wakes_loop\": {} }},\n      \"failed\": [{}]\n    }}",
+                 \"wakes_threads\": {}, \"switches_all\": {}, \"wakes_loop\": {} }},\n      \"failed\": [{}]\n    }}",
                 o.scenario.name(),
                 totals(&o.totals),
                 windows.join(",\n"),
@@ -208,6 +210,7 @@ fn to_json(core: CoreKind, report: &Report) -> String {
                 l.commit_mb,
                 limit(l.cpu_pct),
                 limit(l.wakes_threads),
+                limit(l.switches_all),
                 limit(l.wakes_loop),
                 failed.join(", ")
             )

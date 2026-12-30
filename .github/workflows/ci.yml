@@ -120,14 +120,14 @@ jobs:
             ''
             'This is our own overhead only. The mock contains none of Valve''s code, so these are **not** the numbers of the product with Steam loaded.'
             ''
-            '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, threads | Wakes/s, loop | Missed |'
-            '|---|---|---|---|---|---|---|'
+            '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, loop | Switches/s, our threads | Switches/s, all threads | Missed |'
+            '|---|---|---|---|---|---|---|---|'
           )
           foreach ($entry in $result.scenarios.PSObject.Properties) {
             $v = $entry.Value
             $l = $v.limits
             $cells = @($entry.Name)
-            foreach ($pair in @(@($v.private_mb, $l.private_mb), @($v.commit_mb, $l.commit_mb), @($v.cpu_pct_cycles, $l.cpu_pct), @($v.wakes_threads, $l.wakes_threads), @($v.wakes_loop, $l.wakes_loop))) {
+            foreach ($pair in @(@($v.private_mb, $l.private_mb), @($v.commit_mb, $l.commit_mb), @($v.cpu_pct_cycles, $l.cpu_pct), @($v.wakes_loop, $l.wakes_loop), @($v.wakes_threads, $l.wakes_threads), @($v.switches_all, $l.switches_all))) {
               $cells += if ($null -eq $pair[1]) { "$($pair[0])" } else { "$($pair[0]) (max $($pair[1]))" }
             }
             $cells += if ($v.failed.Count -gt 0) { $v.failed -join ', ' } else { 'none' }

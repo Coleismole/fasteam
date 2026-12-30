@@ -197,6 +197,60 @@ fn hanging_step_is_cut_off() {
     mock.quit();
 }
 
+/// Only an explicit second Quit, after the balloon, may end a core that does not answer.
+#[test]
+fn unanswered_quit_is_forced_only_by_a_second_one() {
+    let mock = Mock::new(",step_hang_after=1");
+    let host = mock.start_ready(&["--tray"]);
+    std::thread::sleep(2 * SECOND);
+    let said = |event: &str| mock.host_log_has(event);
+
+    let asked = Instant::now();
+    mock.menu(MENU_QUIT);
+    std::thread::sleep(5 * SECOND);
+    // Impatience is not consent: nothing was said about force yet. It also buys no extra time.
+    mock.menu(MENU_QUIT);
+    std::thread::sleep(3 * SECOND);
+    assert!(host.alive() && !said("host.quit_unanswered"));
+    wait_for("balloon", LONG, || {
+        said("host.quit_unanswered").then_some(())
+    });
+    let waited = asked.elapsed().as_secs();
+    assert!((9..13).contains(&waited), "{waited} s");
+    std::thread::sleep(3 * SECOND);
+    assert!(host.alive() && !said("host.quit_forced"));
+
+    let quit = mock.start(&["--quit"]);
+    assert_eq!(quit.exit_code(LONG), Some(0));
+    assert_eq!(host.exit_code(LONG), Some(1));
+    assert!(said("host.quit_forced") && !said("host.watchdog"));
+    std::thread::sleep(SECOND);
+    assert!(mock.window().is_none() && !said("host.relaunched"));
+    assert_eq!(mock.value("pid"), Some(host.pid), "nobody could clear it");
+
+    let next = mock.start_ready(&["--tray"]);
+    assert!(said("core.repaired"));
+    assert_eq!(mock.value("pid"), Some(next.pid));
+    mock.assert_logs_clean();
+}
+
+#[test]
+fn start_during_a_slow_end_is_not_lost() {
+    let mock = Mock::new(",close_hang=1");
+    let old = mock.start_ready(&["--tray"]);
+    mock.menu(MENU_QUIT);
+    mock.wait_state("stopping", |s| s.state == CoreState::Stopping);
+    let next = [mock.start(&["--tray"]), mock.start(&[])];
+    assert_eq!(old.exit_code(LONG), Some(1));
+    // One of the two takes over, the other hands its request to it.
+    mock.wait_state("ready again", |s| s.state == CoreState::Ready);
+    let host = mock.host().expect("host").pid;
+    assert!(next.iter().any(|p| p.pid == host));
+    let other = next.iter().find(|p| p.pid != host).unwrap();
+    assert_eq!(other.exit_code(LONG), Some(0));
+    mock.wait_ui();
+}
+
 #[test]
 fn a_running_game_blocks_quit_and_takeover() {
     let mock = Mock::new(",games=1");
@@ -204,6 +258,8 @@ fn a_running_game_blocks_quit_and_takeover() {
     let quit = mock.start(&["--quit"]);
     assert_eq!(quit.exit_code(LONG), Some(3));
     assert!(mock.host_log_has("host.quit_denied"));
+    // That was longer than the clock of an unanswered Quit.
+    assert!(!mock.host_log_has("host.quit_unanswered"));
     assert_eq!(mock.snapshot().map(|s| s.state), Some(CoreState::Ready));
 
     let _steam = mock.start_fake_steam();

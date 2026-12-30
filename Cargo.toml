@@ -26,3 +26,5 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+# Panic locations of dependencies would otherwise hold the user name of whoever built this.
+trim-paths = "all"

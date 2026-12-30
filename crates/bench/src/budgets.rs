@@ -70,7 +70,10 @@ pub struct Limits {
     pub private_mb: f64,
     pub commit_mb: f64,
     pub cpu_pct: Option<f64>,
+    /// Switches of our named threads.
     pub wakes_threads: Option<f64>,
+    /// Switches of every thread, so that a thread without a name counts as well.
+    pub switches_all: Option<f64>,
     pub wakes_loop: Option<f64>,
 }
 
@@ -82,8 +85,13 @@ pub struct Totals {
     pub cpu_pct_cycles: f64,
     pub cpu_pct_times: f64,
     pub wakes_threads: f64,
+    pub switches_all: f64,
     pub wakes_loop: f64,
 }
+
+/// Not a wakeup budget, that is the loop counter. Windows also interrupts threads that are awake,
+/// which adds switches. This only catches a thread or timer that the loop counter does not see.
+const MOCK_SWITCHES: f64 = 5.0;
 
 pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
     match (core, scenario) {
@@ -91,7 +99,8 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             private_mb: 5.0,
             commit_mb: 8.0,
             cpu_pct: Some(0.10),
-            wakes_threads: Some(1.0),
+            wakes_threads: Some(MOCK_SWITCHES),
+            switches_all: Some(MOCK_SWITCHES),
             wakes_loop: Some(1.0),
         },
         (CoreKind::Mock, Scenario::UiOpen) => Limits {
@@ -99,13 +108,15 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             commit_mb: 28.0,
             cpu_pct: Some(0.20),
             wakes_threads: None,
+            switches_all: None,
             wakes_loop: None,
         },
         (CoreKind::Mock, Scenario::UiClosed) => Limits {
             private_mb: 6.0,
             commit_mb: 9.0,
             cpu_pct: Some(0.10),
-            wakes_threads: Some(1.0),
+            wakes_threads: Some(MOCK_SWITCHES),
+            switches_all: Some(MOCK_SWITCHES),
             wakes_loop: Some(1.0),
         },
         // fs-core also blocks inside Valve's code. Those switches are not ours, so only the loop
@@ -115,6 +126,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             commit_mb: 150.0,
             cpu_pct: Some(0.5),
             wakes_threads: None,
+            switches_all: None,
             wakes_loop: Some(1.0),
         },
         (CoreKind::Real, Scenario::UiOpen | Scenario::UiClosed) => Limits {
@@ -122,6 +134,7 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             commit_mb: 150.0,
             cpu_pct: None,
             wakes_threads: None,
+            switches_all: None,
             wakes_loop: None,
         },
     }
@@ -141,7 +154,9 @@ pub fn judge(core: CoreKind, limits: &Limits, t: &Totals) -> Vec<Metric> {
         (Metric::Cpu, cpu_over),
         (
             Metric::Wakes,
-            over(t.wakes_threads, limits.wakes_threads) || over(t.wakes_loop, limits.wakes_loop),
+            over(t.wakes_threads, limits.wakes_threads)
+                || over(t.switches_all, limits.switches_all)
+                || over(t.wakes_loop, limits.wakes_loop),
         ),
     ];
     checks
@@ -160,6 +175,7 @@ mod tests {
         cpu_pct_cycles: 0.01,
         cpu_pct_times: 0.0,
         wakes_threads: 0.9,
+        switches_all: 0.9,
         wakes_loop: 0.9,
     };
 
@@ -195,17 +211,37 @@ mod tests {
             }),
             [Metric::Cpu]
         );
-        // Either wake counter is enough.
-        let wakes_threads = 1.05;
-        assert_eq!(
-            judge(Totals {
-                wakes_threads,
-                ..GOOD
-            }),
-            [Metric::Wakes]
-        );
-        let wakes_loop = 1.05;
-        assert_eq!(judge(Totals { wakes_loop, ..GOOD }), [Metric::Wakes]);
+    }
+
+    /// The loop counter is the budget, both switch counters are guards. Any of them is enough.
+    #[test]
+    fn wake_limits() {
+        for scenario in [Scenario::Tray, Scenario::UiClosed] {
+            let l = limits(CoreKind::Mock, scenario);
+            let judge = |wakes_loop, wakes_threads, switches_all| {
+                let t = Totals {
+                    wakes_loop,
+                    wakes_threads,
+                    switches_all,
+                    ..GOOD
+                };
+                judge(CoreKind::Mock, &l, &t)
+            };
+            assert_eq!(judge(0.9, 1.65, 1.75), [], "a healthy build");
+            assert_eq!(judge(1.0, 5.0, 5.0), [], "at the limits");
+            assert_eq!(judge(1.05, 0.9, 0.9), [Metric::Wakes]);
+            assert_eq!(judge(0.9, 5.1, 0.9), [Metric::Wakes]);
+            assert_eq!(judge(0.9, 0.9, 5.1), [Metric::Wakes]);
+        }
+        // With the window open the wakes are only reported.
+        let open = limits(CoreKind::Mock, Scenario::UiOpen);
+        let busy = Totals {
+            wakes_loop: 50.0,
+            wakes_threads: 50.0,
+            switches_all: 50.0,
+            ..GOOD
+        };
+        assert_eq!(super::judge(CoreKind::Mock, &open, &busy), []);
     }
 
     #[test]
@@ -214,6 +250,7 @@ mod tests {
         let at_limit = Totals {
             cpu_pct_cycles: 0.5,
             wakes_threads: 50.0,
+            switches_all: 50.0,
             ..GOOD
         };
         assert_eq!(judge(CoreKind::Real, &tray, &at_limit), [Metric::Cpu]);

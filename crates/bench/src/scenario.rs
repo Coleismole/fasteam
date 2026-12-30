@@ -25,8 +25,6 @@ pub struct Options {
 pub struct Window {
     pub seconds: f64,
     pub totals: Totals,
-    /// All threads of the job, Valve's included. Reported only.
-    pub switches_all: f64,
 }
 
 pub struct Outcome {
@@ -222,9 +220,9 @@ impl Bench {
                 cpu_pct_cycles: used.cpu_pct_cycles,
                 cpu_pct_times: used.cpu_pct_times,
                 wakes_threads: used.wakes_ours,
+                switches_all: used.wakes_all,
                 wakes_loop: loop_wakes as f64 / loop_seconds,
             },
-            switches_all: used.wakes_all,
         })
     }
 }
@@ -261,6 +259,7 @@ fn combine(windows: &[Window]) -> Totals {
         cpu_pct_cycles: min(|t| t.cpu_pct_cycles),
         cpu_pct_times: min(|t| t.cpu_pct_times),
         wakes_threads: min(|t| t.wakes_threads),
+        switches_all: min(|t| t.switches_all),
         wakes_loop: min(|t| t.wakes_loop),
     }
 }
@@ -333,9 +332,9 @@ mod tests {
                 cpu_pct_cycles: cpu,
                 cpu_pct_times: cpu,
                 wakes_threads: wakes,
+                switches_all: wakes + 1.0,
                 wakes_loop: wakes,
             },
-            switches_all: 0.0,
         }
     }
 
@@ -345,6 +344,7 @@ mod tests {
         let t = combine(&windows);
         assert_eq!((t.private_mb, t.commit_mb), (3.0, 6.0));
         assert_eq!((t.cpu_pct_cycles, t.wakes_loop), (0.1, 0.9));
+        assert_eq!((t.wakes_threads, t.switches_all), (0.9, 1.9));
     }
 
     #[test]

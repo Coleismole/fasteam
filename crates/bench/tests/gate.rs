@@ -37,7 +37,7 @@ struct Case {
     says: &'static str,
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
     Case {
         name: "healthy",
         extra: "games=0",
@@ -62,6 +62,14 @@ const CASES: [Case; 8] = [
     Case {
         name: "tick",
         extra: "tick_ms=50",
+        expect_fail: "wakes",
+        exit: 0,
+        says: "expected failure of wakes: was caught",
+    },
+    // A thread without one of our names, and outside the loop counter.
+    Case {
+        name: "stray",
+        extra: "stray_ms=50",
         expect_fail: "wakes",
         exit: 0,
         says: "expected failure of wakes: was caught",
@@ -154,6 +162,13 @@ fn check(case: &Case, dir: &Path) -> Result<(), String> {
     };
     if !expected.contains(&private) {
         return fail(&format!("private_mb is {private}"));
+    }
+    // Only the count of all threads sees that one.
+    if case.name == "stray" {
+        let (named, looped) = (number(&json, "wakes_threads"), number(&json, "wakes_loop"));
+        if named > 5.0 || looped > 1.0 {
+            return fail(&format!("named {named}, loop {looped}"));
+        }
     }
     // The stand-in ticks as the product does, so both ways to count wakes must see about 0.9/s. A
     // busy PC interrupts threads and so adds switches, but it cannot add loops.
@@ -260,6 +275,12 @@ fn host(exe: &Path) {
                 std::hint::spin_loop();
             }
             std::thread::sleep(Duration::from_millis(100 - spin));
+        });
+    }
+    let stray = count("stray_ms") as u64;
+    if stray > 0 {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(stray));
         });
     }
     let die = count("die_ms") as u64;

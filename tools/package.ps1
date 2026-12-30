@@ -90,6 +90,51 @@ function Get-LicenceFiles([string]$Folder) {
     }
 }
 
+# The library is linked statically and brings parts with their own notices. The toolchain has them all in
+# one HTML page: a part about the library itself, then one entry per crate with its licence files.
+# Returns the first part as text, and one object per crate.
+function Read-RustNotices {
+    Push-Location -LiteralPath $root # the pinned toolchain
+    try {
+        $sysroot = & rustc --print sysroot
+        if ($LASTEXITCODE -ne 0) { throw "rustc failed with $LASTEXITCODE." }
+    } finally { Pop-Location }
+    $path = Join-Path $sysroot 'share/doc/rust/COPYRIGHT-library.html'
+    if (-not (Test-Path -LiteralPath $path)) { throw 'The Rust toolchain has no COPYRIGHT-library.html.' }
+    $plain = {
+        param([string]$Html)
+        $text = [Net.WebUtility]::HtmlDecode(($Html -replace '(?s)<!--.*?-->', '' -replace '</?[A-Za-z!][^>]*>', ''))
+        (($text -split "`n" | ForEach-Object { $_.TrimEnd() }) -join "`n") -replace "`n{3,}", "`n`n"
+    }
+    $html = (Read-Text $path)
+    $halves = $html -split '<h2 id="out-of-tree-dependencies">', 2
+    $start = $halves[0].IndexOf('<h2 id="longer-version">')
+    if ($halves.Count -ne 2 -or $start -lt 0) { throw 'COPYRIGHT-library.html has a new layout.' }
+    $own = (((& $plain $halves[0].Substring($start)) -split "`n" | ForEach-Object { $_.Trim() }) -join "`n") -replace "`n{3,}", "`n`n"
+    $crates = @(foreach ($entry in ($halves[1] -split '<h3>' | Select-Object -Skip 1)) {
+            $name = [regex]::Match($entry, '^\W*([A-Za-z0-9_-]+-\d[^<]*)</h3>').Groups[1].Value
+            $licence = [regex]::Match($entry, '<b>License:</b>([^<]*)</p>').Groups[1].Value
+            $authors = [regex]::Match($entry, '<b>Authors:</b>([^<]*)</p>').Groups[1].Value
+            $texts = @([regex]::Matches($entry, '(?s)<pre>(.*?)</pre>') | ForEach-Object { (& $plain $_.Groups[1].Value).Trim("`n") })
+            if (-not $name -or -not $licence) { throw 'COPYRIGHT-library.html has a new layout.' }
+            [pscustomobject]@{ Name = $name; Licence = (& $plain $licence).Trim(); Authors = (& $plain $authors).Trim(); Texts = $texts }
+        })
+    if ($crates.Count -eq 0 -or -not ($crates.Name -like 'rustc-demangle-*')) { throw 'COPYRIGHT-library.html lists too few crates.' }
+    [pscustomobject]@{ Own = $own.Trim(); Crates = $crates }
+}
+
+# Panic locations and debug paths can hold the folder of the person who built the program.
+function Assert-NoUserPath([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $latin1 = [Text.Encoding]::GetEncoding(28591)
+    # Dropping the zeros turns UTF-16 into the same letters.
+    foreach ($text in $latin1.GetString($bytes), $latin1.GetString($bytes).Replace("$([char]0)", '')) {
+        if ($text -match '(?i)[a-z]:[\\/]+Users[\\/]+[^\\/]') {
+            throw "$(Split-Path $Path -Leaf) holds a path below a user folder. Build it with the release profile of this repository."
+        }
+    }
+}
+
 function New-ThirdPartyText {
     $target = 'x86_64-pc-windows-msvc'
     # "normal" without proc macros is what ends up inside the programs.
@@ -134,22 +179,31 @@ function New-ThirdPartyText {
         if ($row.Licence -match '\bMIT\b') {
             $authors = @($row.Package.authors | ForEach-Object { ($_ -replace '\s*<[^>]*>', '').Trim() } | Where-Object { $_ })
             $holder = if ($authors.Count -gt 0) { $authors -join ', ' } else { "the $($row.Package.name) authors" }
-            $text = "MIT License`n`nCopyright (c) $holder`n`n$($mitText -replace "`r", '')"
+            $text = "(No licence file in the package. This text was generated from its metadata.)`n`nMIT License`n`nCopyright (c) $holder`n`n$($mitText -replace "`r", '')"
         } else {
             $text = $donors[$row.Licence]
             if (-not $text) { throw "$($row.Key): no text for licence '$($row.Licence)'." }
         }
         $row.Used = @(& $addText $text)
     }
-    $rust = & $addText "MIT License`n`nCopyright (c) The Rust Project Contributors`n`n$($mitText -replace "`r", '')"
+    $rust = Read-RustNotices
+    $rustTexts = @((& $addText $rust.Own), (& $addText "MIT License`n`nCopyright (c) The Rust Project Contributors`n`n$($mitText -replace "`r", '')"))
 
     $out = New-Object Collections.Generic.List[string]
     $out.Add('Third-party software inside fasteam.exe and fasteam-ui.exe')
     $out.Add('')
     $out.Add('Where a licence says "OR", any one of the choices applies. The numbers name the texts below.')
     $out.Add('')
-    $out.Add("Rust standard library | MIT OR Apache-2.0 | text $rust")
+    $out.Add("Rust standard library | MIT OR Apache-2.0, parts differ, see its first text | text $($rustTexts -join ', ')")
     foreach ($row in $rows) { $out.Add("$($row.Key) | $($row.Licence) | text $($row.Used -join ', ')") }
+    $out.Add('')
+    $out.Add('Packages that the Rust project lists for its standard library, with their authors. Not all of them')
+    $out.Add('are inside these programs.')
+    $out.Add('')
+    foreach ($crate in $rust.Crates) {
+        $used = @($crate.Texts | ForEach-Object { & $addText $_ })
+        $out.Add("$($crate.Name) | $($crate.Licence) | $($crate.Authors) | text $(if ($used.Count -gt 0) { $used -join ', ' } else { 'none listed' })")
+    }
     for ($i = 0; $i -lt $texts.Count; $i++) {
         $out.Add('')
         $out.Add('=' * 80)
@@ -177,6 +231,7 @@ try {
         if ($file -ne "$version.0" -or $product -ne "$version.0") {
             throw "$(Split-Path $source -Leaf): version $file / $product, expected $version.0."
         }
+        Assert-NoUserPath $source
         if ((Get-AuthenticodeSignature -LiteralPath $source).Status -ne 'Valid') { $signed = $false }
     }
     $suffix = if ($signed) { '' } else { '-unsigned' }
