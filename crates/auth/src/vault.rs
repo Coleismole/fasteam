@@ -38,6 +38,8 @@ pub enum Risk {
     Library = 2,
     /// No crash: the session should be gone but could not be deleted.
     SignOut = 3,
+    /// Downloads, updates and everything else that changes games.
+    Content = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +139,7 @@ impl Vault {
             Err(e) if e.kind() == ErrorKind::NotFound => return None,
             Ok(data) if data == [Risk::Library as u8] => Risk::Library,
             Ok(data) if data == [Risk::SignOut as u8] => Risk::SignOut,
+            Ok(data) if data == [Risk::Content as u8] => Risk::Content,
             // Also for a file that makes no sense: something was interrupted, and one more click
             // to sign in is better than a crash at every start.
             _ => Risk::SignIn,
@@ -490,7 +493,7 @@ mod tests {
         let vault = vault(&folder);
         assert_eq!(vault.take_risk(), None);
         vault.clear_risk();
-        for risk in [Risk::SignIn, Risk::Library, Risk::SignOut] {
+        for risk in [Risk::SignIn, Risk::Library, Risk::SignOut, Risk::Content] {
             vault.set_risk(risk);
             assert_eq!(vault.take_risk(), Some(risk));
             assert_eq!(vault.take_risk(), None);
@@ -498,7 +501,7 @@ mod tests {
             vault.clear_risk();
             assert_eq!(vault.take_risk(), None);
         }
-        for odd in [&b""[..], b"\x09", b"\x02\x02"] {
+        for odd in [&b""[..], b"\x05", b"\x09", b"\x02\x02", b"\x04\x04"] {
             write(&vault, RISK_FILE, odd);
             assert_eq!(vault.take_risk(), Some(Risk::SignIn));
         }

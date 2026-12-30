@@ -864,6 +864,8 @@ impl App {
             }
             UiMsg::SignOut => self.sign_out(),
             UiMsg::UseSaved => self.use_saved(),
+            // Nothing to watch or change yet.
+            UiMsg::Watch(_) | UiMsg::Change { .. } => {}
         }
     }
 

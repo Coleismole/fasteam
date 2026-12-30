@@ -146,6 +146,12 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
             *load = None;
             Event::Gap(gap)
         }
+        // Not shown yet.
+        HostMsg::Downloads(_)
+        | HostMsg::Folders(_)
+        | HostMsg::App(_)
+        | HostMsg::RowState { .. }
+        | HostMsg::Done { .. } => return Some(Taken::Part),
         HostMsg::LibStart => {
             *load = Some(Load::default());
             return Some(Taken::Part);

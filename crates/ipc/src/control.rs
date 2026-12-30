@@ -37,6 +37,8 @@ pub const QUERY_WAKES: usize = 0;
 pub const QUERY_SNAPSHOT: usize = 1;
 /// Result: 1 if a complete library was handed to the current window, else 0.
 pub const QUERY_LIBRARY: usize = 2;
+/// Result: 0 no download job, 1 paused or waiting, 2 running.
+pub const QUERY_DOWNLOADS: usize = 3;
 
 #[cfg(test)]
 mod tests {

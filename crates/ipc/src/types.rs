@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::Secret;
+use crate::{Act, AppInfo, Downloads, Folder, Secret, Watch, Why};
 
 /// A byte-sized enum with a fixed log code per variant.
 macro_rules! wire_enum {
@@ -28,6 +28,7 @@ macro_rules! wire_enum {
         }
     };
 }
+pub(crate) use wire_enum;
 
 wire_enum!(CoreState {
     Starting = 0 => "starting",
@@ -69,6 +70,8 @@ wire_enum!(
     Denial {
         GamesRunning = 0 => "games-running",
         NotNow = 1 => "not-now",
+        // A game is being uninstalled.
+        Busy = 2 => "busy",
     }
 );
 
@@ -268,6 +271,22 @@ pub enum HostMsg {
         utc_offset_min: i16,
     },
     LibNone(LibGap),
+    /// This and the next two are complete pictures, so losing or merging one does no harm.
+    Downloads(Downloads),
+    Folders(Vec<Folder>),
+    App(AppInfo),
+    /// New flags for the row of an app. They say nothing about the playtime.
+    RowState {
+        id: u32,
+        flags: u8,
+    },
+    /// The answer to one `Change`. `Why::None` means accepted, not finished.
+    Done {
+        request: u32,
+        app: u32,
+        why: Why,
+        code: u8,
+    },
 }
 
 /// Window to host.
@@ -294,6 +313,15 @@ pub enum UiMsg {
     },
     SignOut,
     UseSaved,
+    Watch(Watch),
+    Change {
+        request: u32,
+        act: Act,
+        /// 0 for `Pause`, `Resume` and `Limit`.
+        app: u32,
+        /// The folder index for `Install`, kbit/s for `Limit`, otherwise 0.
+        arg: u32,
+    },
 }
 
 /// The variant name only: messages carry sign-in data and the list of games.
@@ -310,6 +338,11 @@ impl fmt::Debug for HostMsg {
             HostMsg::Rows(_) => "Rows",
             HostMsg::LibEnd { .. } => "LibEnd",
             HostMsg::LibNone(_) => "LibNone",
+            HostMsg::Downloads(_) => "Downloads",
+            HostMsg::Folders(_) => "Folders",
+            HostMsg::App(_) => "App",
+            HostMsg::RowState { .. } => "RowState",
+            HostMsg::Done { .. } => "Done",
         })
     }
 }
@@ -327,6 +360,8 @@ impl fmt::Debug for UiMsg {
             UiMsg::CancelSignIn { .. } => "CancelSignIn",
             UiMsg::SignOut => "SignOut",
             UiMsg::UseSaved => "UseSaved",
+            UiMsg::Watch(_) => "Watch",
+            UiMsg::Change { .. } => "Change",
         })
     }
 }

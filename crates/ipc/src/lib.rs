@@ -1,15 +1,20 @@
 //! Messages between `fasteam.exe` and `fasteam-ui.exe`, and names shared with the bench.
 #![forbid(unsafe_code)]
 
+mod content;
 pub mod control;
 mod library;
 mod secret;
 mod types;
 mod wire;
 
+pub use content::{
+    Act, AppInfo, Downloads, Entry, Folder, Part, Reach, Run, Step, Watch, Why, CAN_INSTALL,
+    CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
+};
 pub use library::{
     art_path_ok, cover_key, rows, LibraryLoad, LoadBuilder, Row, INSTALLED, INSTALL_KNOWN,
-    MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
+    MINUTES_KNOWN, PARTLY, PLAYED_KNOWN, UPDATE_NEEDED,
 };
 pub use secret::Secret;
 pub use types::{
@@ -20,7 +25,7 @@ pub use types::{
 pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
 
 /// Version of the wire format.
-pub const PROTO: u16 = 2;
+pub const PROTO: u16 = 3;
 
 /// Tells two builds apart, so a host never talks to a window from another build.
 pub const BUILD_ID: u64 = {

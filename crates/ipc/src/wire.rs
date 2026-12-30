@@ -5,10 +5,12 @@ use std::hint::black_box;
 use std::io::{self, ErrorKind, Read, Write};
 use std::ops::RangeInclusive;
 
-use crate::library::{rows, ROW_FIXED};
+use crate::content::{change_ok, cut_path, ALL_CAN};
+use crate::library::{rows, ROW_FIXED, STATE_FLAGS};
 use crate::{
-    AuthView, ByeReason, CodeKind, Denial, HostMsg, LibGap, Note, Secret, Snapshot, Stage, UiMsg,
-    WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
+    Act, AppInfo, AuthView, ByeReason, CodeKind, Denial, Downloads, Entry, Folder, HostMsg, LibGap,
+    Note, Part, Reach, Run, Secret, Snapshot, Stage, Step, UiMsg, Watch, Why, WAY_APP_CODE,
+    WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
 };
 
 pub const MAX_BODY: usize = 4096;
@@ -25,6 +27,11 @@ pub(crate) const HOST_LIB_START: u8 = 0x07;
 pub(crate) const HOST_ROWS: u8 = 0x08;
 pub(crate) const HOST_LIB_END: u8 = 0x09;
 const HOST_LIB_NONE: u8 = 0x0A;
+const HOST_DOWNLOADS: u8 = 0x0B;
+const HOST_FOLDERS: u8 = 0x0C;
+const HOST_APP: u8 = 0x0D;
+const HOST_ROW_STATE: u8 = 0x0E;
+const HOST_DONE: u8 = 0x0F;
 const UI_HELLO: u8 = 0x81;
 const UI_RESUME: u8 = 0x82;
 const UI_QUIT: u8 = 0x83;
@@ -34,6 +41,8 @@ const UI_GUARD_CODE: u8 = 0x86;
 const UI_CANCEL_SIGN_IN: u8 = 0x87;
 const UI_SIGN_OUT: u8 = 0x88;
 const UI_USE_SAVED: u8 = 0x89;
+const UI_WATCH: u8 = 0x8A;
+const UI_CHANGE: u8 = 0x8B;
 
 // Longest texts in bytes.
 const MAX_URL: usize = 200;
@@ -41,6 +50,14 @@ const MAX_HINT: usize = 64;
 const MAX_ACCOUNT: usize = 64;
 const MAX_PASSWORD: usize = 245;
 const MAX_CODE: usize = 16;
+const MAX_FOLDER_PATH: usize = 120;
+const MAX_APP_PATH: usize = 255;
+
+const MAX_ENTRIES: usize = 32;
+const ENTRY: usize = 25;
+const MAX_FOLDERS: usize = 26;
+/// A folder without its path.
+const FOLDER_FIXED: usize = 20;
 
 const ALL_WAYS: u8 = WAY_EMAIL_CODE | WAY_APP_CODE | WAY_PHONE | WAY_EMAIL_LINK;
 
@@ -101,7 +118,11 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         HOST_DENIED | HOST_BYE | HOST_LIB_NONE => Some(1..=1),
         HOST_AUTH => Some(17..=17 + MAX_URL + MAX_HINT + MAX_ACCOUNT),
         HOST_ROWS => Some(ROW_FIXED..=MAX_BODY),
-        HOST_LIB_END => Some(10..=10),
+        HOST_LIB_END | HOST_DONE => Some(10..=10),
+        HOST_DOWNLOADS => Some(12..=12 + MAX_ENTRIES * ENTRY),
+        HOST_FOLDERS => Some(1..=1 + MAX_FOLDERS * (FOLDER_FIXED + MAX_FOLDER_PATH)),
+        HOST_APP => Some(24..=24 + MAX_APP_PATH),
+        HOST_ROW_STATE => Some(5..=5),
         _ => None,
     }
 }
@@ -113,6 +134,8 @@ fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         UI_START_PASSWORD => Some(4..=2 + MAX_ACCOUNT + MAX_PASSWORD),
         UI_GUARD_CODE => Some(7..=6 + MAX_CODE),
         UI_CANCEL_SIGN_IN => Some(4..=4),
+        UI_WATCH => Some(5..=5),
+        UI_CHANGE => Some(13..=13),
         _ => None,
     }
 }
@@ -169,6 +192,58 @@ fn encode_host(f: &mut Frame, m: &HostMsg) -> Option<()> {
             f.kind(HOST_LIB_NONE);
             f.put(&[*gap as u8])
         }
+        HostMsg::Downloads(downloads) => {
+            f.kind(HOST_DOWNLOADS);
+            let Downloads {
+                reach, run, held, ..
+            } = downloads;
+            f.put(&[*reach as u8, *run as u8, *held as u8])?;
+            f.put(&downloads.rate.to_le_bytes())?;
+            f.put(&downloads.limit_kbps.to_le_bytes())?;
+            f.put(&[u8::try_from(downloads.entries.len()).ok()?])?;
+            downloads.entries.iter().try_for_each(|entry| {
+                f.put(&entry.id.to_le_bytes())?;
+                f.put(&[entry.act as u8, entry.step as u8, entry.part as u8])?;
+                f.put(&[entry.why as u8, entry.code])?;
+                f.put(&entry.done.to_le_bytes())?;
+                f.put(&entry.total.to_le_bytes())
+            })
+        }
+        HostMsg::Folders(folders) => {
+            f.kind(HOST_FOLDERS);
+            f.put(&[u8::try_from(folders.len()).ok()?])?;
+            folders.iter().try_for_each(|folder| {
+                f.put(&folder.index.to_le_bytes())?;
+                f.put(&[folder.usable as u8])?;
+                f.put(&folder.free.to_le_bytes())?;
+                f.put(&folder.total.to_le_bytes())?;
+                f.put_str8(cut_path(&folder.path, MAX_FOLDER_PATH).as_bytes())
+            })
+        }
+        HostMsg::App(app) => {
+            f.kind(HOST_APP);
+            f.put(&app.id.to_le_bytes())?;
+            f.put(&[app.flags, app.can, app.why as u8])?;
+            f.put(&app.needed.to_le_bytes())?;
+            f.put(&app.on_disk.to_le_bytes())?;
+            f.put_str8(cut_path(&app.path, MAX_APP_PATH).as_bytes())
+        }
+        HostMsg::RowState { id, flags } => {
+            f.kind(HOST_ROW_STATE);
+            f.put(&id.to_le_bytes())?;
+            f.put(&[*flags])
+        }
+        HostMsg::Done {
+            request,
+            app,
+            why,
+            code,
+        } => {
+            f.kind(HOST_DONE);
+            f.put(&request.to_le_bytes())?;
+            f.put(&app.to_le_bytes())?;
+            f.put(&[*why as u8, *code])
+        }
     }
 }
 
@@ -203,6 +278,28 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
         }
         UiMsg::SignOut => f.kind(UI_SIGN_OUT),
         UiMsg::UseSaved => f.kind(UI_USE_SAVED),
+        UiMsg::Watch(watch) => {
+            f.kind(UI_WATCH);
+            let (what, app) = match *watch {
+                Watch::Nothing => (0, 0),
+                Watch::Downloads => (1, 0),
+                Watch::App(app) => (2, app),
+            };
+            f.put(&[what])?;
+            f.put(&app.to_le_bytes())
+        }
+        UiMsg::Change {
+            request,
+            act,
+            app,
+            arg,
+        } => {
+            f.kind(UI_CHANGE);
+            f.put(&request.to_le_bytes())?;
+            f.put(&[*act as u8])?;
+            f.put(&app.to_le_bytes())?;
+            f.put(&arg.to_le_bytes())
+        }
     }
 }
 
@@ -223,7 +320,7 @@ fn decode_host(kind: u8, body: &[u8]) -> Option<HostMsg> {
             stage: Stage::from_u8(f.u8()?)?,
             note: Note::from_u8(f.u8()?)?,
             code: f.i32()?,
-            ways: f.u8().filter(|ways| ways & !ALL_WAYS == 0)?,
+            ways: f.bits(ALL_WAYS)?,
             seen: f.bool()?,
             expires_days: f.i16()?,
             url: f.str8(0..=MAX_URL).filter(|url| url.is_ascii())?.to_owned(),
@@ -242,6 +339,53 @@ fn decode_host(kind: u8, body: &[u8]) -> Option<HostMsg> {
             utc_offset_min: f.i16()?,
         },
         HOST_LIB_NONE => HostMsg::LibNone(LibGap::from_u8(f.u8()?)?),
+        HOST_DOWNLOADS => HostMsg::Downloads(Downloads {
+            reach: Reach::from_u8(f.u8()?)?,
+            run: Run::from_u8(f.u8()?)?,
+            held: f.bool()?,
+            rate: f.u32()?,
+            limit_kbps: f.u32()?,
+            entries: f.list(MAX_ENTRIES, |f| {
+                Some(Entry {
+                    id: f.u32()?,
+                    act: Act::from_u8(f.u8()?)?,
+                    step: Step::from_u8(f.u8()?)?,
+                    part: Part::from_u8(f.u8()?)?,
+                    why: Why::from_u8(f.u8()?)?,
+                    code: f.u8()?,
+                    done: f.u64()?,
+                    total: f.u64()?,
+                })
+            })?,
+        }),
+        HOST_FOLDERS => HostMsg::Folders(f.list(MAX_FOLDERS, |f| {
+            Some(Folder {
+                index: f.u16()?,
+                usable: f.bool()?,
+                free: f.u64()?,
+                total: f.u64()?,
+                path: f.str8(0..=MAX_FOLDER_PATH)?.to_owned(),
+            })
+        })?),
+        HOST_APP => HostMsg::App(AppInfo {
+            id: f.u32()?,
+            flags: f.bits(STATE_FLAGS)?,
+            can: f.bits(ALL_CAN)?,
+            why: Why::from_u8(f.u8()?)?,
+            needed: f.u64()?,
+            on_disk: f.u64()?,
+            path: f.str8(0..=MAX_APP_PATH)?.to_owned(),
+        }),
+        HOST_ROW_STATE => HostMsg::RowState {
+            id: f.u32()?,
+            flags: f.bits(STATE_FLAGS)?,
+        },
+        HOST_DONE => HostMsg::Done {
+            request: f.u32()?,
+            app: f.u32()?,
+            why: Why::from_u8(f.u8()?)?,
+            code: f.u8()?,
+        },
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -269,6 +413,23 @@ fn decode_ui(kind: u8, body: &[u8]) -> Option<UiMsg> {
         UI_CANCEL_SIGN_IN => UiMsg::CancelSignIn { attempt: f.u32()? },
         UI_SIGN_OUT => UiMsg::SignOut,
         UI_USE_SAVED => UiMsg::UseSaved,
+        UI_WATCH => UiMsg::Watch(match (f.u8()?, f.u32()?) {
+            (0, 0) => Watch::Nothing,
+            (1, 0) => Watch::Downloads,
+            (2, app) => Watch::App(app),
+            _ => return None,
+        }),
+        UI_CHANGE => {
+            let request = f.u32()?;
+            let act = Act::from_u8(f.u8()?)?;
+            let (app, arg) = (f.u32()?, f.u32()?);
+            change_ok(act, app, arg).then_some(UiMsg::Change {
+                request,
+                act,
+                app,
+                arg,
+            })?
+        }
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -323,6 +484,17 @@ impl<'a> Fields<'a> {
             1 => Some(true),
             _ => None,
         }
+    }
+
+    /// A byte in which no other bits than these are set.
+    pub fn bits(&mut self, allowed: u8) -> Option<u8> {
+        self.u8().filter(|bits| bits & !allowed == 0)
+    }
+
+    /// A count byte, then that many items.
+    fn list<T>(&mut self, max: usize, item: impl Fn(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let count = usize::from(self.u8()?);
+        (count <= max).then(|| (0..count).map(|_| item(self)).collect())?
     }
 
     pub fn text(&mut self, len: usize) -> Option<&'a str> {

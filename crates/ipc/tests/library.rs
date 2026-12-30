@@ -84,7 +84,7 @@ fn rows_never_span_two_frames_and_keep_their_order() {
         .map(|n| Row {
             id: n.wrapping_mul(0x9E37_79B9),
             kind: kinds[n as usize % 5],
-            flags: n as u8 & 31,
+            flags: n as u8 & 63,
             minutes: n * 3,
             last_played: u32::MAX - n,
             art_time: n << 7,
@@ -165,7 +165,7 @@ fn what_does_not_fit_is_cut_or_dropped() {
         assert!(row.art.is_empty())
     });
     first(&Row { flags: 0xFF, ..ROW }, &|row| {
-        assert_eq!(row.flags, 31)
+        assert_eq!(row.flags, 63)
     });
 }
 
@@ -181,7 +181,7 @@ fn rows_cut_at_every_byte_are_malformed() {
         }
     }
     // The last row is bad, so not even the first one is returned.
-    for (at, value) in [(4, 5), (5, 32), (18, 200), (19, 6), (20, 0xFF)] {
+    for (at, value) in [(4, 5), (5, 64), (18, 200), (19, 6), (20, 0xFF)] {
         let mut body = body.clone();
         body[2 * one.len() + at] = value;
         assert!(rows(&body).is_none(), "byte {at}");

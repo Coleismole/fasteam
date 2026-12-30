@@ -12,7 +12,11 @@ pub const UPDATE_NEEDED: u8 = 2;
 pub const INSTALL_KNOWN: u8 = 4;
 pub const MINUTES_KNOWN: u8 = 8;
 pub const PLAYED_KNOWN: u8 = 16;
-const ALL_FLAGS: u8 = INSTALLED | UPDATE_NEEDED | INSTALL_KNOWN | MINUTES_KNOWN | PLAYED_KNOWN;
+/// An install that was begun and not finished.
+pub const PARTLY: u8 = 32;
+/// The flags that also come alone, after a change of the app.
+pub(crate) const STATE_FLAGS: u8 = INSTALLED | UPDATE_NEEDED | INSTALL_KNOWN | PARTLY;
+const ALL_FLAGS: u8 = STATE_FLAGS | MINUTES_KNOWN | PLAYED_KNOWN;
 
 const MAX_ROWS: u32 = 20_000;
 const MAX_LOAD: usize = 4 * 1024 * 1024;
@@ -132,7 +136,7 @@ pub fn rows(body: &[u8]) -> Option<impl Iterator<Item = Row<'_>>> {
 fn next_row<'a>(f: &mut Fields<'a>) -> Option<Row<'a>> {
     let id = f.u32()?;
     let kind = Kind::from_u8(f.u8()?)?;
-    let flags = f.u8().filter(|flags| flags & !ALL_FLAGS == 0)?;
+    let flags = f.bits(ALL_FLAGS)?;
     let minutes = f.u32()?;
     let last_played = f.u32()?;
     let art_time = f.u32()?;
