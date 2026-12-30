@@ -33,8 +33,8 @@ Results are in [docs/phase0/REPORT.md](docs/phase0/REPORT.md) and [docs/phase1/R
 | `logs` | Events and error numbers. No names, ids, games or addresses | The oldest part, above 1 MB per program |
 
 The encryption protects the file from other users and on a stolen disk. It does not protect against malware that runs
-as you. Valve's core keeps its own files in the Steam folder, as with stock Steam. Whether it keeps a copy of the sign-in
-there has not been tested yet.
+as you. Valve's core keeps its own files in the Steam folder, as with stock Steam. It also keeps a copy of the
+sign-in there. In our test, stock Steam then used the sign-in made for fasteam in place of its own.
 
 **Sent by fasteam**, only over HTTPS and only to Valve:
 
@@ -45,8 +45,9 @@ there has not been tested yet.
 
 Valve's core also has its own connection to Steam, as always. There is no telemetry and no server of ours.
 
-**Signing out** deletes the sign-in on this PC. It does not yet remove the device from your account. To do that, open
-Steam Guard in Steam and remove "fasteam".
+**Signing out** deletes the sign-in on this PC. It does not remove the device "fasteam" from your
+account, and Steam on this PC may still use the same sign-in. If you remove the device in Steam Guard, Steam may ask you to
+sign in again.
 
 ## What is here
 

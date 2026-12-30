@@ -1,10 +1,10 @@
 # Phase 2 report: sign-in, library and covers
 
-**In progress.** Live tests L-1 to L-4 are done, L-5 to L-10 are not. Contract: [SPEC.md](SPEC.md).
+**In progress.** Live tests L-1 to L-4 are done. L-5 has run, with open points. L-6 to L-10 are not done. Contract: [SPEC.md](SPEC.md).
 
 ## Live tests
 
-2026-12-30, Phase 0 PC, Steam client 1797911173, stock Steam closed. L-1 to L-3 signed out with commit 857b243, L-4 with fd73356. One run each.
+2026-12-30, Phase 0 PC, Steam client 1797911173, stock Steam closed. L-1 to L-3 signed out with commit 857b243, L-4 and L-5 with fd73356. One run each.
 
 | # | Result |
 |---|---|
@@ -12,9 +12,15 @@
 | L-2 | Passed, all budgets kept. Numbers below |
 | L-3 | Passed. Valve accepted our user agent. A new code came every 20 to 21 s (three seen). 15 calls, all HTTP 200 and result 1. Cancel worked, and nothing was stored |
 | L-4 | Passed. The core was signed in 0.8 s after the approval reached fasteam. `client` audience: yes. The saved sign-in is valid for 211 days. `BHasCachedCredentials`: yes before, yes after sign-in, yes after Quit. Log-off took 0.25 s. Stock Steam then signed in by itself with the same account |
+| L-5 | Ran without a crash, `overrun` or game update. Signed in from the saved sign-in in 0.5 s. Two readings took 1.38 s and 1.28 s. Of all entries: name 98%, type 98%. Of the listed ones: playtime 100%, last played 22% (0 also means never), art hashed 14%, plain 56%, refused 0%. 8 covers loaded, none failed. `GetNumInstalledApps` equal: **no**. The owner's comparison of three games is still open |
 
-- **L-4 does not show whether the core keeps a copy of our token.** Stock Steam already had a saved sign-in for this account,
-  so the answer was yes from the start. The sign-out text and `REVOKE_ON_SIGN_OUT = false` stay as they are.
+- **The core keeps our token, and stock Steam then uses it in place of its own.** Steam's connection log shows it: from L-4 on,
+  each sign-in of stock Steam used the token issued at the moment of our QR sign-in. `BHasCachedCredentials` could not show
+  this, because it was yes from the start. So a revoke, or removing the device "fasteam", would probably sign stock Steam out.
+  `REVOKE_ON_SIGN_OUT` stays false, and the sign-out text and the README now warn about it.
+- **Open from L-5:** the reading takes longer than 1 s, so the fallback of SPEC 7.7 applies. The installed total differs.
+  Possible reasons, not confirmed: installed apps that the account does not own itself (family sharing) and Steam's
+  redistributables, which the list of owned apps does not contain. About 30% of the listed entries have no art value.
 - An earlier try of L-4 ended without a scan after 7 minutes. All polls were answered without an error, Cancel worked, and
   nothing was stored.
 
@@ -28,6 +34,18 @@ Raw data: [`data/bench-real.json`](data/bench-real.json) and [`data/window-effec
 | **Tray** (5 min settle, 5 min window) | **30.8 MB** | 86.0 MB | **0.22** | **0.91** | 75 |
 | Window open | 35.9 MB | 91.8 MB | 0.20 | 0.92 | 75 |
 | Window closed again after 11 openings | 30.7 MB | 85.8 MB | 0.21 | 0.90 | 75 |
+
+## Memory, signed in with a real library
+
+One look each in L-5, not a benchmark. L-6 measures this properly.
+
+| State | Private working set |
+|---|---|
+| Tray, before the library was read | 39.8 MB |
+| Library open | 48.7 MB |
+| Window closed again | 41.3 MB |
+
+## The busier core
 
 **The busier core of Phase 1 did not come back.** Phase 1 measured 0.62% CPU and 208 switches/s with the window open. Now
 two separate measurements gave 0.20% and 0.21% with 75 switches/s, the same as in the tray. A minimised window, a window of

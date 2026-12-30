@@ -26,8 +26,9 @@ pub const UNAVAILABLE: &str = "The library cannot be read with this Steam versio
 pub const CONNECTION_LOST: &str = "Connection lost. Steam is trying again.";
 pub const WAITING: &str = "Not connected to Steam.";
 pub const TRIES_AGAIN: &str = "fasteam tries again from time to time.";
-pub const SIGNED_OUT_HERE: &str = "You are signed out here. To remove the device from your \
-     account, open Steam Guard in Steam and remove 'fasteam'.";
+pub const SIGNED_OUT_HERE: &str = "You are signed out here. Steam on this PC may still use \
+     the same sign-in. If you remove the device 'fasteam' in Steam Guard, Steam may ask you to \
+     sign in again.";
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
 pub const CONNECTED: &str = "Connected to Steam.";

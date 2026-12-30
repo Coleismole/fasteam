@@ -523,7 +523,7 @@ Parked Refused with code 9: "Steam's files could not be verified. Start Steam on
 ### 9.3 Account tab
 "Signed in as <account>", connection state, core and trust text, **Sign out**, **Quit**, "Closing this window keeps fasteam running in the tray." In the last 14 days: "You will have to sign in again in N days."
 Warning, always visible: **"Quit fasteam before you play. Cloud saves have not been tested with it."**
-Sign out asks inside the page: "Sign out of fasteam on this PC?" with **Sign out** and **Cancel**, focus on Cancel. While revoke is off, then show: "You are signed out here. To remove the device from your account, open Steam Guard in Steam and remove 'fasteam'."
+Sign out asks inside the page: "Sign out of fasteam on this PC?" with **Sign out** and **Cancel**, focus on Cancel. While revoke is off, then show: "You are signed out here. Steam on this PC may still use the same sign-in. If you remove the device 'fasteam' in Steam Guard, Steam may ask you to sign in again." *Why:* after L-4, stock Steam signed in with our token.
 
 ### 9.4 Library
 - One virtualised `ListView`, rows 96 px high: cover 60 x 90, name (two lines, then "..."), state, playtime, last played. No grid. *Why:* measured in a scratch window, the grid needed about three times the memory and 1.7 times the scrolling CPU.
