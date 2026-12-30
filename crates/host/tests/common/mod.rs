@@ -6,6 +6,8 @@
 #![allow(dead_code)] // each test program uses a part of this
 #![allow(clippy::print_stderr)] // logs of a failed test
 
+pub mod window;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::mem::{size_of, size_of_val, zeroed};

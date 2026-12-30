@@ -34,6 +34,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::account::{Account, CoreAuth};
 use crate::args::{self, Args};
 use crate::core_thread::{self, End, Setup, Shared, SiteResult};
+use crate::desk::Change;
 use crate::library::LoadResult;
 use crate::sign_in::{self, SignIn};
 use crate::spawn::{self, wide, SuccessorMark};
@@ -58,6 +59,7 @@ const UI_BYE_LIMIT: Duration = Duration::from_secs(2);
 const UI_EXIT_MISMATCH: u32 = 4;
 
 const TEXT_GAME_RUNNING: &str = "A game is running. Close it first, then quit.";
+const TEXT_UNINSTALLING: &str = "A game is being uninstalled. Quit when it has finished.";
 const TEXT_NOT_RESPONDING: &str =
     "The Steam core is not responding. Choose Quit again to force it. \
      A running game may stop working.";
@@ -70,6 +72,12 @@ static WAKES: AtomicU32 = AtomicU32::new(0);
 static LIBRARY_SENT: AtomicBool = AtomicBool::new(false);
 static SHARED: OnceLock<Shared> = OnceLock::new();
 static IDS: OnceLock<MessageIds> = OnceLock::new();
+
+/// For the live tests.
+#[cfg(feature = "attended")]
+pub fn wakes() -> u32 {
+    WAKES.load(SeqCst)
+}
 
 thread_local! {
     /// Borrowed while a message is handled. The window procedure can be entered again meanwhile.
@@ -134,13 +142,14 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         vault: data_dir(instance.as_deref()).map(Vault::new),
         no_library: args.no_library,
         revoke_only: args.revoke_only,
+        content_test: args.content_test,
     };
     core_thread::start(shared, hwnd, setup)?;
 
     let snapshot = shared.snapshot();
     let mut app = App {
         hwnd,
-        tray: Tray::new(hwnd, args.mock.is_some(), &snapshot, false),
+        tray: Tray::new(hwnd, args.mock.is_some(), &snapshot),
         instance,
         shared,
         snapshot,
@@ -315,6 +324,11 @@ fn asks_to_quit(ids: &MessageIds, msg: u32, w: WPARAM) -> bool {
     msg == WM_CLOSE || msg == ids.quit || (msg == WM_COMMAND && w & 0xffff == tray::QUIT)
 }
 
+/// The LPARAM of the two messages that something was denied.
+fn denial(value: LPARAM) -> Denial {
+    Denial::from_u8(value as u8).unwrap_or(Denial::GamesRunning)
+}
+
 fn low_word(value: LPARAM) -> u32 {
     value as u32 & 0xffff
 }
@@ -329,6 +343,7 @@ fn query(what: WPARAM) -> LRESULT {
         }
         control::QUERY_SNAPSHOT => u64::from_le_bytes(shared.snapshot().to_bytes()),
         control::QUERY_LIBRARY => LIBRARY_SENT.load(SeqCst).into(),
+        control::QUERY_DOWNLOADS => shared.downloads.load(SeqCst).into(),
         _ => 0,
     };
     answer as LRESULT
@@ -375,12 +390,13 @@ impl App {
             WM_UI => self.ui_messages(),
             core_thread::WM_CORE => match w {
                 core_thread::CHANGED => self.core_changed(),
-                core_thread::DENIED => self.quit_denied(),
+                core_thread::DENIED => self.quit_denied(denial(l)),
                 core_thread::AUTH_CHANGED => self.auth_changed(),
                 core_thread::LIBRARY_READY => self.library_ready(),
                 core_thread::SIGN_OUT_DENIED => {
-                    self.send_ui(HostMsg::Denied(Denial::GamesRunning));
+                    self.send_ui(HostMsg::Denied(denial(l)));
                 }
+                core_thread::CONTENT_CHANGED => self.content_changed(),
                 core_thread::FINISHED => {
                     self.finished = true;
                     // An open menu would keep us in its own message loop.
@@ -484,12 +500,16 @@ impl App {
         }
     }
 
-    fn quit_denied(&mut self) {
-        log!(Info, "host.quit_denied");
+    fn quit_denied(&mut self, why: Denial) {
+        log!(Info, "host.quit_denied", why = Code(why.code()));
         self.quit_answered();
         self.quit_wanted = false;
-        self.tray.balloon(TEXT_GAME_RUNNING, false);
-        self.send_ui(HostMsg::Denied(Denial::GamesRunning));
+        let text = match why {
+            Denial::Busy => TEXT_UNINSTALLING,
+            _ => TEXT_GAME_RUNNING,
+        };
+        self.tray.balloon(text, false);
+        self.send_ui(HostMsg::Denied(why));
     }
 
     fn resume(&mut self) {
@@ -519,7 +539,8 @@ impl App {
 
     fn show_tip(&mut self) {
         let signed_in = self.account.core().is_in();
-        self.tray.update(&self.snapshot, signed_in);
+        let downloads = self.shared.downloads.load(SeqCst);
+        self.tray.update(&self.snapshot, signed_in, downloads);
     }
 
     fn auth_changed(&mut self) {
@@ -682,6 +703,28 @@ impl App {
         }
     }
 
+    // --- Downloads ---
+
+    fn content_changed(&mut self) {
+        self.show_tip();
+        if self.shared.announce() {
+            self.send(Outgoing::Content);
+        }
+    }
+
+    fn change(&mut self, change: Change) {
+        // The core thread does all other checks and answers. This one is lost if nobody works.
+        if let Err(why) = self.shared.change(change) {
+            log!(
+                Warn,
+                "dl.refused",
+                act = Code(change.act.code()),
+                why = Code(why.code())
+            );
+            self.content_changed();
+        }
+    }
+
     // --- Watchdog ---
 
     /// Does not extend a running clock.
@@ -752,7 +795,7 @@ impl App {
             }
             self.ui_exited();
         }
-        match UiLink::open(self.hwnd, self.instance.as_deref()) {
+        match UiLink::open(self.hwnd, self.instance.as_deref(), self.shared) {
             Ok(link) => {
                 unsafe {
                     AllowSetForegroundWindow(link.pid);
@@ -788,6 +831,7 @@ impl App {
         unsafe { KillTimer(self.hwnd, TIMER_REFRESH) };
         let link = self.link.take();
         self.stop_library();
+        self.shared.close_window();
         self.cancel_attempt();
         // The next window must not name the error of an attempt that it knows nothing about.
         self.account.clear_attempt();
@@ -796,6 +840,7 @@ impl App {
 
     /// Replaces a window that has seen a password by a new process, as its memory cannot be wiped.
     fn refresh_window(&mut self) {
+        self.shared.close_window();
         self.send_ui(HostMsg::Bye(ByeReason::Refresh));
         if let Some(link) = &mut self.link {
             log!(Info, "ui.refresh");
@@ -829,6 +874,7 @@ impl App {
                     }
                     self.send_state();
                     self.show_account();
+                    self.shared.open_window();
                 }
                 Incoming::Msg(msg) if greeted => self.request(msg),
                 Incoming::Msg(_) | Incoming::Broken => self.protocol_error(),
@@ -864,8 +910,18 @@ impl App {
             }
             UiMsg::SignOut => self.sign_out(),
             UiMsg::UseSaved => self.use_saved(),
-            // Nothing to watch or change yet.
-            UiMsg::Watch(_) | UiMsg::Change { .. } => {}
+            UiMsg::Watch(what) => self.shared.watch(what),
+            UiMsg::Change {
+                request,
+                act,
+                app,
+                arg,
+            } => self.change(Change {
+                request,
+                act,
+                app,
+                arg,
+            }),
         }
     }
 

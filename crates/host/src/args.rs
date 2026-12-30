@@ -6,6 +6,7 @@ use fasteam_core::{MockSpec, Mode};
 use fasteam_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
+const CONTENT_TEST: &str = "--content-test";
 const REVOKE_ONLY: &str = "--revoke-only";
 
 #[derive(Default)]
@@ -23,6 +24,34 @@ pub struct Args {
     /// Ask Valve to forget the saved sign-in, but keep it here and do not use it. Only for the live
     /// tests, and never passed on to a successor.
     pub revoke_only: bool,
+    /// Run one of the scripts for downloads. Only for the live tests, never passed on either.
+    pub content_test: Option<ContentTest>,
+}
+
+/// The live tests of downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentTest {
+    Read,
+    Hold,
+    Cycle,
+    Stop,
+    /// `Stop`, but stock Steam is started instead of a Quit.
+    Takeover,
+    Clean,
+}
+
+impl ContentTest {
+    fn from_name(name: &str) -> Result<Self, ()> {
+        Ok(match name {
+            "read" => Self::Read,
+            "hold" => Self::Hold,
+            "cycle" => Self::Cycle,
+            "stop" => Self::Stop,
+            "takeover" => Self::Takeover,
+            "clean" => Self::Clean,
+            _ => return Err(()),
+        })
+    }
 }
 
 pub struct Mock {
@@ -42,6 +71,11 @@ impl Args {
                 None if arg == "--version" => out.version = true,
                 None if cfg!(feature = "attended") && arg == NO_LIBRARY => out.no_library = true,
                 None if cfg!(feature = "attended") && arg == REVOKE_ONLY => out.revoke_only = true,
+                Some((CONTENT_TEST, name))
+                    if cfg!(feature = "attended") && out.content_test.is_none() =>
+                {
+                    out.content_test = Some(ContentTest::from_name(name)?);
+                }
                 Some(("--parked", value)) if out.parked.is_none() => {
                     out.parked = Some(parse_parked(value)?);
                 }
@@ -125,6 +159,20 @@ mod tests {
         assert_eq!(args, attended);
         let args = parse(&[REVOKE_ONLY]).map(|args| args.revoke_only);
         assert_eq!(args, attended);
+        for (name, test) in [
+            ("read", ContentTest::Read),
+            ("hold", ContentTest::Hold),
+            ("cycle", ContentTest::Cycle),
+            ("stop", ContentTest::Stop),
+            ("takeover", ContentTest::Takeover),
+            ("clean", ContentTest::Clean),
+        ] {
+            let args = parse(&[&format!("{CONTENT_TEST}={name}")]);
+            let args = args.map(|args| args.content_test == Some(test));
+            assert_eq!(args, attended);
+        }
+        assert!(parse(&[CONTENT_TEST]).is_err());
+        assert!(parse(&[&format!("{CONTENT_TEST}=all")]).is_err());
     }
 
     #[test]

@@ -8,8 +8,17 @@ use std::time::{Duration, Instant};
 
 use fasteam_ipc::Reach;
 
-/// Bit of the install state: the core works on this app right now.
-const RUNNING: u32 = 0x100;
+// Bits of the install state.
+pub const UPDATE_REQUIRED: u32 = 2;
+pub const INSTALLED: u32 = 4;
+pub const SHARED_ONLY: u32 = 0x40;
+/// The core works on this app right now.
+pub const RUNNING: u32 = 0x100;
+pub const STARTED: u32 = 0x400;
+pub const UNINSTALLING: u32 = 0x800;
+
+/// The shared redistributables. The core adds them to installs, so they belong to every job.
+pub const REDIST: u32 = 228_980;
 
 /// Shortest time between two `hold`s for the same app. Steps can follow each other without a pause.
 const REPEAT: Duration = Duration::from_millis(50);
@@ -50,6 +59,10 @@ pub struct Brake {
     stage: Stage,
     /// The last answer of the core was not "nothing". No answer counts as well.
     running: bool,
+    /// The last answer.
+    app: Option<u32>,
+    /// Something was named that no job of ours can explain.
+    held: bool,
     /// When something foreign was noticed.
     since: Option<Instant>,
     /// The last `hold` for what still runs.
@@ -65,6 +78,8 @@ impl Brake {
                 Reach::Hold | Reach::Change => Stage::Waiting,
             },
             running: false,
+            app: Some(0),
+            held: false,
             since: None,
             sent: None,
             failure_logged: false,
@@ -82,6 +97,16 @@ impl Brake {
 
     pub fn running(&self) -> bool {
         self.running
+    }
+
+    /// What the core is downloading, 0 for nothing and `None` for no answer.
+    pub fn app(&self) -> Option<u32> {
+        self.app
+    }
+
+    /// Whether the core has started something by itself in this run.
+    pub fn held(&self) -> bool {
+        self.held
     }
 
     /// True at the first `In` of this process: the first `hold` is due.
@@ -103,20 +128,25 @@ impl Brake {
     }
 
     /// After every step from then on. `app` is what the core says it is downloading, 0 for nothing
-    /// and `None` for no answer. `allowed` is empty while no job runs.
+    /// and `None` for no answer. `allowed` is empty while no job runs. `last` is the app of the last
+    /// job: it is stopped as well, but it is no stranger while it takes its time.
     pub fn look(
         &mut self,
         app: Option<u32>,
         allowed: &[u32],
+        last: Option<u32>,
         signs: Signs,
         now: Instant,
     ) -> Advice {
         self.running = app != Some(0);
+        self.app = app;
         let no_job = allowed.is_empty();
         let foreign = app.is_none_or(|app| app != 0 && !allowed.contains(&app));
         // On a build that we do not know, only one of the two may work.
         let begun = no_job && signs.begun;
-        if foreign || begun {
+        let ours = last.is_some() && (app == last || app == Some(REDIST));
+        self.held |= foreign && !ours && app.is_some();
+        if (foreign && !ours) || (begun && last.is_none()) {
             self.since.get_or_insert(now);
         }
         if !foreign {
@@ -195,7 +225,7 @@ mod tests {
         let start = Instant::now();
         let mut hold = |ms, app, signs| {
             let now = start + Duration::from_millis(ms);
-            brake.look(Some(app), &[], signs, now).hold
+            brake.look(Some(app), &[], None, signs, now).hold
         };
         assert!(hold(0, 7, NONE));
         assert!(!hold(8, 7, NONE));
@@ -228,7 +258,7 @@ mod tests {
             (Some(7), JOB, NONE, true),
         ] {
             let mut brake = Brake::new(Reach::Hold);
-            let advice = brake.look(app, allowed, signs, Instant::now());
+            let advice = brake.look(app, allowed, None, signs, Instant::now());
             assert_eq!(advice.hold, hold, "{app:?} {allowed:?} {signs:?}");
             assert_eq!(brake.running(), app != Some(0));
         }
@@ -240,7 +270,7 @@ mod tests {
         let ms = |n| start + Duration::from_millis(n);
         let mut brake = Brake::new(Reach::Change);
         let mut look = |app, signs, at| {
-            let advice = brake.look(Some(app), &[], signs, ms(at));
+            let advice = brake.look(Some(app), &[], None, signs, ms(at));
             (advice.hold, advice.held.map(|held| held.as_millis()))
         };
         assert_eq!(look(0, ARRIVED, 0), (true, None), "nothing was held");
@@ -252,6 +282,34 @@ mod tests {
         // Began and ended within one step.
         assert_eq!(look(0, BEGUN, 6_000), (true, Some(0)));
         assert_eq!(look(0, NONE, 7_000), (false, None));
+    }
+
+    #[test]
+    fn a_late_event_of_our_own_job_is_no_stranger() {
+        let now = Instant::now();
+        for (app, allowed, last, held) in [
+            (10, &[10, REDIST][..], Some(10), false),
+            (REDIST, &[10, REDIST], Some(10), false),
+            (7, &[10, REDIST], Some(10), true),
+            // Stopped a moment ago.
+            (10, &[], Some(10), false),
+            (REDIST, &[], Some(10), false),
+            (7, &[], Some(10), true),
+            (REDIST, &[], None, true),
+        ] {
+            let mut brake = Brake::new(Reach::Change);
+            let advice = brake.look(Some(app), allowed, last, BEGUN, now);
+            assert_eq!(brake.held(), held, "{app} {allowed:?} {last:?}");
+            let stop = allowed.is_empty() || !allowed.contains(&app);
+            assert_eq!(advice.hold, stop, "{app} {allowed:?}");
+            // Only a stranger is measured, and it stays on record.
+            let after = brake.look(Some(0), allowed, last, NONE, now);
+            assert_eq!(after.held.is_some(), held);
+            assert_eq!(brake.held(), held);
+        }
+        let mut brake = Brake::new(Reach::Change);
+        brake.look(None, &[], None, NONE, now);
+        assert!(!brake.held(), "no answer names nobody");
     }
 
     #[test]

@@ -1,278 +1,20 @@
-//! Sign-in and library with a mock core and a mock sign-in service. A copy of this program takes
-//! the place of `fasteam-ui.exe`: it passes on what the test writes and keeps what the host sends.
-
-#![allow(clippy::print_stdout)] // reports like the usual test program
+//! Sign-in and library with a mock core and a mock sign-in service, and a window that is played by
+//! this program.
 
 mod common;
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use common::{
-    fake_steam_with_registry, folder, holds, publish_steam, wait_for, FakeSteam, Mock, Proc, EXE,
-    LONG, MENU_QUIT, MENU_RESUME,
-};
+use common::window::{self, *};
+use common::{fake_steam_with_registry, holds, wait_for, Mock, LONG, MENU_QUIT, MENU_RESUME};
 use fasteam_auth::MockService;
 use fasteam_ipc::{
-    control, read_host, rows, write_host, write_ui, AuthView, ByeReason, CodeKind, CoreState,
-    Denial, HostMsg, LibGap, Logon, Note, ParkReason, Secret, Stage, UiMsg, BUILD_ID, PROTO,
-    WAY_APP_CODE, WAY_EMAIL_CODE, WAY_PHONE,
+    rows, AuthView, ByeReason, CodeKind, CoreState, Denial, HostMsg, LibGap, Logon, Note,
+    ParkReason, Stage, UiMsg, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_PHONE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_ENDSESSION;
-
-const SECOND: Duration = Duration::from_secs(1);
-/// From the start of stock Steam to the end of our old process.
-const TAKEOVER: Duration = Duration::from_secs(7);
-
-// --- The window process ---
-
-/// Folder for the files between the test and its windows. Outside the data of the product, because
-/// one test searches that for a password.
-fn wire() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").unwrap();
-    PathBuf::from(base).join("wire")
-}
-
-/// Runs in the window process. `<name>.kind` says how it behaves.
-fn play_window(instance: &str) {
-    let own = Proc::open(std::process::id()).unwrap();
-    let name = format!("{instance}.{}", own.unique_name());
-    let kind = fs::read_to_string(wire().join(format!("{instance}.kind"))).unwrap_or_default();
-    let (slow, stubborn) = (kind.contains("slow"), kind.contains("stubborn"));
-    let mut out = File::create(wire().join(format!("{name}.out"))).unwrap();
-    let hello = UiMsg::Hello {
-        proto: PROTO,
-        build: BUILD_ID,
-    };
-    write_ui(&mut io::stdout(), &hello).unwrap();
-
-    let commands = wire().join(format!("{name}.in"));
-    File::create(&commands).unwrap();
-    let close = wire().join(format!("{name}.close"));
-    std::thread::spawn(move || {
-        let mut done = 0;
-        loop {
-            let mut bytes = Vec::new();
-            let mut file = File::open(&commands).unwrap();
-            file.seek(SeekFrom::Start(done)).unwrap();
-            file.read_to_end(&mut bytes).unwrap();
-            done += bytes.len() as u64;
-            let mut stdout = io::stdout().lock();
-            if stdout
-                .write_all(&bytes)
-                .and_then(|()| stdout.flush())
-                .is_err()
-                || close.exists()
-            {
-                std::process::exit(0);
-            }
-            drop(stdout);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    });
-
-    let mut stdin = io::stdin().lock();
-    while let Ok(Some(msg)) = read_host(&mut stdin) {
-        write_host(&mut out, &msg).unwrap();
-        match msg {
-            HostMsg::Bye(ByeReason::Refresh) if stubborn => std::thread::sleep(LONG),
-            HostMsg::Bye(_) => return,
-            HostMsg::Rows(_) if slow => std::thread::sleep(Duration::from_millis(150)),
-            _ => {}
-        }
-    }
-}
-
-/// The test's view of one window process.
-struct Window {
-    proc: Proc,
-    name: String,
-    /// How many windows this host has started up to this one.
-    number: usize,
-}
-
-impl Window {
-    fn path(&self, end: &str) -> PathBuf {
-        wire().join(format!("{}.{end}", self.name))
-    }
-
-    /// Everything the host has sent so far.
-    fn messages(&self) -> Vec<HostMsg> {
-        let bytes = fs::read(self.path("out")).unwrap_or_default();
-        let mut rest = bytes.as_slice();
-        let mut messages = Vec::new();
-        while let Ok(Some(msg)) = read_host(&mut rest) {
-            messages.push(msg);
-        }
-        messages
-    }
-
-    fn send(&self, msg: &UiMsg) {
-        let mut file = wait_for("window", LONG, || {
-            OpenOptions::new().append(true).open(self.path("in")).ok()
-        });
-        write_ui(&mut file, msg).unwrap();
-    }
-
-    #[track_caller]
-    fn wait(&self, what: &str, check: impl Fn(&HostMsg) -> bool) {
-        wait_for(what, LONG, || {
-            self.messages().iter().any(&check).then_some(())
-        });
-    }
-
-    /// What the window shows now.
-    fn view(&self) -> Option<AuthView> {
-        self.messages().into_iter().rev().find_map(|msg| match msg {
-            HostMsg::Auth(view) => Some(view),
-            _ => None,
-        })
-    }
-
-    #[track_caller]
-    fn wait_view(&self, what: &str, check: impl Fn(&AuthView) -> bool) -> AuthView {
-        wait_for(what, LONG, || self.view().filter(&check))
-    }
-
-    #[track_caller]
-    fn wait_stage(&self, stage: Stage) -> AuthView {
-        self.wait_view(stage.code(), |view| view.stage == stage)
-    }
-
-    /// The stage in which the sign-in ended, with its reason.
-    #[track_caller]
-    fn wait_note(&self, stage: Stage, note: Note) -> AuthView {
-        self.wait_view(note.code(), |view| (view.stage, view.note) == (stage, note))
-    }
-
-    /// Number of rows and of apps without details, once per complete load.
-    fn loads(&self) -> Vec<(u32, u32)> {
-        let mut found = Vec::new();
-        let mut open = None;
-        for msg in self.messages() {
-            match msg {
-                HostMsg::LibStart => open = Some(0),
-                HostMsg::Rows(body) => {
-                    *open.as_mut().expect("rows after a start") += rows(&body).unwrap().count();
-                }
-                HostMsg::LibEnd { count, unknown, .. } => {
-                    assert_eq!(open.take(), Some(count as usize));
-                    found.push((count, unknown));
-                }
-                _ => {}
-            }
-        }
-        found
-    }
-
-    #[track_caller]
-    fn wait_load(&self) -> (u32, u32) {
-        wait_for("library", LONG, || self.loads().pop())
-    }
-
-    fn has_library_data(&self) -> bool {
-        self.messages()
-            .iter()
-            .any(|msg| matches!(msg, HostMsg::LibStart | HostMsg::Rows(_)))
-    }
-
-    fn denials(&self, denial: Denial) -> usize {
-        let is = |msg: &&HostMsg| **msg == HostMsg::Denied(denial);
-        self.messages().iter().filter(is).count()
-    }
-
-    /// The user closes the window.
-    fn close(&self) {
-        File::create(self.path("close")).unwrap();
-        assert_eq!(self.proc.exit_code(LONG), Some(0));
-    }
-
-    fn start_password(&self, account: &str, password: &str) {
-        self.send(&UiMsg::StartPassword {
-            account: account.to_owned(),
-            password: secret(password),
-        });
-    }
-
-    fn send_code(&self, view: &AuthView, kind: CodeKind, code: &str) {
-        self.send(&UiMsg::GuardCode {
-            attempt: view.attempt,
-            kind,
-            code: secret(code),
-        });
-    }
-}
-
-fn secret(text: &str) -> Secret {
-    Secret::from_vec(text.as_bytes().to_vec())
-}
-
-/// A mock product with a scripted window.
-fn product(extra: &str) -> Mock {
-    static EXE_COPY: OnceLock<PathBuf> = OnceLock::new();
-    let exe = EXE_COPY.get_or_init(|| {
-        fs::create_dir_all(folder().join("wire")).unwrap();
-        let dir = folder().join("scripted-ui");
-        fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("fasteam.exe");
-        fs::copy(EXE, &exe).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), dir.join("fasteam-ui.exe")).unwrap();
-        exe
-    });
-    Mock::new(extra).with_exe(exe.clone())
-}
-
-/// Before the window starts.
-fn set_kind(mock: &Mock, kind: &str) {
-    fs::write(wire().join(format!("{}.kind", mock.instance())), kind).unwrap();
-}
-
-/// The window that was started last, if it is newer than `old`.
-#[track_caller]
-fn wait_window(mock: &Mock, old: Option<&Window>) -> Window {
-    let old = old.map_or(0, |old| old.number);
-    let number = wait_for("window", LONG, || {
-        Some(count(mock, " ui.started ")).filter(|number| *number > old)
-    });
-    let proc = mock.last_ui_pid().and_then(Proc::open);
-    let proc = proc.expect("window process");
-    Window {
-        name: format!("{}.{}", mock.instance(), proc.unique_name()),
-        proc,
-        number,
-    }
-}
-
-/// Starts the host with its window and waits until the core has looked for a saved sign-in.
-#[track_caller]
-fn start(mock: &Mock) -> (Proc, Window) {
-    let host = mock.start_ready(&[]);
-    let window = wait_window(mock, None);
-    window.wait_view("first state", |view| view.stage != Stage::Unknown);
-    (host, window)
-}
-
-fn count(mock: &Mock, event: &str) -> usize {
-    mock.log("host.log").matches(event).count()
-}
-
-fn session_file(mock: &Mock) -> PathBuf {
-    mock.data().join("session.bin")
-}
-
-fn risk_file(mock: &Mock) -> PathBuf {
-    mock.data().join("risk.bin")
-}
-
-fn library_sent(mock: &Mock) -> bool {
-    mock.send(common::message(control::MSG_QUERY), control::QUERY_LIBRARY) == Some(1)
-}
 
 // --- Tests ---
 
@@ -491,16 +233,6 @@ fn refused_sign_ins() {
         mock.quit();
         mock.assert_logs_clean();
     }
-}
-
-/// Until the count of its waits stands still: the core thread is stuck in a call.
-#[track_caller]
-fn wait_stuck(mock: &Mock) {
-    wait_for("hanging core", LONG, || {
-        let before = mock.core_wakes();
-        std::thread::sleep(SECOND / 2);
-        (mock.core_wakes() == before).then_some(())
-    });
 }
 
 /// The core never comes back from the call that gets the token, so the mark must be there before.
@@ -735,14 +467,6 @@ fn qr_scenarios() {
         mock.quit();
         mock.assert_logs_clean();
     }
-}
-
-fn views(window: &Window) -> Vec<AuthView> {
-    let view = |msg| match msg {
-        HostMsg::Auth(view) => Some(view),
-        _ => None,
-    };
-    window.messages().into_iter().filter_map(view).collect()
 }
 
 fn failing_scenarios() {
@@ -1047,25 +771,6 @@ fn a_new_sign_in_replaces_a_held_one() {
 
 // --- Takeover ---
 
-/// Stock Steam starts now, and publishes its values as soon as we have closed our core. We leave
-/// the key empty, are gone in time, and our successor does not touch what Steam wrote.
-fn take_over(mock: &Mock, old: &Proc, what: &str) -> (FakeSteam, Proc) {
-    let begin = Instant::now();
-    let steam = mock.start_fake_steam();
-    wait_for("core to close", TAKEOVER, || {
-        mock.host_log_has("core.closed").then_some(())
-    });
-    let key = || (mock.value("pid"), mock.value("ActiveUser"));
-    assert_eq!(key(), (Some(0), Some(0)), "{what}");
-    publish_steam(mock, &steam);
-    let code = old.exit_code(TAKEOVER.saturating_sub(begin.elapsed()));
-    let took = begin.elapsed();
-    assert_eq!(code, Some(0), "{what}: not gone after {took:?}");
-    let parked = mock.wait_parked(old, ParkReason::StockSteam, LONG);
-    assert_eq!(key(), (Some(steam.0.pid), Some(42)), "{what}");
-    (steam, parked)
-}
-
 /// Steam has published its user before we log off, and our core wipes it. We write it back.
 fn takeover_gives_the_user_back() {
     // With this tick only the registry can tell in time.
@@ -1179,15 +884,6 @@ fn takeover_at_any_moment_of_a_sign_in() {
     }
 }
 
-/// Milliseconds that the log-off took, and whether the core was out by then.
-fn log_off(mock: &Mock) -> (u32, bool) {
-    let log = mock.log("host.log");
-    let line = log.lines().rfind(|line| line.contains(" core.log_off "));
-    let (_, rest) = line.expect("no log-off").split_once("ms=").unwrap();
-    let (ms, done) = rest.split_once(" done=").unwrap();
-    (ms.parse().unwrap(), done == "true")
-}
-
 /// Two signed-in cores must not share one install for longer than a second.
 fn takeover_does_not_wait_for_a_slow_log_off() {
     let mock = product(",signed_in=1,log_off_ms=60000");
@@ -1224,21 +920,6 @@ fn steam_starts_during_a_slow_quit() {
 const FOREIGN_RUNS: Duration = Duration::from_millis(4_600);
 /// So long that the core still downloads when it is closed.
 const NEVER_STOPS: &str = ",signed_in=1,foreign=1,stop_ms=600000";
-
-fn signed_in_tray(mock: &Mock) -> Proc {
-    let host = mock.start_ready(&["--tray"]);
-    mock.wait_state("signed in", |s| s.logon == Logon::In);
-    host
-}
-
-/// Milliseconds that the last stop took, and whether nothing ran any more by then.
-fn dl_stop(mock: &Mock) -> (u32, bool) {
-    let log = mock.log("host.log");
-    let line = log.lines().rfind(|line| line.contains(" dl.stop "));
-    let (_, rest) = line.expect("no stop").split_once("ms=").unwrap();
-    let (ms, done) = rest.split_once(" done=").unwrap();
-    (ms.parse().unwrap(), done == "true")
-}
 
 /// Cut off as often as it comes, on a build that we know and on one that we do not. Nothing else
 /// changes.
@@ -1566,16 +1247,9 @@ fn game_name(window: &Window) -> String {
 
 // --- Main ---
 
-type Case = (&'static str, fn());
-
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--link") {
-        let instance = args.iter().find_map(|arg| arg.strip_prefix("--instance="));
-        return play_window(instance.unwrap_or_default());
-    }
-    if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {
-        return std::thread::sleep(Duration::from_secs(120));
+    if window::play_part() {
+        return;
     }
     macro_rules! cases {
         ($($name:ident),* $(,)?) => { [$((stringify!($name), $name as fn())),*] };
@@ -1633,45 +1307,5 @@ fn main() {
         end_of_session_during_a_foreign_download,
     ];
     let cases = cases.into_iter().chain(attended);
-    if args.iter().any(|arg| arg == "--list") {
-        cases.for_each(|(name, _)| println!("{name}: test"));
-        return;
-    }
-    let filters: Vec<_> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
-    let chosen: Vec<Case> = cases
-        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(*f)))
-        .collect();
-    let failed = run(&chosen);
-    println!(
-        "{} passed, {} failed",
-        chosen.len() - failed.len(),
-        failed.len()
-    );
-    if !failed.is_empty() {
-        println!("failed: {failed:?}");
-        std::process::exit(1);
-    }
-    let _ = fs::remove_dir_all(folder());
-}
-
-/// Most of the time is spent waiting, so a few cases run side by side.
-fn run(cases: &[Case]) -> Vec<&'static str> {
-    let next = AtomicUsize::new(0);
-    let failed = Mutex::new(Vec::new());
-    std::thread::scope(|scope| {
-        for _ in 0..6 {
-            scope.spawn(|| {
-                while let Some((name, case)) = cases.get(next.fetch_add(1, SeqCst)) {
-                    let start = Instant::now();
-                    let ok = catch_unwind(AssertUnwindSafe(case)).is_ok();
-                    let result = if ok { "ok" } else { "FAILED" };
-                    println!("test {name} ... {result} ({} s)", start.elapsed().as_secs());
-                    if !ok {
-                        failed.lock().unwrap().push(*name);
-                    }
-                }
-            });
-        }
-    });
-    failed.into_inner().unwrap()
+    window::run_all(cases.collect());
 }

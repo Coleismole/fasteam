@@ -13,7 +13,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
 use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
-use fasteam_ipc::{CoreState, Logon, Note, ParkReason, Reach, Secret, Snapshot};
+use fasteam_ipc::{
+    CoreState, Denial, HostMsg, Logon, Note, ParkReason, Reach, Secret, Snapshot, Watch, Why,
+};
 use fasteam_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
@@ -22,8 +24,18 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::account::{verdict, CoreAuth, Retry, Verdict};
+use crate::args::ContentTest;
 use crate::content::{begins, Brake, Limits, Signs};
+use crate::desk::{self, Change, Desk};
 use crate::library::{Library, LoadResult, Work};
+
+#[cfg(feature = "attended")]
+#[path = "content_test.rs"]
+mod content_test;
+#[path = "downloads.rs"]
+mod downloads;
+
+use downloads::Content;
 
 /// Commands to this thread, as bits.
 pub const RESUME: u32 = 1;
@@ -38,15 +50,21 @@ const USE_SAVED: u32 = 64;
 /// A window wants the list of games. Also restarts a reading for an older window.
 pub const LIB_ON: u32 = 128;
 pub const LIB_OFF: u32 = 256;
+/// Something lies on the desk.
+const CONTENT: u32 = 512;
 
 /// Posted to the main window. WPARAM is one of the values below.
 pub const WM_CORE: u32 = WM_APP + 1;
 pub const CHANGED: usize = 0;
+/// The LPARAM is a `Denial`.
 pub const DENIED: usize = 1;
 pub const FINISHED: usize = 2;
 pub const AUTH_CHANGED: usize = 3;
 pub const LIBRARY_READY: usize = 4;
+/// The LPARAM is a `Denial`.
 pub const SIGN_OUT_DENIED: usize = 5;
+/// There is something for the window, or `downloads` has changed.
+pub const CONTENT_CHANGED: usize = 6;
 
 /// 1000 ms gave slightly more than one thread switch per second.
 const IDLE_MS: u32 = 1100;
@@ -84,6 +102,8 @@ pub enum End {
 pub struct Shared {
     /// Times the wait of `fs-core` returned.
     pub wakes: AtomicU32,
+    /// The answer to `QUERY_DOWNLOADS`.
+    pub downloads: AtomicU32,
     commands: AtomicU32,
     wake: OwnedHandle,
     /// Manual reset: set once `fs-core` is done with the core.
@@ -96,12 +116,14 @@ pub struct Shared {
     /// For `LOG_ON` on the way to the core, and for a revoke on the way back.
     session: Mutex<Option<Session>>,
     load: Mutex<Option<LoadResult>>,
+    desk: Mutex<Desk>,
 }
 
 impl Shared {
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             wakes: AtomicU32::new(0),
+            downloads: AtomicU32::new(0),
             commands: AtomicU32::new(0),
             wake: event(false)?,
             finished: event(true)?,
@@ -111,6 +133,7 @@ impl Shared {
             auth: Mutex::new(CoreAuth::Unknown),
             session: Mutex::new(None),
             load: Mutex::new(None),
+            desk: Mutex::default(),
         })
     }
 
@@ -177,6 +200,58 @@ impl Shared {
     pub fn take_load(&self) -> Option<LoadResult> {
         lock(&self.load).take()
     }
+
+    /// Before a window starts. Returns its number for `fetch`.
+    pub fn new_window(&self) -> u32 {
+        lock(&self.desk).new_window()
+    }
+
+    /// The window has said hello.
+    pub fn open_window(&self) {
+        lock(&self.desk).open();
+        self.send(CONTENT);
+    }
+
+    pub fn close_window(&self) {
+        // Outside of the lock, because `fs-core` will ask for it at once.
+        let was_open = lock(&self.desk).close();
+        if was_open {
+            self.send(CONTENT);
+        }
+    }
+
+    pub fn watch(&self, what: Watch) {
+        lock(&self.desk).watch(what);
+        self.send(CONTENT);
+    }
+
+    /// `Err` if nobody will look at it. The window has its answer then.
+    pub fn change(&self, change: Change) -> Result<(), Why> {
+        let ready = self.snapshot().state == CoreState::Ready;
+        {
+            let mut desk = lock(&self.desk);
+            let put = match ready {
+                true => desk.put(change),
+                false => Err(Why::State),
+            };
+            if let Err(why) = put {
+                desk.post(desk::done(&change, why, 0));
+                return Err(why);
+            }
+        }
+        self.send(CONTENT);
+        Ok(())
+    }
+
+    /// True if `Outgoing::Content` has to be sent.
+    pub fn announce(&self) -> bool {
+        lock(&self.desk).announce()
+    }
+
+    /// For the writer of the window with this number.
+    pub fn fetch(&self, window: u32) -> Vec<HostMsg> {
+        lock(&self.desk).fetch(window)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -202,6 +277,8 @@ pub struct Setup {
     pub no_library: bool,
     /// Hand the stored session over for a revoke instead of using it, and keep it.
     pub revoke_only: bool,
+    /// Always `None` without the feature `attended`.
+    pub content_test: Option<ContentTest>,
 }
 
 /// Starts the thread.
@@ -213,6 +290,7 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
         vault,
         no_library,
         revoke_only,
+        content_test,
     } = setup;
     let hwnd = hwnd as isize;
     if let Some((reason, detail)) = parked {
@@ -233,6 +311,7 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 library: Library::new(no_library),
                 library_works: false,
                 brake: Brake::new(Reach::None),
+                content: Content::new(&mode, content_test),
                 revoke_only,
             };
             thread.run(&mode, site, parked.is_some());
@@ -411,6 +490,8 @@ struct Seen {
     fell_out: bool,
     library_changed: bool,
     downloads: Signs,
+    /// App and state, in the order in which they came.
+    apps: Vec<(u32, u32)>,
 }
 
 struct CoreThread {
@@ -428,6 +509,7 @@ struct CoreThread {
     /// This process has read the whole library once.
     library_works: bool,
     brake: Brake,
+    content: Content,
     revoke_only: bool,
 }
 
@@ -446,6 +528,10 @@ impl CoreThread {
                     Ok((core, watch)) => {
                         self.store_mock_session(mode);
                         self.live(core, watch);
+                        #[cfg(feature = "attended")]
+                        if let Some(script) = &mut self.content.script {
+                            script.finish();
+                        }
                         // One that arrived while the core closed.
                         self.wait(0);
                         self.last_sign_out();
@@ -490,6 +576,7 @@ impl CoreThread {
         });
         #[cfg(feature = "attended")]
         crate::probe::modules(core.as_ref());
+        self.begin_content(core.as_mut());
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
         loop {
             connect_until = connect_until.filter(|end| Instant::now() < *end);
@@ -499,11 +586,12 @@ impl CoreThread {
                 return self.quit(core, Limits::FORCED, &mut watch);
             }
             if self.take(QUIT) {
-                if no_games(core.as_mut()) {
-                    return self.quit(core, Limits::QUIT, &mut watch);
+                // Closing the core under a game hangs that game, and one that is half deleted is worse
+                // than waiting.
+                match self.denial(core.as_mut()) {
+                    None => return self.quit(core, Limits::QUIT, &mut watch),
+                    Some(why) => self.post_with(DENIED, why),
                 }
-                // Closing the core under a game hangs that game.
-                self.post(DENIED);
             }
             let asked = self.take(TAKEOVER);
             if asked || watch.poll() {
@@ -530,6 +618,7 @@ impl CoreThread {
                 return self.hand_over(core, End::Park(error.park(), error.detail()));
             }
             self.read_library(core.as_mut());
+            self.work_on_content(core.as_mut());
         }
     }
 
@@ -543,10 +632,12 @@ impl CoreThread {
         };
         if self.library.reading() {
             READING_MS
+        } else if self.has_clicks() {
+            0
         } else if connecting || signing || self.brake.on_trial() {
             FAST_MS
         } else {
-            self.idle_ms
+            self.idle_ms.min(self.content_ms())
         }
     }
 
@@ -578,7 +669,7 @@ impl CoreThread {
                 self.arrived();
             }
             Phase::Stopping { since } => {
-                let quiet = !self.brake.running();
+                let quiet = self.is_quiet(core);
                 if quiet || now >= since + Limits::QUIT.stop {
                     log_stop(since, quiet);
                     let _ = core.begin_log_off();
@@ -645,9 +736,11 @@ impl CoreThread {
             log!(Warn, "dl.blocked");
             // The crash may have been in the brake itself.
             reach = Reach::None;
+            self.content.block();
         }
         log!(Info, "dl.reach", reach = Code(reach.code()));
         self.brake = Brake::new(reach);
+        self.content.set_reach(reach);
         self.phase = Phase::Idle;
         let kept = match risk {
             // The last run could not delete it. Whatever happens, it is not used.
@@ -830,6 +923,7 @@ impl CoreThread {
             Verdict::Hold(note) => CoreAuth::Held(note, result),
         };
         self.phase = Phase::Idle;
+        self.drop_content();
         self.stop(core);
         if self.logon() != Logon::Out {
             let _ = core.begin_log_off();
@@ -842,8 +936,8 @@ impl CoreThread {
         if !self.shared.auth().may_sign_out() {
             return;
         }
-        if !no_games(core) {
-            self.post(SIGN_OUT_DENIED);
+        if let Some(why) = self.denial(core) {
+            self.post_with(SIGN_OUT_DENIED, why);
             return;
         }
         self.set_auth(CoreAuth::Leaving);
@@ -858,6 +952,7 @@ impl CoreThread {
         let _ = self.forget();
         self.clear_risk();
         *lock(&self.shared.session) = revoke;
+        self.drop_content();
         let since = Instant::now();
         self.phase = if self.is_out() {
             Phase::Leaving { since }
@@ -997,7 +1092,11 @@ impl CoreThread {
             if !self.library_works && self.risk.is_none() {
                 self.set_risk(Risk::Library);
             }
-            let load = match self.library.work(core, now) {
+            let work = self.library.work(core, now);
+            if matches!(work, Work::Ready(..)) {
+                self.content.library_read = Some(now);
+            }
+            let load = match work {
                 Work::None | Work::More => None,
                 Work::Ready(load, took) => {
                     self.library_works = true;
@@ -1027,103 +1126,12 @@ impl CoreThread {
         }
     }
 
-    // --- Downloads ---
-
-    /// Part of every step, so that no loop can forget it.
-    fn brake(&mut self, core: &mut dyn Core, signs: Signs) {
-        if self.brake.begin(signs) {
-            // A crash in here would come back at every start. Without a session there is no such
-            // start, and that mark must not be lost.
-            if !self.marked() {
-                self.set_risk(Risk::Content);
-            }
-            self.hold(core);
-            return;
-        }
-        if !self.brake.is_on() {
-            return;
-        }
-        let app = self.downloading(core);
-        // Nothing has been asked for by the user yet.
-        let advice = self.brake.look(app, &[], signs, Instant::now());
-        if advice.hold {
-            self.hold(core);
-        }
-        if let Some(held) = advice.held {
-            log!(Info, "dl.held", ms = to_ms(held));
-        }
-        if self.brake.end_trial() && matches!(self.risk, Some((Risk::Content, _))) {
-            self.clear_risk();
-        }
-    }
-
-    fn hold(&mut self, core: &mut dyn Core) {
-        if let Err(error) = core.hold() {
-            self.log_hold_failed(error);
-        }
-    }
-
-    fn downloading(&mut self, core: &mut dyn Core) -> Option<u32> {
-        match core.downloading() {
-            Ok(app) => Some(app),
-            Err(error) => {
-                self.log_hold_failed(error);
-                None
-            }
-        }
-    }
-
-    fn log_hold_failed(&mut self, error: CoreError) {
-        if self.brake.log_failure() {
-            let (op, code) = match error {
-                CoreError::Os { op, code } => (op, code),
-                _ => (error.park().code(), error.detail().into()),
-            };
-            log!(Error, "dl.hold_failed", op = Code(op), code = Os(code));
-        }
-    }
-
-    /// Tells the core to stop all downloads. True if there is nothing to wait for.
-    fn stop(&mut self, core: &mut dyn Core) -> bool {
-        if !self.brake.is_on() {
-            return true;
-        }
-        self.hold(core);
-        self.downloading(core) == Some(0)
-    }
-
-    /// The same, and waits. Two cores that write into one folder are worse than a slower end.
-    fn stop_and_wait(
-        &mut self,
-        core: &mut dyn Core,
-        limits: Limits,
-        mut watch: Option<&mut ProcessWatch>,
-    ) {
-        let start = Instant::now();
-        if self.stop(core) {
-            return;
-        }
-        let mut done = false;
-        while !done {
-            let limit = self.hurry(limits, &mut watch).stop;
-            let left = limit.saturating_sub(start.elapsed());
-            if left.is_zero() {
-                break;
-            }
-            self.wait(FAST_MS.min(left.as_millis() as u32 + 1));
-            if self.step(core).is_err() {
-                break;
-            }
-            done = !self.brake.running();
-        }
-        log_stop(start, done);
-    }
-
     // --- End ---
 
     fn quit(&mut self, mut core: Box<dyn Core>, limits: Limits, watch: &mut ProcessWatch) {
         self.begin_stop(End::Quit);
         self.last_sign_out();
+        self.drop_content();
         self.stop_and_wait(core.as_mut(), limits, Some(watch));
         self.log_off(core.as_mut(), limits, Some(watch));
         close(core);
@@ -1133,6 +1141,7 @@ impl CoreThread {
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
         self.last_sign_out();
+        self.drop_content();
         self.stop_and_wait(core.as_mut(), Limits::TAKEOVER, None);
         self.log_off(core.as_mut(), Limits::TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
@@ -1143,7 +1152,7 @@ impl CoreThread {
                 break;
             }
             if self.take(QUIT) {
-                self.post(DENIED);
+                self.post_with(DENIED, Denial::GamesRunning);
             }
             if self.step(core.as_mut()).is_err() {
                 break;
@@ -1170,6 +1179,7 @@ impl CoreThread {
     fn begin_stop(&mut self, end: End) {
         *lock(&self.shared.end) = Some(end);
         self.update(|s| s.state = CoreState::Stopping);
+        lock(&self.shared.desk).set_working(false);
     }
 
     /// The limits of what has happened since. With `watch`, a start of stock Steam counts, too.
@@ -1239,10 +1249,11 @@ impl CoreThread {
                 seen.downloads.arrived |= state == Logon::In;
                 log!(Info, "core.logon", state = Code(state.code()));
             }
-            // Until the window is told about single apps, their states count as a change as well.
             CoreEvent::LibraryChanged => seen.library_changed = true,
-            CoreEvent::AppState { old, state, .. } => {
-                seen.library_changed = true;
+            CoreEvent::AppState {
+                app, old, state, ..
+            } => {
+                seen.apps.push((app, state));
                 seen.downloads.begun |= begins(old, state);
             }
             CoreEvent::Transfers { on } => seen.downloads.begun |= on,
@@ -1251,6 +1262,7 @@ impl CoreThread {
             seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
         }
+        self.see_apps(&seen.apps);
         self.brake(core, seen.downloads);
         Ok(seen)
     }
@@ -1295,12 +1307,16 @@ impl CoreThread {
     fn post(&self, what: usize) {
         unsafe { PostMessageW(self.hwnd as HWND, WM_CORE, what, 0) };
     }
+
+    fn post_with(&self, what: usize, why: Denial) {
+        unsafe { PostMessageW(self.hwnd as HWND, WM_CORE, what, why as isize) };
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{AppRead, CloseReport};
+    use fasteam_core::{Answer, AppRead, CloseReport, Facts, Order};
     use fasteam_ipc::{Row, Trust};
     use std::path::PathBuf;
 
@@ -1313,15 +1329,21 @@ mod tests {
     }
 
     /// Says what the test wants and writes down what it is asked to do.
-    struct Fake {
+    pub(super) struct Fake {
         reach: Reach,
-        events: Vec<CoreEvent>,
-        app: Result<u32, CoreError>,
+        pub events: Vec<CoreEvent>,
+        pub app: Result<u32, CoreError>,
         hold: Result<(), CoreError>,
-        calls: Vec<&'static str>,
+        pub calls: Vec<&'static str>,
+        pub state: Result<u32, CoreError>,
+        pub games: u32,
+        pub path: &'static str,
+        pub folders: Vec<fasteam_ipc::Folder>,
+        pub answer: Result<Answer, CoreError>,
+        pub orders: Vec<Order>,
     }
 
-    const FAILURE: CoreError = CoreError::Os { op: "x", code: 1 };
+    pub(super) const FAILURE: CoreError = CoreError::Os { op: "x", code: 1 };
 
     impl Fake {
         fn new(reach: Reach) -> Self {
@@ -1331,6 +1353,12 @@ mod tests {
                 app: Ok(0),
                 hold: Ok(()),
                 calls: Vec::new(),
+                state: Ok(4),
+                games: 0,
+                path: r"D:\S\steamapps\common\G",
+                folders: Vec::new(),
+                answer: Ok(Answer::Sent),
+                orders: Vec::new(),
             }
         }
     }
@@ -1355,7 +1383,7 @@ mod tests {
             Ok(())
         }
         fn games_running(&mut self) -> Result<u32, CoreError> {
-            Ok(0)
+            Ok(self.games)
         }
         fn begin_log_off(&mut self) -> Result<(), CoreError> {
             self.calls.push("log-off");
@@ -1385,16 +1413,37 @@ mod tests {
             self.calls.push("ask");
             self.app
         }
+        fn app_state(&mut self, _: u32) -> Result<u32, CoreError> {
+            self.state
+        }
+        fn folders(&mut self, out: &mut Vec<fasteam_ipc::Folder>) -> Result<(), CoreError> {
+            out.clone_from(&self.folders);
+            Ok(())
+        }
+        fn facts(&mut self, _: u32) -> Result<Facts, CoreError> {
+            Ok(Facts {
+                state: self.state?,
+                why: Why::None,
+                can: 15,
+                needed: 100,
+                on_disk: 0,
+                path: self.path.to_owned(),
+            })
+        }
+        fn order(&mut self, order: &Order) -> Result<Answer, CoreError> {
+            self.orders.push(*order);
+            self.answer
+        }
         fn close(self: Box<Self>) -> CloseReport {
             unreachable!()
         }
     }
 
     /// A thread with a vault of its own, and its core, without the loop around them.
-    struct Rig {
-        thread: CoreThread,
-        core: Fake,
-        folder: PathBuf,
+    pub(super) struct Rig {
+        pub thread: CoreThread,
+        pub core: Fake,
+        pub folder: PathBuf,
     }
 
     impl Rig {
@@ -1417,6 +1466,7 @@ mod tests {
                 library: Library::new(false),
                 library_works: false,
                 brake: Brake::new(Reach::None),
+                content: Content::new(&Mode::Real, None),
                 revoke_only: false,
             };
             Self {
@@ -1427,17 +1477,22 @@ mod tests {
         }
 
         /// One round of `live`. Returns the calls.
-        fn tick(&mut self, events: Vec<CoreEvent>) -> Vec<&'static str> {
+        pub fn tick(&mut self, events: Vec<CoreEvent>) -> Vec<&'static str> {
             self.core.events = events;
             let seen = self.thread.step(&mut self.core).unwrap();
             self.thread.sign_in(&mut self.core, &seen).unwrap();
             self.thread.read_library(&mut self.core);
+            self.thread.work_on_content(&mut self.core);
             std::mem::take(&mut self.core.calls)
         }
 
         /// Signed in, with the first two steps of the brake done.
         fn signed_in(name: &str) -> Self {
-            let mut rig = Self::new(name, Reach::Hold);
+            Self::signed_in_with(name, Reach::Hold)
+        }
+
+        pub fn signed_in_with(name: &str, reach: Reach) -> Self {
+            let mut rig = Self::new(name, reach);
             rig.tick(vec![]);
             rig.tick(vec![CoreEvent::Logon(Logon::In)]);
             rig.tick(vec![]);
@@ -1445,7 +1500,7 @@ mod tests {
             rig
         }
 
-        fn risk(&self) -> Option<Vec<u8>> {
+        pub fn risk(&self) -> Option<Vec<u8>> {
             std::fs::read(self.folder.join("risk.bin")).ok()
         }
     }

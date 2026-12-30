@@ -6,9 +6,11 @@ mod app;
 mod args;
 mod content;
 mod core_thread;
+mod desk;
 mod library;
 #[cfg(feature = "attended")]
 mod probe;
+mod queue;
 mod sign_in;
 mod spawn;
 mod tray;

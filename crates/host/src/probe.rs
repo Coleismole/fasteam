@@ -37,6 +37,21 @@ pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
             art_refused = pct(shares.art_refused)
         );
     }
+    if let Some(content) = probe.content {
+        let pct = |share: u8| Count(share.into());
+        log!(
+            Info,
+            "probe.content.shares",
+            at = at,
+            folder_equal = pct(content.folder_equal),
+            size_equal = pct(content.size_equal),
+            manifests_whole = content.manifests_whole,
+            all_removable = content.all_removable,
+            licence_found = content.licence_found,
+            idle = pct(content.idle),
+            longest = Ms(content.longest_ms)
+        );
+    }
     for (id, len) in probe.callbacks {
         let (id, len) = (Count(id as u32), Count(len as u32));
         log!(Info, "probe.callback", at = at, id = id, len = len);

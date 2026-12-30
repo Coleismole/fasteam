@@ -60,3 +60,7 @@ harness = false
 [[test]]
 name = "sign_in"
 harness = false
+
+[[test]]
+name = "downloads"
+harness = false

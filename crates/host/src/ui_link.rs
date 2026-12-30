@@ -18,6 +18,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+use crate::core_thread::Shared;
 use crate::spawn;
 
 /// Posted to the main window when `receive` has something.
@@ -30,6 +31,8 @@ const QUEUE: usize = 16;
 pub enum Outgoing {
     Msg(HostMsg),
     Load(LibraryLoad),
+    /// Whatever there is to say about downloads when it is this item's turn.
+    Content,
 }
 
 pub enum Incoming {
@@ -54,7 +57,8 @@ pub struct UiLink {
 
 impl UiLink {
     /// Starts the window and sends our hello.
-    pub fn open(hwnd: HWND, instance: Option<&str>) -> io::Result<Self> {
+    pub fn open(hwnd: HWND, instance: Option<&str>, shared: &'static Shared) -> io::Result<Self> {
+        let number = shared.new_window();
         let (ui_stdin, to_ui_pipe) = io::pipe()?;
         let (from_ui_pipe, ui_stdout) = io::pipe()?;
         let mut args = vec!["--link".to_owned()];
@@ -76,7 +80,9 @@ impl UiLink {
         };
         let hwnd = hwnd as isize;
         // If a thread cannot start, dropping `link` also ends the window.
-        link.spawn("fs-ui-tx", move || write_loop(to_ui_pipe, outgoing))?;
+        link.spawn("fs-ui-tx", move || {
+            write_loop(to_ui_pipe, outgoing, || shared.fetch(number));
+        })?;
         link.spawn("fs-ui-rx", move || read_loop(from_ui_pipe, incoming, hwnd))?;
         link.send(Outgoing::Msg(HostMsg::Hello {
             proto: PROTO,
@@ -158,11 +164,18 @@ impl Drop for UiLink {
     }
 }
 
-fn write_loop(mut pipe: PipeWriter, messages: Receiver<Outgoing>) {
+fn write_loop(
+    mut pipe: PipeWriter,
+    messages: Receiver<Outgoing>,
+    content: impl Fn() -> Vec<HostMsg>,
+) {
     for item in messages {
         let sent = match item {
             Outgoing::Msg(msg) => write_host(&mut pipe, &msg),
             Outgoing::Load(load) => load.write_to(&mut pipe),
+            Outgoing::Content => content()
+                .iter()
+                .try_for_each(|msg| write_host(&mut pipe, msg)),
         };
         if sent.is_err() {
             return;
