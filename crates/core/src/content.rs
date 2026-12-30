@@ -376,7 +376,7 @@ impl Content {
         }
         for index in 0..count {
             // There are holes where a folder was removed.
-            let Some(path) = self.folder_path(calls, index)? else {
+            let (_, Some(path)) = self.folder_path(calls, index)? else {
                 continue;
             };
             let space = match (calls.is_mounted)(self.manager, index) {
@@ -396,10 +396,37 @@ impl Content {
         Ok(folders)
     }
 
-    unsafe fn folder_path(&self, calls: &Calls, index: i32) -> Result<Option<String>, CoreError> {
+    /// Whether `folders` leaves out nothing but holes. A folder with a path that we cannot use may
+    /// hold a game that matters.
+    unsafe fn all_folders_known(&self) -> Result<bool, CoreError> {
+        let Some(calls) = &self.calls else {
+            return Ok(false);
+        };
+        let count = (calls.folder_count)(self.manager);
+        if !(0..=MAX_FOLDER_INDEX).contains(&count) {
+            return Ok(false);
+        }
+        let mut folders = 0;
+        for index in 0..count {
+            match self.folder_path(calls, index)? {
+                (_, Some(_)) => folders += 1,
+                (0, None) => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(folders <= MAX_FOLDERS)
+    }
+
+    /// Also what the core returned: 0 for a hole.
+    unsafe fn folder_path(
+        &self,
+        calls: &Calls,
+        index: i32,
+    ) -> Result<(i32, Option<String>), CoreError> {
         let mut text = Buffer::<u8>::new(MAX_PATH as usize);
         let len = (calls.folder_path)(self.manager, index, text.as_mut_ptr(), MAX_PATH);
-        path(text.checked()?, (1..MAX_PATH).contains(&len))
+        let path = path(text.checked()?, (1..MAX_PATH).contains(&len))?;
+        Ok((len, path))
     }
 
     unsafe fn install_dir(&self, app: u32) -> Result<Option<String>, CoreError> {
@@ -748,10 +775,10 @@ impl Ask for Live<'_> {
         unsafe { self.library.replaces(app) }
     }
 
-    fn occupied(&self, app: u32, folder: &Folder) -> Result<bool, CoreError> {
+    fn taken(&self, app: u32, folder: &Folder) -> Result<bool, CoreError> {
         // SAFETY: see the type.
         let name = unsafe { self.library.folder_name(app) }?;
-        Ok(guard::occupied(&folder.path, &name))
+        Ok(guard::taken(&folder.path, &name, app))
     }
 
     fn folders(&self) -> Result<Vec<Folder>, CoreError> {
@@ -778,9 +805,9 @@ impl Ask for Live<'_> {
         // SAFETY: see the type.
         let info = unsafe { self.content.content_info(app, true) }?;
         let folders = self.folders()?;
-        // If there may be more folders than we were told, one of them can have a game that matters.
-        let dir = self.install_dir(app)?;
-        let Some(dir) = dir.filter(|_| folders.len() < MAX_FOLDERS) else {
+        // SAFETY: see the type.
+        let known = unsafe { self.content.all_folders_known() }?;
+        let Some(dir) = self.install_dir(app)?.filter(|_| known) else {
             return Err(No::Why(Why::Folder));
         };
         let target = Target {
@@ -795,7 +822,8 @@ impl Ask for Live<'_> {
             return Err(No::Why(Why::Files));
         }
         for source in files.sources {
-            // 0 is what the core says about an app that it does not know.
+            // 0 comes if the call fails. An app that the core does not know has 1, and the core
+            // skips it.
             let state = self.state(source)?.unwrap_or(0);
             if state == 0 || state & STATE_SHARED != 0 {
                 return Err(No::Why(Why::Shared));

@@ -2470,6 +2470,8 @@ mod tests {
             (Some(0x44), Answer::No(Why::Shared, 0)),
             (Some(0x40), Answer::No(Why::Shared, 0)),
             (Some(0), Answer::No(Why::Shared, 0)),
+            // Not known to the core, so it skips that one.
+            (Some(1), Answer::Sent),
             (None, Answer::No(Why::Shared, 0)),
         ] {
             let (test, mut core) = content_ready();
@@ -2484,6 +2486,18 @@ mod tests {
             assert_eq!(sent().len(), usize::from(want == Answer::Sent));
             let can = core.facts(10).ok().unwrap().can & fasteam_ipc::CAN_UNINSTALL;
             assert_eq!(can != 0, want == Answer::Sent);
+        }
+    }
+
+    #[test]
+    fn a_library_folder_that_we_cannot_read_stops_an_uninstall() {
+        for (extra, want) in [
+            ("", Answer::Sent), // a hole
+            (r"relative\folder", Answer::No(Why::Folder, 0)),
+        ] {
+            let (_test, mut core) = content_ready();
+            world(|w| w.disk.folders.push(extra.to_owned()));
+            assert_eq!(core.order(&Order::Uninstall(10)), Ok(want), "{extra}");
         }
     }
 
@@ -2545,7 +2559,7 @@ mod tests {
             (
                 |w, steam| {
                     let more = steam.to_str().unwrap().to_owned();
-                    w.disk.folders.extend(vec![more; 25]);
+                    w.disk.folders.extend(vec![more; 26]);
                 },
                 Why::Folder,
             ),

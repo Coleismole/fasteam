@@ -436,7 +436,7 @@ impl Ask for MockContent {
         Ok(false)
     }
 
-    fn occupied(&self, _app: u32, _folder: &Folder) -> Result<bool, CoreError> {
+    fn taken(&self, _app: u32, _folder: &Folder) -> Result<bool, CoreError> {
         Ok(false)
     }
 

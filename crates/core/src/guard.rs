@@ -79,9 +79,9 @@ pub(crate) trait Ask {
     /// Whether the core uninstalls another app when an install or update of this one is finished.
     /// Also true if it cannot be found out.
     fn replaces(&self, app: u32) -> Result<bool, CoreError>;
-    /// Whether the folder that the app would get is there already, with something in it. Also true
+    /// Whether the folder that the app would get belongs to another app or leads elsewhere. Also true
     /// if it cannot be found out.
-    fn occupied(&self, app: u32, folder: &Folder) -> Result<bool, CoreError>;
+    fn taken(&self, app: u32, folder: &Folder) -> Result<bool, CoreError>;
     fn folders(&self) -> Result<Vec<Folder>, CoreError>;
     /// Bytes for an install, 0 if unknown.
     fn needed(&self, app: u32) -> Result<u64, CoreError>;
@@ -122,7 +122,7 @@ fn install(app: u32, folder: Option<u16>, ask: &dyn Ask) -> Check {
     let mut folders = Vec::new();
     for f in ask.folders()? {
         let wanted = f.usable && folder.is_none_or(|index| f.index == index);
-        if wanted && !ask.occupied(app, &f)? {
+        if wanted && !ask.taken(app, &f)? {
             folders.push(f);
         }
     }
@@ -240,8 +240,7 @@ pub(crate) fn removable(steam: &Path, folders: &[Folder], of: &Target) -> Result
     let own = own.filter(|f| f.usable).ok_or(Why::Folder)?;
     let name = game_folder(&own.path, of.dir).ok_or(Why::Folder)?;
     let meta = fs::symlink_metadata(of.dir).map_err(|_| Why::Folder)?;
-    let kind = meta.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT);
-    if kind != FILE_ATTRIBUTE_DIRECTORY {
+    if !is_real_folder(&meta) {
         return Err(Why::Folder);
     }
     if !is_alone(folders, own, name, of) {
@@ -258,19 +257,47 @@ pub(crate) fn removable(steam: &Path, folders: &[Folder], of: &Target) -> Result
     fits.then_some(files).ok_or(Why::Files)
 }
 
-/// Is there something in the folder that an app with this `installdir` would get?
-pub(crate) fn occupied(library: &str, name: &str) -> bool {
+/// May `app` with this `installdir` not be installed here? What an earlier install of it has left,
+/// such as saves, is no reason: Steam goes on with it, too, and the question of the window says so.
+pub(crate) fn taken(library: &str, name: &str, app: u32) -> bool {
     let normal = |c| matches!(c, Component::Normal(_));
     let clear = !name.is_empty()
         && plain(name) == name
         && !name.contains([':', '*', '?', '\0'])
         && Path::new(name).components().all(normal);
-    let common = Path::new(library).join(r"steamapps\common");
+    let missing = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+    let apps = Path::new(library).join("steamapps");
+    let top = |name: &str| plain(name.split(['\\', '/']).next().unwrap_or("")).to_lowercase();
+    let elsewhere = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(meta) => !is_real_folder(&meta),
+        Err(e) => !missing(&e),
+    };
+    let named = |entry: std::io::Result<fs::DirEntry>| {
+        entry.map_or(true, |entry| {
+            let file = entry.file_name().to_string_lossy().to_lowercase();
+            is_acf(&file) && file != acf_name(app) && {
+                let other = Acf::read(&entry.path());
+                let other = other.as_ref().and_then(|acf| acf.text("installdir"));
+                other.is_none_or(|other| top(other) == top(name))
+            }
+        })
+    };
+    let mut path = apps.join("common");
+    let parts = Path::new(name).components();
     !clear
-        || match fs::read_dir(common.join(name)) {
-            Ok(mut entries) => entries.next().is_some(),
-            Err(e) => e.kind() != ErrorKind::NotFound,
+        || parts.into_iter().any(|part| {
+            path.push(part);
+            elsewhere(&path)
+        })
+        || match fs::read_dir(&apps) {
+            Ok(mut entries) => entries.any(named),
+            Err(e) => !missing(&e),
         }
+}
+
+fn is_real_folder(meta: &fs::Metadata) -> bool {
+    let bits = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    meta.file_attributes() & bits == FILE_ATTRIBUTE_DIRECTORY
 }
 
 /// The name of the game's folder, if it lies directly in `common` of this library folder.
@@ -809,7 +836,7 @@ mod tests {
         dir: Option<String>,
         replaces: bool,
         /// The library folder in which something is in the way.
-        occupied: Option<u16>,
+        taken: Option<u16>,
         removable: Result<(), Why>,
         damaged: bool,
         /// The state after the look at the disk.
@@ -835,7 +862,7 @@ mod tests {
                 needed: 20 * GIB,
                 dir: Some(r"D:\2\steamapps\common\Game".to_owned()),
                 replaces: false,
-                occupied: None,
+                taken: None,
                 removable: Ok(()),
                 damaged: false,
                 later: Some(state),
@@ -879,8 +906,8 @@ mod tests {
         fn replaces(&self, _: u32) -> Result<bool, CoreError> {
             self.answer("replaces", self.replaces)
         }
-        fn occupied(&self, _: u32, folder: &Folder) -> Result<bool, CoreError> {
-            self.answer("occupied", self.occupied == Some(folder.index))
+        fn taken(&self, _: u32, folder: &Folder) -> Result<bool, CoreError> {
+            self.answer("taken", self.taken == Some(folder.index))
         }
         fn removable(&self, _: u32, thorough: bool) -> Check {
             self.answer("removable", ())?;
@@ -941,7 +968,7 @@ mod tests {
             (|f| f.licence = true, Why::Eula),
             (|f| f.replaces = true, Why::Unsupported),
             (|f| f.folders[1].usable = false, Why::Folder),
-            (|f| f.occupied = Some(2), Why::Folder),
+            (|f| f.taken = Some(2), Why::Folder),
             (|f| f.needed = 0, Why::NoSize),
             (|f| f.folders[1].free = 22 * GIB - 1, Why::Space),
         ];
@@ -1445,16 +1472,27 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_with_something_in_it_is_occupied() {
+    fn where_an_install_may_go() {
         let library = TempDir::new();
-        let is = |name: &str| occupied(library.to_str().unwrap(), name);
+        let is = |name: &str| taken(library.to_str().unwrap(), name, 10);
         assert!(!is("Game"), "not even `common` is there");
         let game = library.join(r"steamapps\common\Game");
         fs::create_dir_all(&game).unwrap();
         assert!(!is("Game") && !is("Other") && !is(r"Other\bin"));
         fs::write(game.join("save"), "").unwrap();
-        assert!(is("Game") && is("GAME"));
+        assert!(!is("Game"), "left by an earlier install");
         assert!(is(r"Game\save"), "a file");
+        // Another app has that folder, or one around it.
+        let acf = library.join(r"steamapps\appmanifest_11.acf");
+        fs::write(&acf, fake::acf(11, r"Shared\\bin", &fake::DEPOTS, "")).unwrap();
+        assert!(is("Shared") && is("SHARED") && is(r"shared\other") && !is("Game"));
+        fs::write(&acf, "cut").unwrap();
+        assert!(is("Game"), "whose folder is that?");
+        fs::remove_file(&acf).unwrap();
+        fs::write(library.join(r"steamapps\appmanifest_10.acf"), "cut").unwrap();
+        assert!(!is("Shared") && !is("Game"), "its own");
+        junction(&library.join(r"steamapps\common\Link"), &game);
+        assert!(is("Link") && is(r"Link\bin"), "leads elsewhere");
         for name in [
             "", ".", "..", "Other.", "Other ", r"..\x", r"C:\x", r"\x", "a:b", "a?",
         ] {
