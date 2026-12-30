@@ -436,6 +436,9 @@ impl CoreThread {
                     Ok((core, watch)) => {
                         self.store_mock_session(mode);
                         self.live(core, watch);
+                        // One that arrived while the core closed.
+                        self.wait(0);
+                        self.last_sign_out();
                         self.clear_risk();
                         self.forget_again();
                         return;
@@ -984,6 +987,7 @@ impl CoreThread {
 
     fn quit(&mut self, mut core: Box<dyn Core>, limit: Duration, watch: &mut ProcessWatch) {
         self.begin_stop(End::Quit);
+        self.last_sign_out();
         self.log_off(core.as_mut(), limit, Some(watch));
         close(core);
     }
@@ -991,6 +995,7 @@ impl CoreThread {
     /// Frees the Steam install for stock Steam as soon as no game depends on our core.
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
+        self.last_sign_out();
         self.log_off(core.as_mut(), LOG_OFF_TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
@@ -1008,6 +1013,15 @@ impl CoreThread {
         }
         self.update(|s| s.games = 0);
         close(core);
+    }
+
+    /// A sign-out that came together with the end. The core logs off anyway, but the stored
+    /// session must go too, or the next process would sign in with it.
+    fn last_sign_out(&mut self) {
+        if self.take(SIGN_OUT) {
+            drop(self.shared.take_session());
+            let _ = self.forget();
+        }
     }
 
     fn begin_stop(&mut self, end: End) {

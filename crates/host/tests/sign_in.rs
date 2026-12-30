@@ -1083,6 +1083,25 @@ fn takeover_gives_the_user_back() {
     mock.quit();
 }
 
+/// The click and the start of Steam reach the core in the same tick. The sign-out must not be lost.
+fn sign_out_in_the_tick_of_a_takeover() {
+    // With this tick, only the click makes the core look for Steam.
+    let mock = product(",signed_in=1,tick_ms=60000");
+    let (old, window) = start(&mock);
+    window.wait_stage(Stage::In);
+    std::thread::sleep(SECOND);
+    let _steam = mock.start_fake_steam();
+    std::thread::sleep(SECOND);
+    assert!(!mock.host_log_has("core.takeover"), "seen too early");
+    window.send(&UiMsg::SignOut);
+    assert_eq!(old.exit_code(TAKEOVER), Some(0));
+    mock.wait_parked(&old, ParkReason::StockSteam, LONG);
+    assert!(mock.host_log_has("core.takeover by_registry=false"));
+    assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+    mock.quit();
+    mock.assert_logs_clean();
+}
+
 fn takeover_at_every_stage() {
     let attempt = |window: &Window, stage| {
         match stage {
@@ -1364,6 +1383,7 @@ fn main() {
         damaged_file_is_removed,
         unreadable_library,
         takeover_at_any_moment_of_a_sign_in,
+        sign_out_in_the_tick_of_a_takeover,
         takeover_at_every_stage,
         takeover_gives_the_user_back,
         windows_leak_nothing,

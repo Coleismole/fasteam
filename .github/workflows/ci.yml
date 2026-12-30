@@ -97,9 +97,9 @@ jobs:
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra spin_pct=5 --expect-fail cpu
       - name: Must fail, 20 ticks per second
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --mock-extra tick_ms=50 --expect-fail wakes
-      # The CPU limit of an open window. One new library every 10 seconds stays below it.
-      - name: Must fail, 20 ticks per second with a library open
-        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra tick_ms=50 --expect-fail cpu
+      # The CPU limit of an open window. A share of time, because the cost of a tick depends on the PC.
+      - name: Must fail, 1% of a core busy with a library open
+        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra spin_pct=1 --expect-fail cpu
       - name: Rehearse signing on copies
         run: |
           $copies = Join-Path $env:RUNNER_TEMP 'signing-rehearsal'

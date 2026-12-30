@@ -1,0 +1,28 @@
+{
+  "tool_version": "0.1.0",
+  "commit": "857b243247a3d2633c83a0b1019b37ad0e566398",
+  "windows_build": "10.0.26300",
+  "core": "real",
+  "phases": {
+    "tray": {
+      "seconds": 60.00, "private_mb": 30.805, "commit_mb": 85.887, "cpu_pct_cycles": 0.2244, "host_cpu_pct": 0.2244, "switches_all": 75.180, "wakes_loop": 0.917,
+      "host_threads": { "IPC:CSteamEngine": 21.816, "CSteamController::CHIDIO Thread": 20.049, "(no name) (6)": 4.983, "CSystemManager::m_pWorkThreadPo": 4.200, "CHTTPClientThreadPool:#": 4.017, "CNet Encrypt:#": 4.017, "CJobMgr::m_WorkThreadPool:#": 4.000, "CHTTPCacheFileThreadPool:#": 4.000, "CJobMgr::m_WorkThreadPool:# (2)": 4.000, "IOCP Thread # port #": 2.000, "fs-core": 1.850, "SteamEngineWatchdogThread": 0.200, "libusb": 0.017, "(no name) (5)": 0.017, "(no name) (7)": 0.017, "fs-main": 0.000, "(no name)": 0.000, "CFileWriterThread": 0.000, "Controller Work Item Thread": 0.000, "(no name) (2)": 0.000, "(no name) (3)": 0.000, "(no name) (4)": 0.000, "(no name) (8)": 0.000, "(no name) (9)": 0.000 }
+    },
+    "window-open": {
+      "seconds": 60.00, "private_mb": 35.887, "commit_mb": 91.734, "cpu_pct_cycles": 0.2138, "host_cpu_pct": 0.2127, "switches_all": 75.130, "wakes_loop": 0.900,
+      "host_threads": { "IPC:CSteamEngine": 21.716, "CSteamController::CHIDIO Thread": 20.049, "(no name) (6)": 5.000, "CSystemManager::m_pWorkThreadPo": 4.216, "CHTTPClientThreadPool:#": 4.033, "CJobMgr::m_WorkThreadPool:# (2)": 4.016, "CJobMgr::m_WorkThreadPool:#": 4.000, "CHTTPCacheFileThreadPool:#": 4.000, "CNet Encrypt:#": 3.983, "IOCP Thread # port #": 2.000, "fs-core": 1.833, "SteamEngineWatchdogThread": 0.200, "libusb": 0.017, "fs-main": 0.000, "(no name)": 0.000, "CFileWriterThread": 0.000, "Controller Work Item Thread": 0.000, "(no name) (2)": 0.000, "(no name) (3)": 0.000, "(no name) (4)": 0.000, "(no name) (7)": 0.000, "fs-ui-tx": 0.000, "fs-ui-rx": 0.000 }
+    },
+    "window-minimised": {
+      "seconds": 60.00, "private_mb": 35.660, "commit_mb": 91.367, "cpu_pct_cycles": 0.2006, "host_cpu_pct": 0.2004, "switches_all": 75.263, "wakes_loop": 0.900,
+      "host_threads": { "IPC:CSteamEngine": 21.932, "CSteamController::CHIDIO Thread": 20.049, "(no name) (6)": 4.983, "CSystemManager::m_pWorkThreadPo": 4.200, "CJobMgr::m_WorkThreadPool:# (2)": 4.033, "CHTTPCacheFileThreadPool:#": 4.016, "CHTTPClientThreadPool:#": 4.000, "CNet Encrypt:#": 4.000, "CJobMgr::m_WorkThreadPool:#": 3.983, "IOCP Thread # port #": 2.000, "fs-core": 1.850, "SteamEngineWatchdogThread": 0.200, "libusb": 0.017, "fs-main": 0.000, "(no name)": 0.000, "CFileWriterThread": 0.000, "Controller Work Item Thread": 0.000, "(no name) (2)": 0.000, "(no name) (3)": 0.000, "(no name) (4)": 0.000, "fs-ui-tx": 0.000, "fs-ui-rx": 0.000 }
+    },
+    "other-window": {
+      "seconds": 60.00, "private_mb": 30.203, "commit_mb": 85.199, "cpu_pct_cycles": 0.1996, "host_cpu_pct": 0.1996, "switches_all": 75.230, "wakes_loop": 0.900,
+      "host_threads": { "IPC:CSteamEngine": 21.832, "CSteamController::CHIDIO Thread": 20.066, "(no name) (6)": 5.000, "CSystemManager::m_pWorkThreadPo": 4.233, "CJobMgr::m_WorkThreadPool:#": 4.016, "CHTTPClientThreadPool:#": 4.016, "CHTTPCacheFileThreadPool:#": 4.000, "CJobMgr::m_WorkThreadPool:# (2)": 4.000, "CNet Encrypt:#": 4.000, "IOCP Thread # port #": 2.000, "fs-core": 1.800, "SteamEngineWatchdogThread": 0.200, "(no name) (2)": 0.017, "libusb": 0.017, "(no name) (10)": 0.017, "(no name) (11)": 0.017, "fs-main": 0.000, "(no name)": 0.000, "CFileWriterThread": 0.000, "Controller Work Item Thread": 0.000, "(no name) (3)": 0.000, "(no name) (4)": 0.000 }
+    },
+    "window-open-timer-flag": {
+      "seconds": 60.00, "private_mb": 35.395, "commit_mb": 91.211, "cpu_pct_cycles": 0.2183, "host_cpu_pct": 0.2175, "switches_all": 72.447, "wakes_loop": 0.900,
+      "host_threads": { "CSteamController::CHIDIO Thread": 20.549, "IPC:CSteamEngine": 19.399, "(no name) (6)": 4.916, "CSystemManager::m_pWorkThreadPo": 4.050, "CHTTPClientThreadPool:#": 3.866, "CJobMgr::m_WorkThreadPool:#": 3.850, "CHTTPCacheFileThreadPool:#": 3.850, "CJobMgr::m_WorkThreadPool:# (2)": 3.850, "CNet Encrypt:#": 3.816, "IOCP Thread # port #": 2.033, "fs-core": 1.967, "SteamEngineWatchdogThread": 0.200, "libusb": 0.017, "(no name) (11)": 0.017, "fs-main": 0.000, "(no name)": 0.000, "CFileWriterThread": 0.000, "Controller Work Item Thread": 0.000, "(no name) (2)": 0.000, "(no name) (3)": 0.000, "(no name) (4)": 0.000, "fs-ui-tx (2)": 0.000, "fs-ui-rx (2)": 0.000 }
+    }
+  }
+}
