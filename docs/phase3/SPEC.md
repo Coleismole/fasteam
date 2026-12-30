@@ -134,7 +134,7 @@ All on `IClientAppManager` (slot 43, `IClientAppManagerMap`), found by name, `ex
 | `GetDownloadThrottleRateKbps` | `(u8 = 0) -> i32` | 1F585F34, 21B5573D | [B1]. 0 = the stored setting |
 | `GetUpdateInfo` | `(u32, *mut [u8; 248]) -> u8` | 27B7A56B, 29EB83CD | [B], size 0xF8 |
 | `GetDownloadStats` | `(*mut [u8; 540]) -> u8` | 5AF3472C, 5D37E1D2 | [B], size 0x21C. **Read bytes 4 to 7 only.** From 0x14 on it can hold the SteamID and name of another PC |
-| `GetAppContentInfo` | `(u32, u8 installed, *mut u32, *mut u32, *mut u64, *mut u64) -> i32` | F3C5DFD0, F5E68BE4 | [B]. **The result is the folder index** (with 1), -1 = unknown app. The two u32 are build id and time, not used. First u64: the total, on disk with 1, needed with 0. Second u64: a part that the first already contains, so never add them |
+| `GetAppContentInfo` | `(u32, u8 installed, *mut u32, *mut u32, *mut u64, *mut u64) -> i32` | F3C5DFD0, F5E68BE4 | [B]. **The result is the folder index** (with 1), -1 = unknown app. The two u32 are build id and time. The build id is compared with the `.acf`. First u64: the total, on disk with 1, needed with 0. Second u64: a part that the first already contains, so never add them |
 | `GetAppInstallDir` | `(u32, *mut u8, i32) -> i32` | 369A58D4, 38C4DD10 | [B]. Length with NUL; nothing is copied if that is more than the size. Find the NUL ourselves |
 | `GetNumLibraryFolders` | `() -> i32` | AB50EB23, ADA5C40B | [B1]. The index range can have holes |
 | `GetLibraryFolderPath` | `(i32, *mut u8, i32) -> i32` | F27C5D44, F4D27131 | [B]. Valid only if 0 < result < size |
@@ -187,7 +187,7 @@ pub trait Core { /* as before, plus: */
 - **Callbacks:** 1270006 gives `AppState`: app at 0, old state at 4, new state at 8, error at 12, 16 bytes [B: the core registers these fields under their names; the length was also seen live, L]. 1270009 gives `Transfers`: the byte at 0, 144 bytes [B]. With another length: `Transfers { on: true }`, so that the brake looks for itself. Both ids, and 1270010, no longer give `LibraryChanged`: during a download each window would read the whole library again every 10 s.
 - **Progress:** from `GetUpdateInfo`: pairs of u64 done and total at 0x50 + 0x18 * i. `Verify` uses i = 0 (`Check`). Otherwise i = 2 (`Download`) until done = total, then i = 3 (`Finish`). The error is the u32 at 0x3C. The offsets of 2, 3 and the error have two readers [B], that of 0 has one.
 - **Plausible or unknown:** done <= total < 2^53, error <= 57, folder index inside the range. If not: `None`, and the window shows no number.
-- **Time:** `facts` runs on `fs-core`, and a takeover waits for it. So the manifest check only seeks from section to section and reads the second one, never the data, and `facts` makes it only if the state has 4. More than 512 manifests: `Files`.
+- **Time:** `facts` runs on `fs-core`, and a takeover waits for it. So the manifest check of `facts` only seeks from section to section and reads the second one, never the data, and only if the state has 4. `order` reads them in full, with the limits of section 5. More than 512 manifests: `Files`.
 - **Buffers:** raise `SPARE` to 4,096 bytes for structures and paths. Path buffers hold 1,024 bytes. Paths must be valid UTF-8 and absolute.
 - **Free space:** `GetDiskFreeSpaceExW`, bytes available to the caller. A folder is `usable` if it is mounted and that call works.
 
@@ -200,25 +200,33 @@ Common: `reach` is `Change`, signed in, `NumGamesRunning` is 0 and known, else `
 | `Install` | the core knows the type of the app | `State` |
 | | state is 0 or 1. Anything begun goes through `Go`, or it could end up in two folders | `State` |
 | | no licence: `GetAppData` gives nothing for `common/eulas/<n>/id` and `/url`, n = 0 to 9 | `Eula` |
-| | folder usable | `Folder` |
+| | no DLC that the account owns has a licence; the list is `extended/listofdlc`. Unknown counts as yes. For an app that the account does not own, every DLC counts | `Eula` |
+| | the core would not uninstall another app for it: `config/replaceinstalledappid` is empty [B]. Also for `Go` and `Verify` | `Unsupported` |
+| | folder usable; `config/installdir` is known, is no link, and no other `.acf` of this library folder names it. What an earlier install of the same game left there is no reason to refuse: the question says that such files can be replaced | `Folder` |
 | | size needed is known: the first size of `GetAppContentInfo` with 0, not 0 | `NoSize` |
 | | free space >= size + 5% + 1 GiB | `Space` |
 | `Go` | state has 2, 0x10, 0x200 or 0x400, and not 0x800. If 4 is missing: the licence check too | `State`, `Eula` |
 | `Verify` | state has 4 and none of 0x6F901 [B] | `State` |
 | `Uninstall` | state has 4 and none of 0x6F9E3 [B] | `State` |
 | | the install folder exists and is a direct child of `<library folder>\steamapps\common`, without `..`, and is no link or junction | `Folder` |
-| | no other `.acf` of that library folder names the same `installdir` (without case) | `Shared` |
+| | no library folder has a path that we cannot use | `Folder` |
+| | no other `.acf` in any library folder names the same folder, one inside it or one around it, also through links, and none names this app under `SharedDepots` | `Shared` |
+| | no app under `SharedDepots` of this app has the bit 0x40 or gives no state | `Shared` |
+| | `StateFlags` in the `.acf` has 4 and none of 0x6F9E3, and `buildid` is the one of `GetAppContentInfo` | `Files` |
 | | **every manifest is there and whole** | `Files` |
+| | only in `order`: field 9 of the second section is the CRC-32 of length and data of the first. At most 64 MiB and 1 s | `Files` |
+
+**Why other apps decide too.** An uninstall reaches further than the clicked game [B, two readers]. If the game borrowed depots from an app with the bit 0x40, "shared only", the core uninstalls that app as well, and its own missing manifest would cost its whole folder. We refuse instead of asking about two games.
 
 **Why the manifests decide.** Normally the core deletes only the files that the manifests name, and leaves what the game made itself. If one manifest is missing or unreadable, it deletes **the whole install folder** [B], with every save and mod in it. So:
 1. Read `<library folder>\steamapps\appmanifest_<app>.acf`, at most 1 MiB. Take each `manifest` under `InstalledDepots`. None, or anything unexpected: `Files`.
 2. For each one `<Steam>\depotcache\<depot>_<manifest>.manifest` must exist and be a chain of sections: `D0 17 F6 71`, `BE 12 48 1F`, `17 B8 81 1B`, each with a u32 length and its data, then `AB 15 C4 32` as the last four bytes. Field 4 of the second section, "file names are encrypted", must be 0 or missing.
 
-On the PC of the owner every installed app passes the first step, and every file in `depotcache` has that form [L]. The check cannot see damage inside a section, so the question of 9.4 still warns.
+On the PC of the owner every installed app passes the first step, and every file in `depotcache` has that form [L]. The question of 9.4 still warns: the core reads the lists again later.
 
 **The licence check must not fail open.** The core installs without asking [B]. In Steam's own app data every list that is not empty has an entry with a number from 0 to 3, many have none with 0, and all entries have `id` and `url` [L]. So trying only 0 would fail open. Nested keys of `GetAppData` work [L]. That these exact keys answer is **[T-1]**. Until then the gate below stays shut. An entry that is optional or meant for another country is refused as well: that costs a trip to Steam, not a licence that nobody saw.
 
-**Gates:** `const PROVEN_LICENCE`, `PROVEN_DOWNLOAD` and `PROVEN_UNINSTALL`, each `bool = false`, in `core/src/content.rs`. With the real core a shut gate answers `Unsupported`, and `can` lacks the bit. The only exception is a run with `--content-test`, which refuses every app but the test app. An `attended` build alone opens nothing. `PROVEN_LICENCE` opens after T-1, `PROVEN_DOWNLOAD` after T-1 and T-3, `PROVEN_UNINSTALL` after T-1 and T-3 with the extra file kept. `Install`, and `Go` without the bit 4, need the first two. Update and Verify of an installed game need only `PROVEN_DOWNLOAD`.
+**Gates:** `const PROVEN_LICENCE`, `PROVEN_DOWNLOAD` and `PROVEN_UNINSTALL`, each `bool = false`, in `core/src/content.rs`. With the real core a shut gate answers `Unsupported`, and `can` lacks the bit. The only exception is a run with `--content-test`, which refuses every app but the test app. An `attended` build alone opens nothing. `PROVEN_LICENCE` opens after T-1, `PROVEN_DOWNLOAD` after T-1 and T-3, `PROVEN_UNINSTALL` after T-1 with every installed app removable and the longest check well below 1 s, and T-3 with the extra file kept in both rounds and no other app changed. `Install`, and `Go` without the bit 4, need the first two. Update and Verify of an installed game need only `PROVEN_DOWNLOAD`.
 
 ## 6. The brake (owner 3)
 
@@ -259,6 +267,8 @@ A `VecDeque` of at most 32 jobs in memory. Only the first one is given to the co
 - **Failed:** the core refused (`Steam` with its code); not active within 60 s (`NotStarted`); active before, then inactive for 30 s and not finished (`Steam` with the error of `Progress`, which is not a fault for 2, 3 and 4: then `Go` once more, after that `Steam`).
 - **Uninstall** is accepted only if no other job waits, runs or is paused, otherwise `Busy`. *Why:* behind a long download it would delete hours after the question. It runs with the switch off, and cannot be paused. While it runs, every other `Change` for an app gets `Busy`. It cannot be removed once it runs (`Busy`). It gets 280 s, because the core waits up to 250 s for the game's uninstall script [B]. Afterwards bit 4 still set: `StillThere`. Bit 0x40 set: `Shared`, nothing was deleted because other apps need it.
 - **All these clocks stand still** while the job is paused, a game runs, or the connection is lost.
+- Bit 0x40 is tested before bit 4: the core keeps both if other apps still need the files.
+- A new job replaces an ended one of the same app, so that a line in the window always means one job.
 - A finished or failed job stays in the list until it is removed, or until the process ends. The next job starts after a finished or failed one.
 - **Pause** stops the switch and keeps the queue. **Resume** goes on. **Remove** takes a job out; if it runs, `hold()` first. What was downloaded stays on the disk, and stock Steam may finish it. **First** puts a job directly behind the running one. `First` and `Remove` for an app without a job answer `State`; `Pause` and `Resume` always answer `None`.
 - A game that starts meanwhile: `hold()`, `Run::GameRuns`, and go on when no game runs. Asked once per second while a job runs or waits for this.
@@ -343,15 +353,16 @@ It shows cover, name, state, playtime, last played, size on disk or size needed,
 ### 9.4 Questions, inside the page, focus on Cancel
 | Before | Text | Buttons |
 |---|---|---|
-| Install | "Install <name>?" Folder as a ComboBox of usable folders, first the one with most free space. "Needs <size>. Free: <size>." | Install, Cancel |
+| Install | "Install <name>?" Folder as a ComboBox of usable folders, first the one with most free space. "Needs <size>. Free: <size>. Files that are already in the game's folder can be replaced." | Install, Cancel |
 | Verify | "Check the files of <name>? Changed or missing files are downloaded again. Mods can be lost." | Verify, Cancel |
 | **Uninstall** | **"Uninstall <name>? This deletes the game's files in <full folder path>. Saves, mods and Workshop content can be lost. Steam also runs the game's own uninstall program, if it has one."** | Uninstall, Cancel |
 | Remove a running job | "Stop <name>? What was downloaded stays on the disk. Steam may finish it later." | Stop, Cancel |
-| Quit or Sign out with a job | "A download is running. It stops now, and Steam or fasteam can continue it later." | Quit or Sign out, Cancel |
+| Quit or Sign out with a job that runs, waits or is paused | "There are unfinished downloads. They stop now, and Steam or fasteam can continue them later." | Quit or Sign out, Cancel |
 
 - The uninstall question appears only with a name and the complete path. Without either, no Uninstall button. Names have a letter font by script, as in the library.
 - If the app, its state or its path changes while a question is open, the question closes.
 - Update, Continue, Pause and Do next do not ask. The update is a click on exactly that game.
+- **A click acts only on what stood there when the user aimed.** For 500 ms after rows or buttons have moved, pointer clicks on them do nothing. *Why:* the host answers within milliseconds, and the second click of a double click hit the button of another game.
 - Enter never triggers the deleting button, unless the user moved the focus there.
 
 ### 9.5 Texts
@@ -372,7 +383,7 @@ It shows cover, name, state, playtime, last played, size on disk or size needed,
 | Foreign | Steam keeps starting another update. Open Steam to finish it. |
 | NotStarted | Steam did not start this download. |
 | StillThere | The game is still installed. Look at it in Steam. |
-| Shared | Other Steam content still needs these files. Nothing was deleted. |
+| Shared | Other Steam content uses these files, or this game's. Uninstall it in Steam. |
 
 `Denied(Busy)`: "A game is being uninstalled. Wait until it has finished."
 
@@ -466,13 +477,13 @@ No test may contact a network, open the real core, read a `Software\Valve` key, 
 
 They use the saved sign-in and need no scan, password or click. The owner left the choice of such tests to us on 2026-12-30. **T-1, T-2 and T-6 may run on that. T-3 to T-5 install software on his PC, if only a test app, so the lead asks him once before the first of them.** The person or agent who runs them closes stock Steam in the normal way, only if no game runs, nothing is downloading, and nobody has used keyboard or mouse for 10 minutes, and opens it again afterwards. T-3 to T-5 download up to about 2 GB: not on a metered connection. They start within 10 minutes after stock Steam was closed, so that Steam itself has just looked for updates. If the saved sign-in is not accepted: stop, no new sign-in.
 
-**Harness.** `attended` build, host argument `--content-test=<name>`, a fixed script on `fs-core`, no window. A successor never gets the argument, and the tester ends it with `--quit`. In such a run `order` refuses every app but the **test app**: the first of 1007 (Steamworks SDK Redist) and 480 (Spacewar), public ids that belong to no game library, that is not installed, already belongs to the account, has no licence agreement and needs less than 500 MB [G that one fits]. None fits: T-3 to T-5 are recorded as not possible. **Never add a licence to the account, and never use a real game instead.**
+**Harness.** `attended` build, host argument `--content-test=<name>`, a fixed script on `fs-core`, no window. A successor never gets the argument, and the tester ends it with `--quit`. In such a run `order` refuses every app but the **test app**: the first of 1007 (Steamworks SDK Redist) and 480 (Spacewar), public ids that belong to no game library, that is not installed, already belongs to the account, has no licence agreement and needs less than 500 MB [G that one fits]. None fits: T-3 to T-5 are recorded as not possible. **Never add a licence to the account, and never use a real game instead.** The test app is uninstalled only if this run installed it, or if the note in fasteam's data folder says that an earlier test did. The note is written directly before the first install and deleted once the state is 0 or 1.
 
 **Before and after every test** the harness reads all `appmanifest_*.acf` files. Before: no app may have the bits 2, 8, 0x100, 0x200 or 0x400, or T-3 to T-5 do not run, because our switch could start that update. After: every other app is still installed, with the same build and installed depots (yes/no). Its state may have gained "update required" (section 6). 228980 is reported apart, because an install can update it. The comparison ends before stock Steam starts again, as that may update games by itself. Free space at least 10 GB. Output `probe.content.*`: yes/no, ms, Valve's codes, whole percentages, and for the test app only: rate and memory.
 
 | # | Test | Record | Stop if |
 |---|---|---|---|
-| **T-1** | `read`: `reach`; folders; for every installed app folder, size, manifests; the licence keys over all owned apps. Changes nothing | reach; share of apps whose folder and size equal the `.acf`; all manifests whole yes/no; **at least one licence found yes/no**; share of the owned apps that are not installed whose state is 0 or 1; longest `facts` in ms; test app found yes/no; callback ids and lengths | crash, `overrun`, implausible values |
+| **T-1** | `read`: `reach`; folders; for every installed app folder, size, manifests; the licence keys over all owned apps. Changes nothing | reach; share of apps whose folder and size equal the `.acf`; all manifests whole yes/no; **at least one licence found yes/no**; share of the owned apps that are not installed whose state is 0 or 1; longest `facts` in ms; test app found yes/no; DLC found, and a licence on any DLC, yes/no; share of installed apps whose `config/installdir` equals the `.acf`; longest check before an uninstall in ms; callback ids and lengths | crash, `overrun`, implausible values |
 | **T-2** | `hold`: signed in, 15 min in the tray, no job | times that the brake acted; ms until quiet; CPU, wakeups | another app's file changed other than by the bit 0x400, or the brake needs over 5 s. Then Quit at once |
 | **T-3** | `cycle`: session limit 5 Mbit/s, install the test app, **`hold` after 5 s: nothing goes on before this has worked**, `Go` at 50 Mbit/s, verify it, verify again with a pause at once and `Go`, put one small file of ours into its folder, uninstall. Tick 250 ms; a second round with 1100 ms | codes; ms per step; rate for both ticks; result by state and on disk; our file still there yes/no; ms from `hold` to quiet; size needed against size on disk in percent; `GetDownloadThrottleRateKbps(0)` the same in a new process yes/no (never open `config.vdf`, it can hold sign-in data); peak memory; memory, CPU and own wakeups 5 min later | `hold` needs over 5 s, any other app is active for over 5 s, build or depots of another app change, our file is gone, a folder other than the test app's is touched |
 | **T-4** | `stop`: install at 5 Mbit/s, pause at 20%, resume, Quit at 50%. Start stock Steam and wait 5 min. Close it. `clean`: uninstall the test app if it is installed | ms from `hold` to quiet; ms of the whole Quit; stock Steam continued by itself yes/no; needed a repair yes/no | stock Steam reports an error for any app |
@@ -495,13 +506,15 @@ Order: T-1, T-2, T-6, then T-3 to T-5. A stop condition ends the series until it
 | No test app | gates stay shut | report it; the owner decides |
 
 ## 14. Known risks that stay
-- **Damaged manifest.** One that passes our check but not the core's makes the core delete the whole folder. The question says so.
+- **Damaged manifest.** The checksum is compared before the order. Damage or loss between our check and the core's reading, up to about 4 minutes later, still costs the whole folder. The question says so.
+- **Links inside a game folder.** Files that a manifest names are deleted through such a link.
 - **Takeover during an uninstall.** Files of that one game can be half deleted, while its entry stays. Verify in Steam repairs it, saves in the folder may be gone.
 - **A stray start** can begin before the brake acts, and the core may write a few files of that game. The forced case, a high-priority game with an update, cannot be tried without changing a setting of the owner.
 - **A new Steam version** turns `Change` off until somebody lists the build. That is intended.
 - **Kill or power loss during the final step.** The core has code to roll back [B1]; not tried.
 - **Dependencies other than 228980** are cut off, and the job ends in `Foreign`. A Verify also marks the dependencies of the app for a full check [B].
-- **Shared content.** An uninstall also removes shared apps that nothing else needs [B].
+- **Shared content.** An uninstall that would remove a shared app is refused. A shared app that stays can get the mark "update required".
+- **Licences of DLC.** T-1 shows whether the list of DLC answers. If it does not, `PROVEN_LICENCE` stays shut.
 - **A game that the user paused in stock Steam** loses that pause when he clicks Update here [G]. The README says so.
 - **A sleeping or broken drive** can hold up a check of free space or manifests, and with it a takeover, until the watchdog ends the process.
 - **Terms of Steam.** Valve can restrict accounts for unauthorised clients. Downloads make fasteam more visible than reading did.
