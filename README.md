@@ -37,9 +37,10 @@ This describes what is built. As said above, all of it except the view is switch
   downloads, one after the other, with pause, order and a speed limit that ends with the program. The list is not kept
   when fasteam closes. What was downloaded stays on the disk, and Steam may finish it.
 - **Uninstalling deletes the game's files.** Saves, mods and Workshop content in its folder can be lost. Steam also runs
-  the game's own uninstall program, if it has one, and removes shared content that no other game needs. fasteam asks first
-  and names the folder. It refuses if it cannot tell from Steam's own lists which files belong to the game, because
-  Steam would then delete the whole folder. It cannot see every kind of damage in those lists.
+  the game's own uninstall program, if it has one. fasteam asks first and names the folder. It refuses if another app
+  shares files with the game, because Steam could then remove that one too. It also refuses if it cannot tell from Steam's
+  own lists which files belong to the game, because Steam would then delete the whole folder. It checks these lists for
+  damage, but Steam reads them again later.
 - **Verifying** downloads changed and missing files again, so mods can be lost.
 - If you paused a game in Steam and click Update here, that pause is gone in Steam too.
 - When Steam starts, fasteam stops its download and gives way, as with everything else.
@@ -166,6 +167,6 @@ overhead**, not those of the product with Valve's core loaded.
 Two commands load Valve's core. They need Steam closed first and carry the account risk described above:
 
 - `run --core real` measures signed out, in about 13 minutes. With `--signed-in` it measures the saved sign-in instead.
-  It stops if the core is not in the state that was asked for, or if something is downloading. It never starts a download.
+  It stops if the core is not in the state that was asked for, or if fasteam itself is downloading. It never starts a download.
 - `window-effect` compares the core with a window open, minimised, closed, of another program, and with a slower timer.
   It takes about 12 minutes.

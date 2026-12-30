@@ -606,6 +606,10 @@ impl Acf {
         }
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
+    }
+
     pub fn text(&self, name: &str) -> Option<&str> {
         match get(&self.0, name)? {
             Item::Text(text) => Some(text),
@@ -645,7 +649,7 @@ impl Acf {
     /// The apps that lend depots to this one. `None` if the list has another form than expected.
     pub fn sources(&self) -> Option<Vec<u32>> {
         const NAME: &str = "SharedDepots";
-        if !self.0.iter().any(|(n, _)| n.eq_ignore_ascii_case(NAME)) {
+        if !self.has(NAME) {
             return Some(Vec::new());
         }
         let Item::List(items) = get(&self.0, NAME)? else {

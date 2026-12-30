@@ -354,7 +354,11 @@ impl Installed {
                 continue;
             }
             let acf = Acf::read(&entry.path())?;
-            let mut depots = acf.depots()?;
+            // An install that has just begun has no such list yet. That is no reason to compare nothing.
+            let mut depots = match acf.has("InstalledDepots") {
+                true => acf.depots()?,
+                false => Vec::new(),
+            };
             depots.sort_unstable();
             let app = App {
                 state: acf.number("StateFlags")?,
@@ -629,6 +633,21 @@ mod tests {
             changes(|d| fs::remove_dir(d.root.join(redist_folder)).unwrap()),
             SAME
         );
+    }
+
+    #[test]
+    fn an_install_without_a_list_of_depots_can_be_compared() {
+        let begun = |d: &Disk| {
+            let text =
+                "\"AppState\" { \"appid\" \"77\" \"StateFlags\" \"1026\" \"installdir\" \"New\" \
+                        \"buildid\" \"0\" }";
+            fs::write(d.root.join("1/steamapps/appmanifest_77.acf"), text).unwrap();
+        };
+        let disk = Disk::new();
+        begun(&disk);
+        let before = disk.read();
+        assert!(!before.is_idle(None) && before.compare(&disk.read(), None).readable);
+        assert!(before.compare(&disk.read(), None).others_same);
     }
 
     #[test]

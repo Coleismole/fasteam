@@ -39,6 +39,7 @@ READ THIS FIRST
   start.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
+- While it runs, it stops updates that Steam starts by itself. Steam makes them when you open it.
 
 USE
 - Keep both programs in the same folder and start fasteam.exe. Quit from the icon near the clock.
@@ -52,8 +53,8 @@ YOUR DATA
 - fasteam sends sign-in requests to Valve's sign-in service, only after you ask for one, and asks
   Valve's picture server for the covers of the games that you scroll past. The Steam core has its own
   connection to Steam. Nothing is sent to anybody else.
-- Signing out does not yet remove the device from your account. Do that in Steam under Steam Guard;
-  the device is called "fasteam".
+- Signing out does not remove the device "fasteam" from your account. Steam on this PC may use the
+  same sign-in: if you remove the device in Steam Guard, Steam may ask you to sign in again.
 
 Licences of the parts used are in THIRD-PARTY.txt.
 '@

@@ -226,7 +226,7 @@ On the PC of the owner every installed app passes the first step, and every file
 
 **The licence check must not fail open.** The core installs without asking [B]. In Steam's own app data every list that is not empty has an entry with a number from 0 to 3, many have none with 0, and all entries have `id` and `url` [L]. So trying only 0 would fail open. Nested keys of `GetAppData` work [L]. That these exact keys answer is **[T-1]**. Until then the gate below stays shut. An entry that is optional or meant for another country is refused as well: that costs a trip to Steam, not a licence that nobody saw.
 
-**Gates:** `const PROVEN_LICENCE`, `PROVEN_DOWNLOAD` and `PROVEN_UNINSTALL`, each `bool = false`, in `core/src/content.rs`. With the real core a shut gate answers `Unsupported`, and `can` lacks the bit. The only exception is a run with `--content-test`, which refuses every app but the test app. An `attended` build alone opens nothing. `PROVEN_LICENCE` opens after T-1, `PROVEN_DOWNLOAD` after T-1 and T-3, `PROVEN_UNINSTALL` after T-1 with every installed app removable and the longest check well below 1 s, and T-3 with the extra file kept in both rounds and no other app changed. `Install`, and `Go` without the bit 4, need the first two. Update and Verify of an installed game need only `PROVEN_DOWNLOAD`.
+**Gates:** `const PROVEN_LICENCE`, `PROVEN_DOWNLOAD` and `PROVEN_UNINSTALL`, each `bool = false`, in `core/src/content.rs`. With the real core a shut gate answers `Unsupported`, and `can` lacks the bit. The only exception is a run with `--content-test`, which refuses every app but the test app. An `attended` build alone opens nothing. `PROVEN_LICENCE` opens after T-1, `PROVEN_DOWNLOAD` after T-1 and T-3, `PROVEN_UNINSTALL` after T-1 with every installed app removable and the longest check well below 1 s, and T-3 with the extra file kept in both rounds and no other app changed. `Install`, and `Go` without the bit 4, need the first two. Update, Verify of an installed game and the speed limit need only `PROVEN_DOWNLOAD`.
 
 ## 6. The brake (owner 3)
 
@@ -347,7 +347,7 @@ It shows cover, name, state, playtime, last played, size on disk or size needed,
 - List: name, what is done, `ProgressIndicator` with a fixed value, "1.2 of 8.0 GB", state or error, **Do next**, **Remove**. An id without a row is "Other Steam content".
 - Below, from the window's own table: **Updates and unfinished installs**, each with **Update** or **Continue**, and **Update all**, which sends the next `Change` only after the `Done` of the one before, and stops at `QueueFull`. Otherwise many answers at once would fill the pipe queue, and the host would take the window for hung. Text: "This list can be out of date. Steam looks for updates only while it is open."
 - Below: **Library folders**: path, free and total space. "Add or remove folders in Steam."
-- `held`: "Steam wanted to update something by itself. fasteam stopped it." `Reach::Hold`: "Installing does not work with this Steam version yet." `Reach::None`: the same, plus "Steam's core may update games by itself."
+- `held`: "Steam wanted to update something by itself. fasteam stopped it." `Reach::Hold`: "Installing is still switched off in fasteam, or does not work with this Steam version." `Reach::None`: the same, plus "Steam's core may update games by itself."
 - No animation. Redraw at most once per second.
 
 ### 9.4 Questions, inside the page, focus on Cancel
@@ -374,7 +374,7 @@ It shows cover, name, state, playtime, last played, size on disk or size needed,
 | Busy | This game is already in the list, or something else has to finish first. |
 | GameRuns | Close the running game first. |
 | SignedOut | Not connected to Steam. Sign in, or wait until the connection is back. |
-| Unsupported | This does not work with this Steam version yet. |
+| Unsupported | This is still switched off in fasteam, or does not work with this Steam version. |
 | State | Steam does not allow this at the moment. |
 | Folder | The folder of this game or library cannot be used. |
 | Space | Not enough free space on this drive. |
@@ -439,7 +439,7 @@ State is a few counters in memory. The mock never writes a game file and ignores
 | `dl-open` | the same, Downloads tab open | 20 MB | 28 MB | 0.50% | reported |
 | `dl-after` | second run with `job=1,size_mb=2000`: wait until `QUERY_DOWNLOADS` is 0, settle, no window | as `in-tray` | as `in-tray` | as `in-tray` | as `in-tray` |
 
-The limits of `dl-tray` and `dl-open` are assumptions. If the first honest measurement misses one, change it once, with the numbers in the report. **Limits of idle scenarios do not change**: the signed-in tray stays inside 100 MB, 150 MB, 0.5% CPU and 1 own wakeup per second with the real core. An idle run ends with exit 2 if `QUERY_DOWNLOADS` is not 0, and a test in `tests/gate.rs` proves that. No new must-fail run: `tick_ms=50` already catches a tick that stays fast. A download with the real core has no budget: it is reported. Time limit of the `release` job: 45 minutes.
+The limits of `dl-tray` and `dl-open` are assumptions. If the first honest measurement misses one, change it once, with the numbers in the report. **Limits of idle scenarios do not change**: the signed-in tray stays inside 100 MB, 150 MB, 0.5% CPU and 1 own wakeup per second with the real core. An idle run ends with exit 2 if `QUERY_DOWNLOADS` is not 0, and a test in `tests/gate.rs` proves that. No new must-fail run: `tick_ms=50` already catches a tick that stays fast. A download with the real core has no budget: it is reported. Time limit of the `release` job: 45 minutes, of `check`: 30. A job `attended` lints and tests the code of the live tests.
 
 - **`pe`:** two lists. The window may hold no name of table 4.1 and none that is never resolved. The host may hold the names of 4.1, nothing else. `LaunchApp` stays forbidden in both, with the known key names as exceptions.
 - **`check-repo.ps1`:** the label `Install` is allowed now. "Play", "Launch" and "Start game" stay forbidden. Correct the text on top of the script. New: fail on tracked files named `appmanifest_*.acf`, `*.manifest` and `libraryfolders.vdf`, except made-up ones under `crates/core/tests/data`.
