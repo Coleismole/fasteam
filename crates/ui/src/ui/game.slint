@@ -1,6 +1,6 @@
 import { Button, ComboBox, Palette, ProgressIndicator, ScrollView } from "std-widgets.slint";
 import { Ask, Downloads, Game, Job } from "state.slint";
-import { Body, Heading, QuestionBox } from "parts.slint";
+import { AimedButton, Body, Heading, QuestionBox } from "parts.slint";
 import { CoverBox } from "library.slint";
 
 // What a job does, and how far it is. One label for a screen reader.
@@ -73,12 +73,17 @@ component Fact inherits HorizontalLayout {
     }
 }
 
-component Action inherits Button {
+component Action inherits AimedButton {
+    // Its bit in `Game.buttons`.
+    in property <int> bit;
     callback reached();
     enabled: !Game.busy;
     changed has-focus => {
         if self.has-focus {
+            Game.focused = bit;
             root.reached();
+        } else if Game.focused == bit {
+            Game.focused = 0;
         }
     }
 }
@@ -99,16 +104,19 @@ export component GamePage inherits FocusScope {
     }
 
     property <bool> asking: Ask.open;
-    property <int> buttons: Game.buttons;
+    property <int> lost: Game.focus-lost;
+
+    init => { Game.focused = 0; }
 
     // A button that is gone takes the focus with it, and the keys of the window would stop working.
     // "Back" is always there, and Enter on it changes nothing.
     changed asking => {
+        Game.focused = 0;
         if !asking {
             back.focus();
         }
     }
-    changed buttons => {
+    changed lost => {
         if !asking {
             back.focus();
         }
@@ -190,36 +198,42 @@ export component GamePage inherits FocusScope {
                 alignment: start;
                 spacing: 8px;
                 if Game.can-install: Action {
+                    bit: 1;
                     text: "Install";
                     primary: true;
                     reached => { to-end(); }
-                    clicked => { Game.install(); }
+                    chosen => { Game.install(); }
                 }
                 if Game.can-update: Action {
+                    bit: 2;
                     text: Game.update-text;
                     primary: true;
                     reached => { to-end(); }
-                    clicked => { Game.update(); }
+                    chosen => { Game.update(); }
                 }
                 if Game.can-verify: Action {
+                    bit: 4;
                     text: "Verify files";
                     reached => { to-end(); }
-                    clicked => { Game.verify(); }
+                    chosen => { Game.verify(); }
                 }
                 if Game.can-uninstall: Action {
+                    bit: 8;
                     text: "Uninstall";
                     reached => { to-end(); }
-                    clicked => { Game.uninstall(); }
+                    chosen => { Game.uninstall(); }
                 }
                 if Game.can-pause: Action {
+                    bit: 16;
                     text: Downloads.pause-text == "Resume" ? "Resume" : "Pause";
                     reached => { to-end(); }
-                    clicked => { Downloads.pause(); }
+                    chosen => { Downloads.pause(); }
                 }
                 if Game.can-remove: Action {
+                    bit: 32;
                     text: "Remove from queue";
                     reached => { to-end(); }
-                    clicked => { Game.remove(); }
+                    chosen => { Game.remove(); }
                 }
             }
         }

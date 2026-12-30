@@ -1,5 +1,5 @@
 import { Button, Palette } from "std-widgets.slint";
-import { Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, SignIn, Tab } from "state.slint";
+import { Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, SignIn, Tab } from "state.slint";
 import { Body, FocusHolder, Heading, LeaveQuestion } from "parts.slint";
 import { GuardPage, QrPage, SignInPage, WorkingPage } from "signin.slint";
 import { LibraryPage } from "library.slint";
@@ -7,7 +7,7 @@ import { GamePage } from "game.slint";
 import { DownloadsPage } from "downloads.slint";
 import { AboutPage, AccountPage } from "account.slint";
 
-export { Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, Palette, SignIn, Tab }
+export { Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, Palette, SignIn, Tab }
 
 component TabButton inherits Rectangle {
     in property <Tab> target;
@@ -129,9 +129,16 @@ component Notice inherits Rectangle {
 }
 
 component StatusPage inherits VerticalLayout {
-    // "Quit" was chosen while a download runs.
+    // "Quit" was chosen while there are downloads.
     property <bool> quitting;
-    property <bool> asking: quitting && Main.job-runs && !Main.lost;
+    property <bool> asking: quitting && Main.unfinished-jobs && !Main.lost;
+
+    // A question that went away must not come back by itself.
+    changed asking => {
+        if !asking {
+            quitting = false;
+        }
+    }
 
     padding: 24px;
     spacing: 12px;
@@ -172,7 +179,7 @@ component StatusPage inherits VerticalLayout {
         if !Main.lost: Button {
             text: "Quit";
             clicked => {
-                if Main.job-runs {
+                if Main.unfinished-jobs {
                     quitting = true;
                 } else {
                     Main.quit();

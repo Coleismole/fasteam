@@ -38,7 +38,7 @@ use view::{Offer, State};
 slint::slint! {
     #[edition = "1.19"]
     export {
-        Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, MainWindow, Page, Palette,
+        Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, MainWindow, Page, Palette,
         SignIn, Tab
     } from "ui/main.slint";
 }
@@ -461,6 +461,10 @@ impl App {
         main.set_can_resume(state.can_resume());
         main.set_lost(state.lost());
         let (notice, offer) = state.notice();
+        if main.get_notice() != notice {
+            // It stands above everything else.
+            self.content.borrow_mut().moved_now();
+        }
         main.set_notice(notice.into());
         main.set_notice_for_games(state.notice_for_games());
         main.set_notice_button(offer.label().into());

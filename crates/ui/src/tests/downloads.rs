@@ -5,10 +5,14 @@ use fasteam_ipc::{
     CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM, PARTLY,
 };
 
+use slint::LogicalPosition;
+
 use super::*;
 
 const GB: u64 = 1 << 30;
 const PLACE: &str = r"X:\Made Up\steamapps\common\Amber Orchard";
+const LEAVE: &str =
+    "There are unfinished downloads. They stop now, and Steam or fasteam can continue them later.";
 const ALL: u8 = CAN_INSTALL | CAN_UPDATE | CAN_VERIFY | CAN_UNINSTALL;
 
 fn job(id: u32, act: Act, step: Step) -> Entry {
@@ -224,6 +228,12 @@ pub fn all_jobs(t: &Test) {
     );
 }
 
+pub fn refused(t: &Test) {
+    t.click(&t.button("Update all"));
+    t.done(Why::Eula);
+    t.done(Why::Files);
+}
+
 pub fn end_of_list(t: &Test) {
     t.press(Key::Escape);
     (0..6).for_each(|_| t.press(Key::PageDown));
@@ -263,9 +273,7 @@ pub fn no_core(t: &Test) {
 pub fn ask_quit(t: &Test) {
     t.picture(Run::Running, vec![running(1, 15)]);
     t.click(&t.button("Quit"));
-    assert!(t.has_text(
-        "A download is running. It stops now, and Steam or fasteam can continue it later."
-    ));
+    assert!(t.has_text(LEAVE));
 }
 
 // ---- game page ----
@@ -451,6 +459,35 @@ fn a_question_closes_when_its_app_changes() {
             assert!(!test.asks());
         }
     }
+    // Its row is sometimes faster than the description. What is said again is no change.
+    let row = |flags| Event::RowState {
+        id: 1,
+        flags: INSTALL_KNOWN | flags,
+    };
+    for flags in [0, INSTALLED | UPDATE_NEEDED] {
+        for label in ["Uninstall", "Verify files", "Install"] {
+            ask(label);
+            test.event(row(INSTALLED));
+            assert!(test.asks());
+            test.event(row(flags));
+            assert!(!test.asks(), "{label} {flags}");
+        }
+    }
+    // The same in a new library, but not if only the playtime is new.
+    let library = |flags| {
+        let mut table = TableBuilder::default();
+        table.push(&Row {
+            flags,
+            ..super::row(1, "Amber Orchard")
+        });
+        test.event(Event::Library(Box::new(table.finish(0, 0))));
+    };
+    ask("Uninstall");
+    library(INSTALL_KNOWN | INSTALLED);
+    assert!(test.asks());
+    library(ALL_KNOWN | INSTALLED | UPDATE_NEEDED);
+    assert!(!test.asks());
+    test.library(variety());
     ask("Uninstall");
     test.picture(Run::Running, vec![running(1, 1)]);
     assert!(!test.asks());
@@ -477,7 +514,9 @@ fn install_goes_to_the_chosen_folder() {
     let folder = test.find(AccessibleRole::Combobox, "Folder").unwrap();
     // The one with the most free space, and none that cannot be used.
     assert_eq!(folder.accessible_value().as_deref(), Some(r"X:\Made Up"));
-    assert!(test.has_text("Install Copper Tide 2?"));
+    assert!(test.has_text(
+        "Install Copper Tide 2? Files that are already in the game's folder can be replaced."
+    ));
     assert!(test.has_text("Needs 9.0 GB. Free: 512.0 GB."));
     test.click(&folder);
     test.press(Key::DownArrow);
@@ -661,6 +700,9 @@ fn what_the_core_allows() {
         test.picture(run, vec![running(1, 1)]);
         assert!(test.has_text(want));
     }
+    // Between two jobs nothing is downloading at any speed.
+    test.picture(Run::Running, vec![job(1, Act::Update, Step::Waiting)]);
+    assert!(test.has_text("Waiting"));
 }
 
 #[test]
@@ -956,17 +998,16 @@ fn signed_out_shows_the_way_in() {
 }
 
 #[test]
-fn quit_and_sign_out_ask_only_during_a_download() {
-    let text = "A download is running. It stops now, and Steam or fasteam can continue it later.";
+fn quit_and_sign_out_ask_while_there_are_downloads() {
     let test = start("leave");
     test.control("3");
     test.picture(Run::Running, vec![running(1, 10)]);
     test.sent();
     for (label, want) in [("Quit", UiMsg::Quit), ("Sign out", UiMsg::SignOut)] {
         test.click(&test.button(label));
-        assert!(test.has_text(text));
+        assert!(test.has_text(LEAVE));
         test.press(Key::Return);
-        assert!(!test.has_text(text) && test.sent().is_empty());
+        assert!(!test.has_text(LEAVE) && test.sent().is_empty());
         test.click(&test.button(label));
         test.click(&test.button(label));
         assert!(test.sent() == [want]);
@@ -976,9 +1017,25 @@ fn quit_and_sign_out_ask_only_during_a_download() {
     // The download ends while the question stands.
     test.click(&test.button("Quit"));
     test.picture(Run::Idle, Vec::new());
-    assert!(!test.has_text(text));
+    assert!(!test.has_text(LEAVE));
     test.click(&test.button("Quit"));
     assert!(test.sent() == [UiMsg::Quit]);
+
+    // One that waits or is paused would be lost, too. One that has ended would not.
+    for (step, asks) in [
+        (Step::Waiting, true),
+        (Step::Paused, true),
+        (Step::Failed, false),
+        (Step::Finished, false),
+    ] {
+        test.picture(Run::Paused, vec![job(1, Act::Update, step)]);
+        test.click(&test.button("Quit"));
+        assert_eq!((test.has_text(LEAVE), test.sent().is_empty()), (asks, asks));
+        if asks {
+            // Cancel.
+            test.press(Key::Return);
+        }
+    }
 
     // Also where the library is still being read.
     let uninstall = job(1, Act::Uninstall, Step::Running);
@@ -987,7 +1044,7 @@ fn quit_and_sign_out_ask_only_during_a_download() {
     test.sent();
     test.picture(Run::Running, vec![running(1, 10)]);
     test.click(&test.button("Quit"));
-    assert!(test.has_text(text) && test.sent().is_empty());
+    assert!(test.has_text(LEAVE) && test.sent().is_empty());
     // The host refuses that by itself, and nothing would stop.
     test.picture(Run::Running, vec![uninstall]);
     test.click(&test.button("Quit"));
@@ -1017,4 +1074,335 @@ fn nothing_of_one_user_is_left_for_the_next() {
     test.picture(Run::Running, vec![running(1, 10)]);
     test.click(&test.button("Pause all"));
     assert_eq!(test.changes(), [("pause", 0, 0)]);
+}
+
+// ---- the place of a click ----
+
+const UPDATABLE: u8 = ALL_KNOWN | INSTALLED | UPDATE_NEEDED;
+
+/// Games that all need an update.
+fn updates(count: u32) -> Table {
+    let mut table = TableBuilder::default();
+    for id in 1..=count {
+        table.push(&Row {
+            flags: UPDATABLE,
+            ..row(id, &format!("Game {id}"))
+        });
+    }
+    table.finish(0, 0)
+}
+
+fn waits(id: u32) -> Entry {
+    job(id, Act::Update, Step::Waiting)
+}
+
+/// The Downloads tab with nine updates and these jobs.
+fn list(name: &str, size: (u32, u32), jobs: Vec<Entry>) -> Test {
+    let mut test = Test::new(name);
+    test.resize(size, 1.0);
+    test.library(updates(9));
+    test.control("2");
+    let run = if jobs.is_empty() {
+        Run::Idle
+    } else {
+        Run::Running
+    };
+    test.picture(run, jobs);
+    test.sent();
+    test
+}
+
+impl Test {
+    fn nth(&self, label: &str, n: usize) -> ElementHandle {
+        let buttons = self.with_role(AccessibleRole::Button).into_iter();
+        let same = |b: &ElementHandle| b.accessible_label().as_deref() == Some(label);
+        buttons.filter(same).nth(n).unwrap()
+    }
+
+    /// A place on a button: 0 is its top, 1 its bottom.
+    fn place(&self, button: &ElementHandle, down: f32) -> LogicalPosition {
+        let (at, size) = (button.absolute_position(), button.size());
+        LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height * down)
+    }
+
+    fn down(&self, position: LogicalPosition) {
+        let button = PointerEventButton::Left;
+        self.screen
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        self.screen
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        self.settle();
+    }
+
+    fn up(&self, position: LogicalPosition) {
+        let button = PointerEventButton::Left;
+        self.screen
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.settle();
+    }
+
+    /// Clicks a place, whatever is there.
+    fn click_at(&self, position: LogicalPosition) {
+        self.down(position);
+        self.up(position);
+    }
+
+    fn wait(&self, ms: u64) {
+        mock_elapsed_time(Duration::from_millis(ms));
+    }
+}
+
+#[test]
+fn a_double_click_on_update_starts_one_game() {
+    for (jobs, nth, size) in (0..18).map(|n| (n / 6, n / 2 % 3, [LARGE, (960, 900)][n % 2])) {
+        // One window per thread.
+        let case = move || {
+            let mut entries: Vec<_> = [running(9, 5), waits(8)].into_iter().take(jobs).collect();
+            let name = format!("double-{jobs}-{nth}-{}", size.1);
+            let test = list(&name, size, entries.clone());
+            let place = test.place(&test.nth("Update", nth), 0.5);
+            test.hurry.set(true);
+            test.click_at(place);
+            let id = nth as u32 + 1;
+            assert_eq!(test.changes(), [("update", id, 0)]);
+            test.done(Why::None);
+            entries.push(if jobs == 0 { running(id, 0) } else { waits(id) });
+            test.picture(Run::Running, entries);
+            test.click_at(place);
+            assert_eq!(test.changes(), [], "{name}");
+            assert!(!test.asks());
+        };
+        std::thread::spawn(case).join().unwrap();
+    }
+}
+
+#[test]
+fn a_double_click_on_remove_takes_one_job_out() {
+    let test = list(
+        "double-remove",
+        LARGE,
+        vec![running(1, 5), waits(2), waits(3), waits(4)],
+    );
+    let place = test.place(&test.nth("Remove", 1), 0.5);
+    test.hurry.set(true);
+    test.click_at(place);
+    assert_eq!(test.changes(), [("remove", 2, 0)]);
+    test.done(Why::None);
+    let rest = vec![running(1, 5), waits(3), waits(4)];
+    test.picture(Run::Running, rest);
+    test.click_at(place);
+    assert_eq!(test.changes(), []);
+    // The time counts from when the button goes down, however long it is held.
+    test.wait(400);
+    test.down(place);
+    test.wait(300);
+    test.up(place);
+    assert_eq!(test.changes(), []);
+    // Later it is a click like any other.
+    test.click_at(place);
+    assert_eq!(test.changes(), [("remove", 3, 0)]);
+}
+
+#[test]
+fn a_double_click_on_update_all_removes_nothing() {
+    let test = list("double-all", LARGE, vec![running(9, 3)]);
+    let place = test.place(&test.button("Update all"), 0.5);
+    test.hurry.set(true);
+    test.click_at(place);
+    assert_eq!(test.changes(), [("update", 1, 0)]);
+    test.done(Why::None);
+    test.picture(Run::Running, vec![running(9, 3), waits(1)]);
+    assert_eq!(test.changes(), [("update", 2, 0)]);
+    test.click_at(place);
+    assert_eq!(test.changes(), []);
+}
+
+#[test]
+fn a_refusal_moves_no_line() {
+    for size in [SMALL, LARGE] {
+        for down in [0.05, 0.5, 0.95] {
+            let case = move || {
+                let name = format!("refusal-{}-{down}", size.0);
+                let test = list(&name, size, Vec::new());
+                let button = test.nth("Update", 2);
+                let place = test.place(&button, down);
+                let still = || assert_eq!(test.place(&test.nth("Update", 2), down), place);
+                // It appears with the answer and goes with the next click. Slowly, so that only
+                // the place counts.
+                for _ in 0..3 {
+                    test.click_at(place);
+                    assert_eq!(test.changes(), [("update", 3, 0)]);
+                    still();
+                    test.done(Why::Eula);
+                    assert!(test.has_text(&format!("Game 3: {}", text::why(Why::Eula, 0))));
+                    still();
+                }
+            };
+            std::thread::spawn(case).join().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_line_that_goes_by_itself_misleads_no_click() {
+    let test = list("aim", LARGE, vec![running(1, 5), waits(2), waits(3)]);
+    let place = test.place(&test.nth("Remove", 1), 0.5);
+    test.hurry.set(true);
+    let next = || test.picture(Run::Running, vec![running(2, 5), waits(3), waits(4)]);
+    next();
+    test.click_at(place);
+    assert_eq!(test.changes(), []);
+    // A key has no place: the focus stays with its game.
+    test.app.window.global::<Downloads>().set_focused("".into());
+    test.nth("Remove", 1).invoke_accessible_default_action();
+    assert_eq!(test.changes(), [("remove", 3, 0)]);
+    test.done(Why::None);
+    // Numbers alone hold nothing up.
+    test.wait(600);
+    test.picture(Run::Running, vec![running(2, 6), waits(3), waits(4)]);
+    test.click_at(place);
+    assert_eq!(test.changes(), [("remove", 3, 0)]);
+}
+
+#[test]
+fn a_double_click_on_a_page_does_one_thing() {
+    let test = start("double-page");
+    test.open(1);
+    let update = info(1, INSTALLED | UPDATE_NEEDED, CAN_UPDATE);
+    for down in [0.5, 0.875] {
+        test.info(update.clone());
+        let place = test.place(&test.button("Update"), down);
+        test.sent();
+        test.hurry.set(true);
+        test.click_at(place);
+        assert_eq!(test.changes(), [("update", 1, 0)]);
+        test.done(Why::None);
+        test.picture(Run::Running, vec![running(1, 0)]);
+        test.click_at(place);
+        assert_eq!(test.changes(), [], "{down}");
+        test.hurry.set(false);
+        test.picture(Run::Idle, Vec::new());
+    }
+    // Nor does it answer a question that has only just appeared.
+    test.info(info(1, INSTALLED, CAN_UNINSTALL));
+    test.hurry.set(true);
+    test.click(&test.button("Uninstall"));
+    let yes = test.place(&test.button("Uninstall"), 0.5);
+    test.click_at(yes);
+    assert_eq!(test.changes(), []);
+    assert!(test.asks());
+    test.wait(600);
+    test.click_at(yes);
+    assert_eq!(test.changes(), [("uninstall", 1, 0)]);
+}
+
+// ---- focus and questions ----
+
+#[test]
+fn an_old_question_does_not_come_back() {
+    let test = start("again");
+    let one = |id| test.picture(Run::Running, vec![running(id, 1)]);
+    let none = || test.picture(Run::Idle, Vec::new());
+    test.control("3");
+    let quit = || {
+        one(1);
+        test.click(&test.button("Quit"));
+        assert!(test.has_text(LEAVE));
+        none();
+        one(2);
+        assert!(!test.has_text(LEAVE));
+    };
+    quit();
+    // The page that stands in for the library.
+    test.event(Event::Gap(LibGap::Unavailable));
+    test.control("1");
+    quit();
+    assert!(!test.sent().contains(&UiMsg::Quit));
+}
+
+#[test]
+fn an_ended_line_leaves_the_new_job_alone() {
+    let failed = Entry {
+        why: Why::NotStarted,
+        ..job(1, Act::Update, Step::Failed)
+    };
+    let test = list("ended", LARGE, vec![running(2, 1), failed, waits(1)]);
+    let count = || test.buttons().iter().filter(|b| *b == "Remove").count();
+    assert_eq!(count(), 2);
+    let new = test.place(&test.nth("Remove", 1), 0.5);
+    test.click_at(new);
+    assert_eq!(test.changes(), [("remove", 1, 0)]);
+    test.done(Why::None);
+    // Alone it can go.
+    test.picture(Run::Running, vec![running(2, 1), failed]);
+    assert_eq!(count(), 2);
+}
+
+#[test]
+fn a_tab_that_is_left_keeps_no_focus() {
+    let test = list("left", LARGE, Vec::new());
+    let focused = || test.app.window.global::<Downloads>().get_focused();
+    (0..3).for_each(|_| test.press(Key::Tab));
+    assert_eq!(focused(), "update 1/button");
+    test.control("3");
+    assert_eq!(focused(), "");
+    test.control("2");
+    assert_eq!(focused(), "");
+}
+
+#[test]
+fn a_page_takes_the_focus_only_from_its_own_buttons() {
+    let test = start("own-focus");
+    test.open(1);
+    test.info(info(1, INSTALLED, CAN_VERIFY));
+    // On the tabs, where Enter shows the tab that is open.
+    test.press(Key::Backtab);
+    test.picture(Run::Running, vec![running(1, 1)]);
+    test.press(Key::Return);
+    assert!(test.page_open());
+    // On a button that goes: the keys must still work.
+    test.press(Key::Tab);
+    test.press(Key::Tab);
+    test.picture(Run::Idle, Vec::new());
+    test.info(info(1, INSTALLED, CAN_VERIFY));
+    test.press(Key::Return);
+    assert!(!test.page_open(), "Back has it");
+    // On a button that stays.
+    test.open(1);
+    test.info(info(1, INSTALLED, CAN_VERIFY));
+    test.press(Key::Tab);
+    test.info(info(1, INSTALLED, CAN_VERIFY | CAN_UNINSTALL));
+    test.press(Key::Return);
+    assert!(test.asks());
+}
+
+#[test]
+fn both_answers_say_what_they_answer() {
+    let test = start("describe");
+    test.open(1);
+    test.info(info(1, INSTALLED, ALL));
+    test.click(&test.button("Uninstall"));
+    for label in ["Uninstall", "Cancel"] {
+        let text = test.button(label).accessible_description();
+        assert!(text.unwrap().starts_with("Uninstall Amber Orchard? "));
+    }
+}
+
+#[test]
+fn update_all_tells_every_reason() {
+    let test = list("reasons", LARGE, Vec::new());
+    let run = |whys: &[Why]| {
+        test.click(&test.button("Update all"));
+        for id in 0..9 {
+            test.done(*whys.get(id).unwrap_or(&Why::None));
+        }
+        assert_eq!(test.changes().len(), 9);
+    };
+    run(&[Why::Eula, Why::None, Why::Space, Why::Eula]);
+    let (eula, space) = (text::why(Why::Eula, 0), text::why(Why::Space, 0));
+    assert!(test.has_text(&format!("3 updates were refused. {eula} {space}")));
+    run(&[Why::None, Why::Space]);
+    assert!(test.has_text(&format!("Game 2: {space}")));
+    run(&[]);
+    assert!(!test.items().is_empty() && !test.has_text(&format!("Game 2: {space}")));
 }

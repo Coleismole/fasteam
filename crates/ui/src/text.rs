@@ -50,6 +50,7 @@ pub const UNKNOWN: &str = "Unknown";
 pub const OTHER_CONTENT: &str = "Other Steam content";
 pub const PAUSED: &str = "Paused";
 pub const GAME_RUNS: &str = "Waiting until the game is closed";
+pub const JOBS_WAIT: &str = "Waiting";
 pub const NO_DOWNLOAD: &str = "Nothing is downloading";
 pub const PAUSE_ALL: &str = "Pause all";
 pub const RESUME: &str = "Resume";
@@ -202,7 +203,9 @@ pub fn why(why: Why, code: u8) -> String {
         Why::Foreign => "Steam keeps starting another update. Open Steam to finish it.",
         Why::NotStarted => "Steam did not start this download.",
         Why::StillThere => "The game is still installed. Look at it in Steam.",
-        Why::Shared => "Other Steam content still needs these files. Nothing was deleted.",
+        Why::Shared => {
+            "Other Steam content uses these files, or this game's. Uninstall it in Steam."
+        }
         Why::Steam => return format!("{} (code {code})", steam_error(code)),
     };
     text.to_owned()
@@ -295,6 +298,18 @@ pub fn amount(done: u64, total: u64) -> String {
     format!("{done} of {} {name}", number(total, unit))
 }
 
+/// After "Update all", if more than one was refused. Each reason stands there once.
+pub fn refused(reasons: &[&str]) -> String {
+    let mut text = format!("{} updates were refused.", reasons.len());
+    for (at, reason) in reasons.iter().enumerate() {
+        if !reasons[..at].contains(reason) {
+            text.push(' ');
+            text.push_str(reason);
+        }
+    }
+    text
+}
+
 pub fn downloading_at(rate: u32) -> String {
     format!("Downloading at {}/s", size(rate.into()))
 }
@@ -311,7 +326,7 @@ pub fn needs(needed: u64, free: u64) -> String {
 }
 
 pub fn ask_install(name: &str) -> String {
-    format!("Install {name}?")
+    format!("Install {name}? Files that are already in the game's folder can be replaced.")
 }
 
 pub fn ask_verify(name: &str) -> String {

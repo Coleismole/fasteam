@@ -1,9 +1,9 @@
-import { Button, ComboBox, ListView, Palette } from "std-widgets.slint";
+import { ComboBox, ListView, Palette } from "std-widgets.slint";
 import { Ask, Downloads, Line, LineKind } from "state.slint";
-import { Body, Heading, Hint } from "parts.slint";
+import { AimedButton, Body, Heading, Hint } from "parts.slint";
 import { JobText, OpenQuestion } from "game.slint";
 
-component LineButton inherits Button {
+component LineButton inherits AimedButton {
     // Name of the button inside its line.
     in property <string> key;
 
@@ -61,21 +61,21 @@ component LineItem inherits VerticalLayout {
                     text: "Do next";
                     enabled: !line.busy;
                     accessible-description: line.text;
-                    clicked => { Downloads.first(line.id); }
+                    chosen => { Downloads.first(line.id); }
                 }
                 if line.can-remove: LineButton {
                     key: "\{line.key}/remove";
                     text: "Remove";
                     enabled: !line.busy;
                     accessible-description: line.text;
-                    clicked => { Downloads.remove(line.id); }
+                    chosen => { Downloads.remove(line.id); }
                 }
                 if line.button != "": LineButton {
                     key: "\{line.key}/button";
                     text: line.button;
                     enabled: !line.busy;
                     accessible-description: line.text;
-                    clicked => {
+                    chosen => {
                         if title {
                             Downloads.update-all();
                         } else {
@@ -162,10 +162,10 @@ export component DownloadsPage inherits FocusScope {
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
-            pause := Button {
+            pause := AimedButton {
                 text: Downloads.pause-text;
                 enabled: Downloads.can-pause;
-                clicked => { Downloads.pause(); }
+                chosen => { Downloads.pause(); }
             }
         }
         HorizontalLayout {
@@ -185,15 +185,6 @@ export component DownloadsPage inherits FocusScope {
                 text: "Applies until fasteam closes.";
                 vertical-alignment: center;
                 horizontal-stretch: 1;
-            }
-        }
-        if Downloads.refused != "" && !asking: HorizontalLayout {
-            padding-left: 24px;
-            padding-right: 24px;
-            Body {
-                text: Downloads.refused;
-                font-weight: 600;
-                accessible-live-region: polite;
             }
         }
         if asking: HorizontalLayout {
@@ -228,6 +219,17 @@ export component DownloadsPage inherits FocusScope {
                         }
                     }
                 }
+            }
+        }
+        // Below the list, so that it moves no line when it comes and goes.
+        if Downloads.refused != "" && !asking: HorizontalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-bottom: 12px;
+            Body {
+                text: Downloads.refused;
+                font-weight: 600;
+                accessible-live-region: polite;
             }
         }
     }

@@ -1,4 +1,5 @@
 import { Button, Palette } from "std-widgets.slint";
+import { Aim } from "state.slint";
 
 // Takes the focus where a page has no control, so that the shortcuts of the window keep working.
 export component FocusHolder inherits FocusScope {
@@ -29,6 +30,24 @@ export component Hint inherits Text {
     opacity: 0.8;
 }
 
+// For every button that other things can push away, or that appears where another one was. Use
+// `chosen`, not `clicked`.
+export component AimedButton inherits Button {
+    callback chosen();
+    property <bool> down: self.pressed;
+    changed down => {
+        if down {
+            Aim.pressed();
+        }
+    }
+    // A key or a screen reader clicks without pressing.
+    clicked => {
+        if !self.pressed || Aim.steady() {
+            root.chosen();
+        }
+    }
+}
+
 // Takes the place of what it asks about. The focus is on Cancel, so Enter alone never confirms.
 export component QuestionBox inherits VerticalLayout {
     in property <string> text;
@@ -47,9 +66,10 @@ export component QuestionBox inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        Button {
+        AimedButton {
             text: root.confirm;
-            clicked => { root.yes(); }
+            accessible-description: root.text;
+            chosen => { root.yes(); }
         }
         Button {
             text: "Cancel";
@@ -61,7 +81,7 @@ export component QuestionBox inherits VerticalLayout {
 }
 
 export component LeaveQuestion inherits QuestionBox {
-    text: "A download is running. It stops now, and Steam or fasteam can continue it later.";
+    text: "There are unfinished downloads. They stop now, and Steam or fasteam can continue them later.";
 }
 
 // For the password only. The stock field has a button that shows it, and gives it to every program

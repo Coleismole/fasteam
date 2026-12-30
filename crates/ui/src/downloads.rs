@@ -7,15 +7,25 @@ use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
     Act, AppInfo, Downloads as Picture, Entry, Folder, Part, Reach, Run, Step, UiMsg, Watch, Why,
-    CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED, LIMIT_OF_STEAM, PARTLY,
+    CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED, LIMIT_OF_STEAM, MINUTES_KNOWN,
+    PARTLY, PLAYED_KNOWN,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::library::Unfinished;
-use crate::{fonts, text, App, Ask, Downloads, Game, Job, Line, LineKind, Main, Page, Tab};
+use crate::{fonts, text, Aim, App, Ask, Downloads, Game, Job, Line, LineKind, Main, Page, Tab};
 
 /// Shortest time between two pictures that differ in numbers only.
 const REDRAW: Duration = Duration::from_millis(900);
+
+/// So long after something has moved, a click of the mouse may have been meant for what stood there
+/// before. The second click of a double click comes within this time.
+const SETTLE: Duration = Duration::from_millis(500);
+
+#[cfg(test)]
+use crate::tests::Clock;
+#[cfg(not(test))]
+use std::time::Instant as Clock;
 
 /// Mbit/s of the choices after "As set in Steam".
 const LIMITS: [u32; 6] = [5, 10, 25, 50, 100, 250];
@@ -34,6 +44,8 @@ struct Question {
     /// What the question was asked about. It closes when this changes.
     flags: u8,
     path: String,
+    /// The flags of its row, which can change before a new description comes.
+    row: u8,
     /// To install into, the one with the most free space first.
     folders: Vec<Folder>,
     chosen: usize,
@@ -56,13 +68,30 @@ pub struct Content {
     /// Left to do for "Update all", and the request that it waits for.
     rest: VecDeque<u32>,
     awaited: Option<u32>,
+    /// What "Update all" was refused so far.
+    refusals: Vec<(u32, String)>,
     /// A speed limit that was chosen while the one before had no answer.
     next_limit: Option<u32>,
     watched: Option<Watch>,
     said: String,
+    /// When something that can be clicked has last moved, come or gone.
+    moved: Option<Instant>,
+    /// When the mouse button went down on a button of ours.
+    pressed: Option<Instant>,
 }
 
 impl Content {
+    pub fn moved_now(&mut self) {
+        self.moved = Some(Clock::now());
+    }
+
+    /// Whether the click that ends now was meant for what it hits.
+    fn steady(&mut self) -> bool {
+        let at = self.pressed.take().unwrap_or_else(Clock::now);
+        let after = |moved| at.saturating_duration_since(moved) >= SETTLE;
+        self.moved.is_none_or(after)
+    }
+
     #[cfg(test)]
     pub fn last_request(&self) -> u32 {
         self.last_request
@@ -82,8 +111,8 @@ impl Content {
 
     /// The job of an app. One that has ended may stand beside a new one, which counts more.
     fn job(&self, app: u32) -> Option<&Entry> {
-        let ended = || self.entries().iter().find(|job| job.id == app);
-        self.active(app).or_else(ended)
+        let any = || self.entries().iter().find(|job| job.id == app);
+        self.active(app).or_else(any)
     }
 
     fn running(&self) -> Option<&Entry> {
@@ -93,12 +122,18 @@ impl Content {
     /// The job of an app that has not ended.
     fn active(&self, app: u32) -> Option<&Entry> {
         let mut jobs = self.entries().iter();
-        jobs.find(|job| job.id == app && !matches!(job.step, Step::Finished | Step::Failed))
+        jobs.find(|job| job.id == app && !ended(job))
     }
 
-    /// Quit and Sign out would stop it. An uninstall is not stopped, the host refuses them then.
-    fn download_runs(&self) -> bool {
-        self.running().is_some_and(|job| job.act != Act::Uninstall)
+    /// Quit and Sign out would stop them. An uninstall is not stopped, the host refuses them then.
+    fn unfinished_downloads(&self) -> bool {
+        let mut jobs = self.entries().iter();
+        jobs.any(|job| job.act != Act::Uninstall && !ended(job))
+    }
+
+    /// Not on a line that has ended while the same app has a new job: the host knows only the app.
+    fn can_remove(&self, job: &Entry) -> bool {
+        can_remove(job) && !(ended(job) && self.active(job.id).is_some())
     }
 
     /// False if only numbers have changed and the last ones were drawn a moment ago.
@@ -170,22 +205,40 @@ impl Content {
     fn done(&mut self, request: u32, why: Why, code: u8) -> Option<UiMsg> {
         let at = self.open.iter().position(|open| open.request == request)?;
         let open = self.open.swap_remove(at);
-        if why != Why::None {
-            self.refused = Some((open.app, text::why(why, code)));
-        }
+        let refusal = (why != Why::None).then(|| (open.app, text::why(why, code)));
         if self.awaited == Some(request) {
             self.awaited = None;
+            self.refusals.extend(refusal);
             // The next one would get the same answer.
             if matches!(why, Why::QueueFull | Why::SignedOut | Why::Blocked) {
                 self.rest.clear();
             }
-            return self.next_of_all();
+            let next = self.next_of_all();
+            if next.is_none() {
+                self.tell_refusals();
+            }
+            return next;
+        }
+        if refusal.is_some() {
+            self.refused = refusal;
         }
         if open.act == Act::Limit {
             let kbps = self.next_limit.take()?;
             return self.start(Act::Limit, 0, kbps);
         }
         None
+    }
+
+    /// "Update all" is through.
+    fn tell_refusals(&mut self) {
+        let mut all = std::mem::take(&mut self.refusals);
+        if all.len() > 1 {
+            let reasons: Vec<&str> = all.iter().map(|(_, text)| text.as_str()).collect();
+            all = vec![(0, text::refused(&reasons))];
+        }
+        if let Some(refusal) = all.pop() {
+            self.refused = Some(refusal);
+        }
     }
 
     fn next_of_all(&mut self) -> Option<UiMsg> {
@@ -214,6 +267,7 @@ impl Content {
         self.open.clear();
         self.rest.clear();
         self.awaited = None;
+        self.refusals.clear();
         self.next_limit = None;
         self.said.clear();
         if let Some(picture) = &mut self.picture {
@@ -251,13 +305,14 @@ impl Content {
     }
 
     /// Opens a question about the game on the page, or about a job that runs.
-    fn ask(&mut self, act: Act, app: u32, named: bool) {
+    fn ask(&mut self, act: Act, app: u32, (named, row): (bool, u8)) {
         self.refused = None;
         let mut question = Question {
             act,
             app,
             flags: 0,
             path: String::new(),
+            row,
             folders: Vec::new(),
             chosen: 0,
         };
@@ -279,7 +334,7 @@ impl Content {
     }
 
     /// Closes the question if it is about something that is no longer so.
-    fn check_question(&mut self, named: impl Fn(u32) -> bool) {
+    fn check_question(&mut self, row: impl Fn(u32) -> (bool, u8)) {
         let Some(mut question) = self.question.take() else {
             return;
         };
@@ -287,8 +342,10 @@ impl Content {
         let still = match question.act {
             Act::Remove => self.job(app).is_some_and(|job| job.step == Step::Running),
             act => {
+                let (named, flags) = row(app);
                 self.page == Some(app)
-                    && self.offers(act, named(app))
+                    && self.offers(act, named)
+                    && flags == question.row
                     && self.page_info().is_some_and(|info| {
                         info.flags == question.flags && info.path == question.path
                     })
@@ -336,9 +393,10 @@ impl Content {
             (Run::Paused, _) => text::PAUSED.to_owned(),
             (Run::GameRuns, _) => text::GAME_RUNS.to_owned(),
             (Run::Running, Some(job)) if job.part != Part::Download => sentence(text::step(job)),
-            (Run::Running, _) => {
+            (Run::Running, Some(_)) => {
                 text::downloading_at(self.picture.as_ref().map_or(0, |picture| picture.rate))
             }
+            (Run::Running, None) => text::JOBS_WAIT.to_owned(),
         }
     }
 
@@ -364,6 +422,10 @@ impl Content {
 /// The host cuts long paths in front.
 fn whole(path: &str) -> bool {
     !path.is_empty() && !path.starts_with("...")
+}
+
+fn ended(job: &Entry) -> bool {
+    matches!(job.step, Step::Finished | Step::Failed)
 }
 
 fn can_remove(job: &Entry) -> bool {
@@ -462,7 +524,7 @@ fn lines(
             job: shown,
             busy: content.busy(job.id),
             can_first: content.can_go_first(job),
-            can_remove: can_remove(job),
+            can_remove: content.can_remove(job),
             ..line(LineKind::Job, format!("job {}", job.id), &name)
         });
     }
@@ -521,8 +583,10 @@ fn lines(
 }
 
 /// Changes only what is different. A line that stays keeps its place on the screen and the focus,
-/// so a key never reaches the button of another game.
-fn sync(model: &VecModel<Line>, new: Vec<Line>) {
+/// so a key never reaches the button of another game. Returns whether a button has moved, come or
+/// gone, or may have.
+fn sync(model: &VecModel<Line>, new: Vec<Line>) -> bool {
+    let mut moved = false;
     let count = new.len();
     let keys: std::collections::HashSet<&str> = new.iter().map(|line| line.key.as_str()).collect();
     let mut old: Vec<SharedString> = model.iter().map(|line| line.key).collect();
@@ -530,16 +594,20 @@ fn sync(model: &VecModel<Line>, new: Vec<Line>) {
         if !keys.contains(old[at].as_str()) {
             old.remove(at);
             model.remove(at);
+            moved = true;
         }
     }
     drop(keys);
     for (at, line) in new.into_iter().enumerate() {
         if old.get(at) == Some(&line.key) {
-            if model.row_data(at).as_ref() != Some(&line) {
+            let before = model.row_data(at);
+            if before.as_ref() != Some(&line) {
+                moved |= before.is_none_or(|before| shape(&before) != shape(&line));
                 model.set_row_data(at, line);
             }
             continue;
         }
+        moved = true;
         // What stands before is in its place already.
         let rest = old.get(at..).unwrap_or_default();
         if let Some(from) = rest.iter().position(|key| *key == line.key) {
@@ -552,7 +620,21 @@ fn sync(model: &VecModel<Line>, new: Vec<Line>) {
     // Only if a key was there twice.
     while model.row_count() > count {
         model.remove(model.row_count() - 1);
+        moved = true;
     }
+    moved
+}
+
+/// What the height of a line and its buttons depend on. Not `detail`: it changes only for the
+/// folders, and there are no buttons below them.
+fn shape(line: &Line) -> impl PartialEq + '_ {
+    (
+        &line.button,
+        line.can_first,
+        line.can_remove,
+        &line.job.state,
+        line.job.progress >= 0.0,
+    )
 }
 
 /// Whether the button with the focus is still there.
@@ -596,11 +678,23 @@ impl App {
                 content.question = None;
                 content.refused = None;
             }
+            // The line that had the focus is gone with its tab.
+            app.window.global::<Downloads>().set_focused("".into());
             app.refresh_content();
         }));
         self.window
             .global::<crate::Library>()
             .on_open(on(App::open_page));
+
+        let aim = self.window.global::<Aim>();
+        aim.on_pressed(on(|app| {
+            app.content.borrow_mut().pressed = Some(Clock::now());
+        }));
+        let app = Rc::downgrade(self);
+        aim.on_steady(move || {
+            let app = app.upgrade();
+            app.is_some_and(|app| app.content.borrow_mut().steady())
+        });
 
         let game = self.window.global::<Game>();
         game.on_back(on(|app| {
@@ -740,10 +834,17 @@ impl App {
         {
             let mut content = self.content.borrow_mut();
             if let Some(id) = content.page {
-                content.ask(act, id, self.games.name(id).is_some());
+                content.ask(act, id, self.row(id));
             }
         }
         self.refresh_content();
+    }
+
+    /// Whether an app has a name, and its flags without those about the playtime.
+    fn row(&self, id: u32) -> (bool, u8) {
+        let flags = self.games.flags(id).unwrap_or(0);
+        let named = self.games.name(id).is_some();
+        (named, flags & !(MINUTES_KNOWN | PLAYED_KNOWN))
     }
 
     fn remove(&self, id: u32) {
@@ -751,7 +852,7 @@ impl App {
         if !self.content.borrow().job(id).is_some_and(runs) {
             return self.change(Act::Remove, id, 0);
         }
-        self.content.borrow_mut().ask(Act::Remove, id, true);
+        self.content.borrow_mut().ask(Act::Remove, id, self.row(id));
         self.refresh_content();
     }
 
@@ -763,6 +864,7 @@ impl App {
                 return;
             }
             content.rest = ids;
+            content.refusals.clear();
             content.next_of_all()
         };
         self.send_change(msg);
@@ -802,23 +904,49 @@ impl App {
             {
                 content.close_page();
             }
-            content.check_question(|id| self.games.name(id).is_some());
+            content.check_question(|id| self.row(id));
         }
         self.refresh_watch();
 
         let main = self.window.global::<Main>();
         let tab = main.get_tab();
+        let before = self.shape();
         let content = self.content.borrow();
-        main.set_job_runs(content.download_runs());
+        main.set_unfinished_jobs(content.unfinished_downloads());
         main.set_said(content.said.as_str().into());
         self.show_question(&content);
         // Before a list appears it has its content, and no work is done for one that nobody sees.
         self.show_page(&content);
         self.show_head(&content);
-        match tab {
+        let moved = match tab {
             Tab::Downloads => self.show_lines(&content),
-            _ => self.lines.clear(),
+            _ => {
+                self.lines.clear();
+                false
+            }
+        };
+        drop(content);
+        if moved || self.shape() != before {
+            self.content.borrow_mut().moved_now();
         }
+    }
+
+    /// Everything outside the lines that has buttons, moves them, or says what they do.
+    fn shape(&self) -> impl PartialEq {
+        let (ask, downloads) = (
+            self.window.global::<Ask>(),
+            self.window.global::<Downloads>(),
+        );
+        let game = self.window.global::<Game>();
+        let job = game.get_job();
+        (
+            (ask.get_open(), ask.get_text()),
+            (downloads.get_refused(), downloads.get_pause_text()),
+            (game.get_open(), game.get_row().name, game.get_buttons()),
+            (game.get_refused(), game.get_why()),
+            (game.get_folder(), game.get_size().is_empty()),
+            (game.get_has_job(), job.state, job.progress >= 0.0),
+        )
     }
 
     fn refresh_watch(&self) {
@@ -930,7 +1058,13 @@ impl App {
             _ => text::CONTINUE.into(),
         });
         let mask = (0..).zip(buttons).map(|(bit, on)| i32::from(on) << bit);
-        game.set_buttons(mask.sum());
+        let mask = mask.sum::<i32>();
+        game.set_buttons(mask);
+        let focused = game.get_focused();
+        if focused != 0 && focused & mask == 0 {
+            game.set_focused(0);
+            game.set_focus_lost(game.get_focus_lost().wrapping_add(1));
+        }
 
         // A job says itself what goes on.
         let why = info
@@ -969,17 +1103,19 @@ impl App {
         downloads.set_refused(refused.unwrap_or_default().into());
     }
 
-    fn show_lines(&self, content: &Content) {
+    /// Returns whether a button may have moved.
+    fn show_lines(&self, content: &Content) -> bool {
         let downloads = self.window.global::<Downloads>();
         let mut unfinished = self.games.unfinished();
         unfinished.retain(|app| content.active(app.id).is_none());
         let lines = lines(content, &unfinished, |id| self.games.name(id));
         let focused = downloads.get_focused();
         let lost = !focused.is_empty() && !has_button(&lines, &focused);
-        sync(&self.lines, lines);
+        let moved = sync(&self.lines, lines);
         if lost {
             downloads.set_focused("".into());
             downloads.set_focus_lost(downloads.get_focus_lost().wrapping_add(1));
         }
+        moved
     }
 }

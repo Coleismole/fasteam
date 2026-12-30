@@ -5,11 +5,12 @@
 
 mod downloads;
 
+use std::cell::Cell;
 use std::fs;
 use std::io::PipeReader;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
     cover_key, read_ui, AuthView, CodeKind, CoreState, Denial, Kind, LibGap, Logon, Note,
@@ -30,6 +31,18 @@ use crate::library::TableBuilder;
 
 const SMALL: (u32, u32) = (640, 480);
 const LARGE: (u32, u32) = (960, 640);
+
+/// The time of the window, which only the tests move on.
+pub struct Clock;
+
+impl Clock {
+    pub fn now() -> Instant {
+        thread_local! {
+            static START: Instant = Instant::now();
+        }
+        START.with(|start| *start) + Duration::from_millis(get_mocked_time())
+    }
+}
 
 struct Screen {
     window: Rc<MinimalSoftwareWindow>,
@@ -64,6 +77,8 @@ struct Test {
     size: (u32, u32),
     scale: f32,
     folder: Folder,
+    /// As fast as the host answers, not a second later.
+    hurry: Cell<bool>,
 }
 
 impl Test {
@@ -97,6 +112,7 @@ impl Test {
             size: LARGE,
             scale: 1.0,
             folder,
+            hurry: Cell::new(false),
         };
         test.resize(LARGE, 1.0);
         test.app.handle(Event::Hello { mock, same: true });
@@ -115,12 +131,13 @@ impl Test {
         self.settle();
     }
 
-    /// Draws until nothing changes any more.
+    /// Draws until nothing changes any more. That takes a second, or 10 ms in a hurry.
     fn settle(&self) -> Vec<Rgb8Pixel> {
         let size = self.screen.size();
         let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+        let step = if self.hurry.get() { 2 } else { 200 };
         for _ in 0..5 {
-            mock_elapsed_time(Duration::from_millis(200));
+            mock_elapsed_time(Duration::from_millis(step));
             self.screen.request_redraw();
             self.screen.draw_if_needed(|renderer| {
                 renderer.render(&mut pixels, size.width as usize);
@@ -520,6 +537,7 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
         ("game-ask-install", Box::new(downloads::ask_install)),
         ("game-job", Box::new(downloads::game_with_job)),
         ("downloads-jobs", Box::new(downloads::all_jobs)),
+        ("downloads-refused", Box::new(downloads::refused)),
         ("downloads-ask", Box::new(|t| t.click(&t.button("Remove")))),
         ("downloads-end", Box::new(downloads::end_of_list)),
         ("downloads-held", Box::new(downloads::held)),

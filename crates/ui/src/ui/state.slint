@@ -23,8 +23,8 @@ export global Main {
     in property <string> core;
     in property <string> trust;
     in property <bool> signed-in;
-    // A download would stop if fasteam quits or signs out.
-    in property <bool> job-runs;
+    // Downloads would stop if fasteam quits or signs out: one runs, waits or is paused.
+    in property <bool> unfinished-jobs;
     // The last change of a job, for a screen reader only.
     in property <string> said;
 
@@ -32,6 +32,14 @@ export global Main {
     callback resume();
     callback quit();
     callback restart();
+}
+
+// Guards against the second click of a double click, and against a click that was aimed at what
+// stood there a moment ago. Only the mouse has a place, so keys never ask here.
+export global Aim {
+    callback pressed();
+    // False if something has moved shortly before the mouse button went down, or since then.
+    callback steady() -> bool;
 }
 
 export global SignIn {
@@ -131,8 +139,12 @@ export global Game {
     in property <Job> job;
     in property <bool> can-pause;
     in property <bool> can-remove;
-    // Another number whenever other buttons are shown.
+    // One bit for each button that is shown, from "Install" on.
     in property <int> buttons;
+    // The bit of the button that has the focus.
+    in-out property <int> focused;
+    // Counts how often the button with the focus has gone.
+    in property <int> focus-lost;
 
     callback back();
     callback install();

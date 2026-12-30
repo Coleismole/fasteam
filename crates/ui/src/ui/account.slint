@@ -5,10 +5,22 @@ import { Body, Heading, Hint, LeaveQuestion, QuestionBox } from "parts.slint";
 export component AccountPage inherits VerticalLayout {
     // "Sign out" was chosen and is not confirmed yet.
     property <bool> asking;
-    // The same for "Quit", which asks only while a download runs.
+    // The same for "Quit", which asks only while there are downloads.
     property <bool> quitting;
     property <bool> ask-sign-out: asking && SignIn.can-sign-out;
-    property <bool> ask-quit: quitting && Main.job-runs && !Main.lost;
+    property <bool> ask-quit: quitting && Main.unfinished-jobs && !Main.lost;
+
+    // A question that went away must not come back by itself.
+    changed ask-sign-out => {
+        if !ask-sign-out {
+            asking = false;
+        }
+    }
+    changed ask-quit => {
+        if !ask-quit {
+            quitting = false;
+        }
+    }
 
     padding: 24px;
     spacing: 12px;
@@ -22,7 +34,7 @@ export component AccountPage inherits VerticalLayout {
         if Main.trust != "": Body { text: Main.trust; }
         if SignIn.expiry != "": Body { text: SignIn.expiry; font-weight: 600; }
     }
-    if ask-sign-out && Main.job-runs: LeaveQuestion {
+    if ask-sign-out && Main.unfinished-jobs: LeaveQuestion {
         confirm: "Sign out";
         yes => {
             asking = false;
@@ -30,7 +42,7 @@ export component AccountPage inherits VerticalLayout {
         }
         no => { asking = false; }
     }
-    if ask-sign-out && !Main.job-runs: QuestionBox {
+    if ask-sign-out && !Main.unfinished-jobs: QuestionBox {
         text: "Sign out of fasteam on this PC?";
         confirm: "Sign out";
         yes => {
@@ -59,7 +71,7 @@ export component AccountPage inherits VerticalLayout {
         if !Main.lost: Button {
             text: "Quit";
             clicked => {
-                if Main.job-runs {
+                if Main.unfinished-jobs {
                     quitting = true;
                 } else {
                     Main.quit();
