@@ -3,12 +3,11 @@
 //! Only reads. The names below are the only ones that are ever looked up, and a method that this
 //! build does not have makes one value unknown, or the whole library unavailable.
 
+use crate::content::{row_flags, STATE_INSTALLED};
 use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::{AppRead, CoreError};
-use fasteam_ipc::{
-    art_path_ok, Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
-};
+use fasteam_ipc::{art_path_ok, Kind, Row, MINUTES_KNOWN, PLAYED_KNOWN};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CStr};
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NOT_SUPPORTED};
@@ -41,11 +40,7 @@ const ART_TIME: &CStr = c"common/store_asset_mtime";
 const MAX_TEXT: usize = 512;
 const MAX_IDS: usize = 65_536;
 /// What we really allocate behind them, in bytes.
-const SPARE: usize = 256;
-
-// Bits of the install state.
-const STATE_UPDATE_REQUIRED: u32 = 2;
-const STATE_INSTALLED: u32 = 4;
+const SPARE: usize = 4096;
 
 trait Cell: Copy + PartialEq {
     const ZERO: Self;
@@ -108,8 +103,8 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    /// `user_methods` are those of `user`. The other two objects may be anything that the engine
-    /// returned for their slots.
+    /// The methods are those of the object before them. `apps` may be anything that the engine
+    /// returned for its slot.
     ///
     /// # Safety
     /// The objects must be null or readable, and stay valid as long as the result is used.
@@ -119,16 +114,9 @@ impl Library {
         user_methods: &HashMap<String, usize>,
         apps: Obj,
         manager: Obj,
+        manager_methods: &HashMap<String, usize>,
     ) -> Self {
-        let methods = |this: Obj, class: &str| {
-            if image.class_name(this).as_deref() == Some(class) {
-                image.methods(this)
-            } else {
-                HashMap::new()
-            }
-        };
-        let apps_methods = methods(apps, APPS_CLASS);
-        let manager_methods = methods(manager, MANAGER_CLASS);
+        let apps_methods = image.methods_of(apps, APPS_CLASS);
         let [subscribed, minutes, last_played] =
             USER_METHODS.map(|name| user_methods.get(name).copied());
         let [data] = APPS_METHODS.map(|name| apps_methods.get(name).copied());
@@ -213,13 +201,7 @@ impl Library {
 
         let mut flags = 0;
         if let Some(state) = self.install_state(id) {
-            flags |= INSTALL_KNOWN;
-            if state & STATE_INSTALLED != 0 {
-                flags |= INSTALLED;
-            }
-            if state & STATE_UPDATE_REQUIRED != 0 {
-                flags |= UPDATE_NEEDED;
-            }
+            flags |= row_flags(state);
         }
         let minutes = self.minutes(id)?;
         if minutes.is_some() {

@@ -4,6 +4,7 @@
 mod account;
 mod app;
 mod args;
+mod content;
 mod core_thread;
 mod library;
 #[cfg(feature = "attended")]

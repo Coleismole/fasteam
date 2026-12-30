@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
 use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
-use fasteam_ipc::{CoreState, Logon, Note, ParkReason, Secret, Snapshot};
+use fasteam_ipc::{CoreState, Logon, Note, ParkReason, Reach, Secret, Snapshot};
 use fasteam_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
@@ -22,6 +22,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::account::{verdict, CoreAuth, Retry, Verdict};
+use crate::content::{begins, Brake, Limits, Signs};
 use crate::library::{Library, LoadResult, Work};
 
 /// Commands to this thread, as bits.
@@ -52,10 +53,6 @@ const IDLE_MS: u32 = 1100;
 /// While connecting or logging off.
 const FAST_MS: u32 = 50;
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
-const LOG_OFF_QUIT: Duration = Duration::from_secs(5);
-const LOG_OFF_FORCED: Duration = Duration::from_secs(2);
-/// Until then two cores of one account share the install.
-const LOG_OFF_TAKEOVER: Duration = Duration::from_secs(1);
 /// For signing in and signing out while the core stays loaded.
 const LOG_OFF_STAY: Duration = Duration::from_secs(5);
 /// How long a sign-in is watched closely.
@@ -235,6 +232,7 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 retry: Retry::new(),
                 library: Library::new(no_library),
                 library_works: false,
+                brake: Brake::new(Reach::None),
                 revoke_only,
             };
             thread.run(&mode, site, parked.is_some());
@@ -290,6 +288,11 @@ fn idle_ms(mode: &Mode) -> u32 {
         Mode::Real => IDLE_MS,
         Mode::Mock(spec) => spec.tick_ms.unwrap_or(IDLE_MS),
     }
+}
+
+/// How long the end of all downloads took. `done` is false if we did not wait for it any longer.
+fn log_stop(since: Instant, done: bool) {
+    log!(Info, "dl.stop", ms = ms_since(since), done = done);
 }
 
 /// On failure also says whether this process is spoiled for another attempt.
@@ -378,6 +381,10 @@ enum Phase {
         session: Session,
         fast_until: Instant,
     },
+    /// Signs out as soon as nothing downloads any more.
+    Stopping {
+        since: Instant,
+    },
     Leaving {
         since: Instant,
     },
@@ -403,6 +410,7 @@ struct Seen {
     /// The sign-in ended, for whatever reason.
     fell_out: bool,
     library_changed: bool,
+    downloads: Signs,
 }
 
 struct CoreThread {
@@ -419,6 +427,7 @@ struct CoreThread {
     library: Library,
     /// This process has read the whole library once.
     library_works: bool,
+    brake: Brake,
     revoke_only: bool,
 }
 
@@ -487,11 +496,11 @@ impl CoreThread {
             self.wait(self.tick_ms(connect_until.is_some()));
 
             if self.take(FORCE_QUIT) {
-                return self.quit(core, LOG_OFF_FORCED, &mut watch);
+                return self.quit(core, Limits::FORCED, &mut watch);
             }
             if self.take(QUIT) {
                 if no_games(core.as_mut()) {
-                    return self.quit(core, LOG_OFF_QUIT, &mut watch);
+                    return self.quit(core, Limits::QUIT, &mut watch);
                 }
                 // Closing the core under a game hangs that game.
                 self.post(DENIED);
@@ -529,12 +538,12 @@ impl CoreThread {
             Phase::Wanted { fast_until, .. } => {
                 self.logon() != Logon::In && Instant::now() < *fast_until
             }
-            Phase::Start | Phase::Ready(_) | Phase::Leaving { .. } => true,
+            Phase::Start | Phase::Ready(_) | Phase::Stopping { .. } | Phase::Leaving { .. } => true,
             Phase::Idle => false,
         };
         if self.library.reading() {
             READING_MS
-        } else if connecting || signing {
+        } else if connecting || signing || self.brake.on_trial() {
             FAST_MS
         } else {
             self.idle_ms
@@ -567,6 +576,14 @@ impl CoreThread {
                     self.log_expiry();
                 }
                 self.arrived();
+            }
+            Phase::Stopping { since } => {
+                let quiet = !self.brake.running();
+                if quiet || now >= since + Limits::QUIT.stop {
+                    log_stop(since, quiet);
+                    let _ = core.begin_log_off();
+                    self.phase = Phase::Leaving { since: now };
+                }
             }
             Phase::Leaving { since } => {
                 let out = self.logon() == Logon::Out;
@@ -623,6 +640,14 @@ impl CoreThread {
             log!(Warn, "lib.blocked");
             self.library.block();
         }
+        let mut reach = core.reach();
+        if risk == Some(Risk::Content) {
+            log!(Warn, "dl.blocked");
+            // The crash may have been in the brake itself.
+            reach = Reach::None;
+        }
+        log!(Info, "dl.reach", reach = Code(reach.code()));
+        self.brake = Brake::new(reach);
         self.phase = Phase::Idle;
         let kept = match risk {
             // The last run could not delete it. Whatever happens, it is not used.
@@ -772,7 +797,10 @@ impl CoreThread {
         if !matches!(self.phase, Phase::Wanted { .. }) {
             return;
         }
-        self.clear_risk();
+        // The other mark belongs to the brake: the same step may have sent the first `hold`.
+        if !matches!(self.risk, Some((Risk::Content, _))) {
+            self.clear_risk();
+        }
         let verdict = verdict(result, retrying);
         let note = match verdict {
             Verdict::Wait => "wait",
@@ -802,6 +830,7 @@ impl CoreThread {
             Verdict::Hold(note) => CoreAuth::Held(note, result),
         };
         self.phase = Phase::Idle;
+        self.stop(core);
         if self.logon() != Logon::Out {
             let _ = core.begin_log_off();
         }
@@ -829,11 +858,14 @@ impl CoreThread {
         let _ = self.forget();
         self.clear_risk();
         *lock(&self.shared.session) = revoke;
-        if self.logon() != Logon::Out || matches!(self.phase, Phase::Wanted { .. }) {
+        let since = Instant::now();
+        self.phase = if self.is_out() {
+            Phase::Leaving { since }
+        } else if self.stop(core) {
             let _ = core.begin_log_off();
-        }
-        self.phase = Phase::Leaving {
-            since: Instant::now(),
+            Phase::Leaving { since }
+        } else {
+            Phase::Stopping { since }
         };
     }
 
@@ -925,6 +957,13 @@ impl CoreThread {
         self.shared.snapshot().logon
     }
 
+    /// Whether there is nothing to log off from. A logon that was started a moment ago does not
+    /// show in the state yet.
+    fn is_out(&self) -> bool {
+        let wanted = matches!(self.phase, Phase::Wanted { .. } | Phase::Stopping { .. });
+        self.logon() == Logon::Out && !wanted
+    }
+
     fn set_auth(&self, new: CoreAuth) {
         self.change_auth(|auth| *auth = new);
     }
@@ -948,6 +987,10 @@ impl CoreThread {
         }
         if self.take(LIB_ON) {
             self.library.start(now);
+        }
+        if self.brake.on_trial() {
+            // Each of the two has its own mark, and there is room for one.
+            return;
         }
         let signed_in = matches!(self.phase, Phase::Wanted { .. }) && self.logon() == Logon::In;
         if signed_in && self.library.has_work(now) {
@@ -984,12 +1027,105 @@ impl CoreThread {
         }
     }
 
+    // --- Downloads ---
+
+    /// Part of every step, so that no loop can forget it.
+    fn brake(&mut self, core: &mut dyn Core, signs: Signs) {
+        if self.brake.begin(signs) {
+            // A crash in here would come back at every start. Without a session there is no such
+            // start, and that mark must not be lost.
+            if !self.marked() {
+                self.set_risk(Risk::Content);
+            }
+            self.hold(core);
+            return;
+        }
+        if !self.brake.is_on() {
+            return;
+        }
+        let app = self.downloading(core);
+        // Nothing has been asked for by the user yet.
+        let advice = self.brake.look(app, &[], signs, Instant::now());
+        if advice.hold {
+            self.hold(core);
+        }
+        if let Some(held) = advice.held {
+            log!(Info, "dl.held", ms = to_ms(held));
+        }
+        if self.brake.end_trial() && matches!(self.risk, Some((Risk::Content, _))) {
+            self.clear_risk();
+        }
+    }
+
+    fn hold(&mut self, core: &mut dyn Core) {
+        if let Err(error) = core.hold() {
+            self.log_hold_failed(error);
+        }
+    }
+
+    fn downloading(&mut self, core: &mut dyn Core) -> Option<u32> {
+        match core.downloading() {
+            Ok(app) => Some(app),
+            Err(error) => {
+                self.log_hold_failed(error);
+                None
+            }
+        }
+    }
+
+    fn log_hold_failed(&mut self, error: CoreError) {
+        if self.brake.log_failure() {
+            let (op, code) = match error {
+                CoreError::Os { op, code } => (op, code),
+                _ => (error.park().code(), error.detail().into()),
+            };
+            log!(Error, "dl.hold_failed", op = Code(op), code = Os(code));
+        }
+    }
+
+    /// Tells the core to stop all downloads. True if there is nothing to wait for.
+    fn stop(&mut self, core: &mut dyn Core) -> bool {
+        if !self.brake.is_on() {
+            return true;
+        }
+        self.hold(core);
+        self.downloading(core) == Some(0)
+    }
+
+    /// The same, and waits. Two cores that write into one folder are worse than a slower end.
+    fn stop_and_wait(
+        &mut self,
+        core: &mut dyn Core,
+        limits: Limits,
+        mut watch: Option<&mut ProcessWatch>,
+    ) {
+        let start = Instant::now();
+        if self.stop(core) {
+            return;
+        }
+        let mut done = false;
+        while !done {
+            let limit = self.hurry(limits, &mut watch).stop;
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            self.wait(FAST_MS.min(left.as_millis() as u32 + 1));
+            if self.step(core).is_err() {
+                break;
+            }
+            done = !self.brake.running();
+        }
+        log_stop(start, done);
+    }
+
     // --- End ---
 
-    fn quit(&mut self, mut core: Box<dyn Core>, limit: Duration, watch: &mut ProcessWatch) {
+    fn quit(&mut self, mut core: Box<dyn Core>, limits: Limits, watch: &mut ProcessWatch) {
         self.begin_stop(End::Quit);
         self.last_sign_out();
-        self.log_off(core.as_mut(), limit, Some(watch));
+        self.stop_and_wait(core.as_mut(), limits, Some(watch));
+        self.log_off(core.as_mut(), limits, Some(watch));
         close(core);
     }
 
@@ -997,7 +1133,8 @@ impl CoreThread {
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
         self.last_sign_out();
-        self.log_off(core.as_mut(), LOG_OFF_TAKEOVER, None);
+        self.stop_and_wait(core.as_mut(), Limits::TAKEOVER, None);
+        self.log_off(core.as_mut(), Limits::TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
             self.update(|s| s.games = games.try_into().unwrap_or(u16::MAX));
@@ -1035,15 +1172,26 @@ impl CoreThread {
         self.update(|s| s.state = CoreState::Stopping);
     }
 
-    /// With `watch`, a start of stock Steam shortens the limit. `fs-main` does not look any more.
+    /// The limits of what has happened since. With `watch`, a start of stock Steam counts, too.
+    /// `fs-main` does not look any more.
+    fn hurry(&self, mut limits: Limits, watch: &mut Option<&mut ProcessWatch>) -> Limits {
+        if self.bits & FORCE_QUIT != 0 {
+            limits = limits.and(Limits::FORCED);
+        }
+        let steam = watch.as_mut().is_some_and(|watch| watch.poll());
+        if steam || self.bits & TAKEOVER != 0 {
+            limits = limits.and(Limits::TAKEOVER);
+        }
+        limits
+    }
+
     fn log_off(
         &mut self,
         core: &mut dyn Core,
-        mut limit: Duration,
+        limits: Limits,
         mut watch: Option<&mut ProcessWatch>,
     ) {
-        // A logon that was started a moment ago does not show in the state yet.
-        if self.logon() == Logon::Out && !matches!(self.phase, Phase::Wanted { .. }) {
+        if self.is_out() {
             return;
         }
         // From here on the core only reports what we did ourselves.
@@ -1051,13 +1199,7 @@ impl CoreThread {
         let start = Instant::now();
         if core.begin_log_off().is_ok() {
             while self.step(core).is_ok() && self.logon() != Logon::Out {
-                if self.bits & FORCE_QUIT != 0 {
-                    limit = limit.min(LOG_OFF_FORCED);
-                }
-                let steam = watch.as_mut().is_some_and(|watch| watch.poll());
-                if steam || self.bits & TAKEOVER != 0 {
-                    limit = limit.min(LOG_OFF_TAKEOVER);
-                }
+                let limit = self.hurry(limits, &mut watch).log_off;
                 let left = limit.saturating_sub(start.elapsed());
                 if left.is_zero() {
                     break;
@@ -1094,14 +1236,22 @@ impl CoreThread {
             }
             CoreEvent::Logon(state) => {
                 logon = Some(state);
+                seen.downloads.arrived |= state == Logon::In;
                 log!(Info, "core.logon", state = Code(state.code()));
             }
+            // Until the window is told about single apps, their states count as a change as well.
             CoreEvent::LibraryChanged => seen.library_changed = true,
+            CoreEvent::AppState { old, state, .. } => {
+                seen.library_changed = true;
+                seen.downloads.begun |= begins(old, state);
+            }
+            CoreEvent::Transfers { on } => seen.downloads.begun |= on,
         })?;
         if let Some(logon) = logon {
             seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
         }
+        self.brake(core, seen.downloads);
         Ok(seen)
     }
 
@@ -1150,6 +1300,9 @@ impl CoreThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fasteam_core::{AppRead, CloseReport};
+    use fasteam_ipc::{Row, Trust};
+    use std::path::PathBuf;
 
     #[test]
     fn the_later_library_command_counts() {
@@ -1157,5 +1310,327 @@ mod tests {
         assert_eq!(keep_order(QUIT | LIB_ON, LIB_OFF), QUIT | LIB_OFF);
         assert_eq!(keep_order(LIB_OFF, LIB_ON | RESUME), LIB_ON | RESUME);
         assert_eq!(keep_order(LIB_OFF, SIGN_OUT), LIB_OFF | SIGN_OUT);
+    }
+
+    /// Says what the test wants and writes down what it is asked to do.
+    struct Fake {
+        reach: Reach,
+        events: Vec<CoreEvent>,
+        app: Result<u32, CoreError>,
+        hold: Result<(), CoreError>,
+        calls: Vec<&'static str>,
+    }
+
+    const FAILURE: CoreError = CoreError::Os { op: "x", code: 1 };
+
+    impl Fake {
+        fn new(reach: Reach) -> Self {
+            Self {
+                reach,
+                events: Vec::new(),
+                app: Ok(0),
+                hold: Ok(()),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Core for Fake {
+        fn trust(&self) -> Trust {
+            Trust::Unknown
+        }
+        fn signature_ms(&self) -> Option<u32> {
+            None
+        }
+        #[cfg(feature = "attended")]
+        fn check_modules(&self) -> Result<(), CoreError> {
+            Ok(())
+        }
+        #[cfg(feature = "attended")]
+        fn probe(&mut self, _: Option<&CStr>) -> fasteam_core::Probe {
+            Default::default()
+        }
+        fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError> {
+            self.events.drain(..).for_each(on);
+            Ok(())
+        }
+        fn games_running(&mut self) -> Result<u32, CoreError> {
+            Ok(0)
+        }
+        fn begin_log_off(&mut self) -> Result<(), CoreError> {
+            self.calls.push("log-off");
+            Ok(())
+        }
+        fn can_sign_in(&self) -> bool {
+            true
+        }
+        fn log_on(&mut self, _: &Login) -> Result<i32, CoreError> {
+            Ok(OK)
+        }
+        fn owned(&mut self, _: &mut Vec<u32>) -> Result<(), CoreError> {
+            self.calls.push("library");
+            Ok(())
+        }
+        fn read_app(&mut self, _: u32, _: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError> {
+            Ok(AppRead::NoInfo)
+        }
+        fn reach(&self) -> Reach {
+            self.reach
+        }
+        fn hold(&mut self) -> Result<(), CoreError> {
+            self.calls.push("hold");
+            self.hold
+        }
+        fn downloading(&mut self) -> Result<u32, CoreError> {
+            self.calls.push("ask");
+            self.app
+        }
+        fn close(self: Box<Self>) -> CloseReport {
+            unreachable!()
+        }
+    }
+
+    /// A thread with a vault of its own, and its core, without the loop around them.
+    struct Rig {
+        thread: CoreThread,
+        core: Fake,
+        folder: PathBuf,
+    }
+
+    impl Rig {
+        fn new(name: &str, reach: Reach) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("fasteam-brake-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let vault = Vault::new(folder.clone());
+            vault.save(&MockService::session()).unwrap();
+            let thread = CoreThread {
+                shared: Box::leak(Box::new(Shared::new().unwrap())),
+                // Messages without a window go to this thread, which never reads them.
+                hwnd: 0,
+                idle_ms: IDLE_MS,
+                bits: 0,
+                vault: Some(vault),
+                risk: None,
+                phase: Phase::Start,
+                retry: Retry::new(),
+                library: Library::new(false),
+                library_works: false,
+                brake: Brake::new(Reach::None),
+                revoke_only: false,
+            };
+            Self {
+                thread,
+                core: Fake::new(reach),
+                folder,
+            }
+        }
+
+        /// One round of `live`. Returns the calls.
+        fn tick(&mut self, events: Vec<CoreEvent>) -> Vec<&'static str> {
+            self.core.events = events;
+            let seen = self.thread.step(&mut self.core).unwrap();
+            self.thread.sign_in(&mut self.core, &seen).unwrap();
+            self.thread.read_library(&mut self.core);
+            std::mem::take(&mut self.core.calls)
+        }
+
+        /// Signed in, with the first two steps of the brake done.
+        fn signed_in(name: &str) -> Self {
+            let mut rig = Self::new(name, Reach::Hold);
+            rig.tick(vec![]);
+            rig.tick(vec![CoreEvent::Logon(Logon::In)]);
+            rig.tick(vec![]);
+            assert!(rig.thread.brake.is_on() && rig.risk().is_none());
+            rig
+        }
+
+        fn risk(&self) -> Option<Vec<u8>> {
+            std::fs::read(self.folder.join("risk.bin")).ok()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    const NOTHING: [&str; 0] = [];
+
+    #[test]
+    fn the_first_hold_has_a_mark_of_its_own() {
+        let mut rig = Rig::new("first", Reach::Change);
+        assert_eq!(rig.tick(vec![]), NOTHING);
+        assert_eq!(rig.risk().as_deref(), Some(&[1][..]), "sign-in");
+        // Even if the core says that something runs: not before the sign-in.
+        let signs = [CoreEvent::Transfers { on: true }];
+        assert_eq!(rig.tick(signs.into()), NOTHING);
+        // A window waits for the library. That has to wait as well.
+        rig.thread.bits |= LIB_ON;
+        assert_eq!(rig.tick(vec![CoreEvent::Logon(Logon::In)]), ["hold"]);
+        assert_eq!(rig.risk().as_deref(), Some(&[4][..]), "content");
+        assert_eq!(rig.thread.tick_ms(false), FAST_MS);
+        assert_eq!(rig.tick(vec![]), ["ask", "library"]);
+        assert_eq!(rig.risk(), None);
+        rig.thread.bits |= LIB_OFF;
+        assert_eq!(rig.tick(vec![]), ["ask"]);
+        assert_eq!(rig.risk(), None);
+        // From now on as before, also while something foreign runs.
+        assert_eq!(rig.thread.tick_ms(false), IDLE_MS);
+        rig.core.app = Ok(7);
+        assert_eq!(rig.tick(vec![]), ["ask", "hold"]);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(rig.tick(vec![]), ["ask", "hold"]);
+        assert_eq!(rig.thread.tick_ms(false), IDLE_MS);
+        assert!(rig.risk().is_none() && rig.thread.shared.auth().is_in());
+    }
+
+    #[test]
+    fn a_failed_attempt_in_the_same_step_leaves_the_mark() {
+        let mut rig = Rig::new("same-step", Reach::Change);
+        rig.tick(vec![]);
+        let failed = CoreEvent::ConnectFailed {
+            result: 3,
+            retrying: Some(true),
+        };
+        assert_eq!(
+            rig.tick(vec![failed, CoreEvent::Logon(Logon::In)]),
+            ["hold"]
+        );
+        assert_eq!(rig.risk().as_deref(), Some(&[4][..]), "content");
+        rig.tick(vec![]);
+        assert_eq!(rig.risk(), None);
+    }
+
+    #[test]
+    fn a_mark_of_a_crash_switches_the_brake_off_once() {
+        let mut rig = Rig::new("blocked", Reach::Change);
+        std::fs::write(rig.folder.join("risk.bin"), [4]).unwrap();
+        rig.core.app = Ok(7);
+        rig.tick(vec![]);
+        assert_eq!(rig.tick(vec![CoreEvent::Logon(Logon::In)]), NOTHING);
+        assert_eq!(rig.tick(vec![CoreEvent::Transfers { on: true }]), NOTHING);
+        assert!(rig.thread.stop(&mut rig.core) && rig.core.calls.is_empty());
+        assert!(rig.risk().is_none() && rig.thread.shared.auth().is_in());
+    }
+
+    #[test]
+    fn the_mark_of_a_sign_out_stays() {
+        let mut rig = Rig::new("sign-out", Reach::Change);
+        rig.tick(vec![]);
+        rig.thread.set_risk(Risk::SignOut);
+        for events in [vec![CoreEvent::Logon(Logon::In)], vec![]] {
+            rig.core.events = events;
+            rig.thread.step(&mut rig.core).unwrap();
+            assert_eq!(rig.risk().as_deref(), Some(&[3][..]));
+        }
+        assert_eq!(rig.core.calls, ["hold", "ask"]);
+    }
+
+    #[test]
+    fn events_are_enough_to_hold() {
+        let mut rig = Rig::signed_in("events");
+        let state = |old, state| CoreEvent::AppState {
+            app: 7,
+            old,
+            state,
+            error: 0,
+        };
+        for (event, hold) in [
+            (CoreEvent::Transfers { on: true }, true),
+            (CoreEvent::Transfers { on: false }, false),
+            (state(6, 0x506), true),
+            (state(0x506, 0x406), false),
+            (CoreEvent::LibraryChanged, false),
+        ] {
+            assert_eq!(rig.tick(vec![event]).contains(&"hold"), hold);
+        }
+        let both = [state(6, 0x506), CoreEvent::Transfers { on: true }];
+        assert_eq!(rig.tick(both.into()), ["ask", "hold"], "once per step");
+    }
+
+    #[test]
+    fn a_lost_connection_does_not_end_the_brake() {
+        let mut rig = Rig::signed_in("connection");
+        let lost = [
+            CoreEvent::Disconnected(3),
+            CoreEvent::Logon(Logon::Connecting),
+        ];
+        assert_eq!(rig.tick(lost.into()), ["ask"]);
+        assert_eq!(rig.tick(vec![]), ["ask"]);
+        rig.core.app = Ok(7);
+        assert_eq!(rig.tick(vec![]), ["ask", "hold"]);
+        rig.core.app = Ok(0);
+        assert_eq!(rig.tick(vec![CoreEvent::Logon(Logon::Out)]), ["ask"]);
+        // Every new `In`, but only the first one of a process has a mark.
+        assert_eq!(rig.tick(vec![CoreEvent::Logon(Logon::In)]), ["ask", "hold"]);
+        assert!(rig.risk().is_none() && rig.thread.shared.auth().is_in());
+    }
+
+    #[test]
+    fn a_sign_in_that_is_lost_for_good_holds_first() {
+        let mut rig = Rig::signed_in("lost");
+        // Used elsewhere, and the core still says `In`.
+        let calls = rig.tick(vec![CoreEvent::Disconnected(6)]);
+        assert_eq!(calls, ["ask", "hold", "ask", "log-off"]);
+        assert_eq!(rig.tick(vec![]), ["ask"]);
+    }
+
+    #[test]
+    fn a_failing_brake_costs_nothing_else() {
+        let mut rig = Rig::new("failing", Reach::Hold);
+        rig.core.hold = Err(FAILURE);
+        rig.core.app = Err(FAILURE);
+        rig.tick(vec![]);
+        assert_eq!(rig.tick(vec![CoreEvent::Logon(Logon::In)]), ["hold"]);
+        // No answer is no permission.
+        assert_eq!(rig.tick(vec![]), ["ask", "hold"]);
+        assert!(rig.risk().is_none() && rig.thread.shared.auth().is_in());
+        assert!(!rig.thread.brake.log_failure(), "logged already");
+    }
+
+    #[test]
+    fn a_sign_out_waits_for_the_stop_and_goes_on_after_it() {
+        let mut rig = Rig::signed_in("leaving");
+        rig.core.app = Ok(7);
+        rig.thread.bits |= SIGN_OUT;
+        assert_eq!(rig.tick(vec![]), ["ask", "hold", "hold", "ask"]);
+        assert!(matches!(rig.thread.phase, Phase::Stopping { .. }));
+        assert!(!rig.folder.join("session.bin").exists(), "first of all");
+        assert_eq!(rig.thread.tick_ms(false), FAST_MS);
+        assert_eq!(rig.tick(vec![]), ["ask"], "a repeat waits");
+        rig.core.app = Ok(0);
+        assert_eq!(rig.tick(vec![]), ["ask", "log-off"]);
+        rig.tick(vec![CoreEvent::Logon(Logon::Out)]);
+        assert!(matches!(rig.thread.phase, Phase::Idle));
+
+        // Without a download there is nothing to wait for.
+        let mut rig = Rig::signed_in("leaving-idle");
+        rig.thread.bits |= SIGN_OUT;
+        assert_eq!(rig.tick(vec![]), ["ask", "hold", "ask", "log-off"]);
+        assert!(matches!(rig.thread.phase, Phase::Leaving { .. }));
+    }
+
+    #[test]
+    fn an_end_waits_for_the_stop_only_if_something_runs() {
+        let mut rig = Rig::signed_in("end");
+        let wait = |rig: &mut Rig, limits| {
+            let start = Instant::now();
+            rig.thread.stop_and_wait(&mut rig.core, limits, None);
+            (std::mem::take(&mut rig.core.calls), start.elapsed())
+        };
+        let (calls, _) = wait(&mut rig, Limits::QUIT);
+        assert_eq!(calls, ["hold", "ask"], "not one more step");
+
+        rig.core.app = Ok(7);
+        let (calls, took) = wait(&mut rig, Limits::FORCED);
+        // The brake works in here, too.
+        assert!(calls.len() > 6 && calls[2..4] == ["ask", "hold"]);
+        assert!(took >= Limits::FORCED.stop && took < Limits::TAKEOVER.stop);
+        // Stock Steam starts during a Quit.
+        rig.thread.bits |= TAKEOVER;
+        let (_, took) = wait(&mut rig, Limits::QUIT);
+        assert!(took >= Limits::TAKEOVER.stop && took < Limits::QUIT.stop);
     }
 }

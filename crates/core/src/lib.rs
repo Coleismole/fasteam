@@ -5,9 +5,11 @@
 
 mod active_process;
 mod builds;
+mod content;
 mod library;
 mod mock;
 mod mock_apps;
+mod mock_content;
 mod pe;
 #[cfg(feature = "attended")]
 mod probe;
@@ -18,7 +20,7 @@ mod stock;
 mod testing;
 
 use active_process::ActiveProcess;
-use fasteam_ipc::{Logon, ParkReason, Row, Trust};
+use fasteam_ipc::{Act, Folder, Logon, ParkReason, Reach, Row, Trust, Why};
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -32,6 +34,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub use active_process::KeyWatch;
+pub use content::{row_flags, Answer, Facts, Order, Progress};
 pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
 #[cfg(feature = "attended")]
@@ -121,6 +124,19 @@ pub enum CoreEvent {
     Logon(Logon),
     /// Something about the games may have changed. Only a hint.
     LibraryChanged,
+    /// The install state of an app has changed.
+    AppState {
+        app: u32,
+        old: u32,
+        state: u32,
+        /// Number of Valve's error list.
+        error: u32,
+    },
+    /// Downloads began or ended. Also sent as `on` if this build reports such a change in a form
+    /// that we do not know, so that the host looks for itself.
+    Transfers {
+        on: bool,
+    },
 }
 
 /// A sign-in for the core. No `Debug`.
@@ -164,6 +180,43 @@ pub trait Core {
     fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError>;
     /// Calls `with` once for a kind that we list.
     fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError>;
+    /// What this build may do with downloads. The defaults below are those of a core that can do
+    /// nothing with them.
+    fn reach(&self) -> Reach {
+        Reach::None
+    }
+    /// Stops all downloads, always, whatever the core says about them. It takes a moment: see
+    /// `downloading`.
+    fn hold(&mut self) -> Result<(), CoreError> {
+        Err(content::unsupported())
+    }
+    /// The app that the core is updating right now, or 0.
+    fn downloading(&mut self) -> Result<u32, CoreError> {
+        Err(content::unsupported())
+    }
+    /// The bits of the install state.
+    fn app_state(&mut self, _app: u32) -> Result<u32, CoreError> {
+        Err(content::unsupported())
+    }
+    /// `None` if the core gives no believable numbers.
+    fn progress(&mut self, _app: u32, _act: Act) -> Result<Option<Progress>, CoreError> {
+        Err(content::unsupported())
+    }
+    /// Bytes per second.
+    fn rate(&mut self) -> Result<u32, CoreError> {
+        Err(content::unsupported())
+    }
+    /// Replaces `out` with the library folders.
+    fn folders(&mut self, _out: &mut Vec<Folder>) -> Result<(), CoreError> {
+        Err(content::unsupported())
+    }
+    fn facts(&mut self, _app: u32) -> Result<Facts, CoreError> {
+        Err(content::unsupported())
+    }
+    /// Makes all checks again, then the one call.
+    fn order(&mut self, _order: &Order) -> Result<Answer, CoreError> {
+        Ok(Answer::No(Why::Unsupported, 0))
+    }
     /// The check of `log_on` at another time, so that a live test can stop before there is a token.
     /// It does not count for `log_on`.
     #[cfg(feature = "attended")]

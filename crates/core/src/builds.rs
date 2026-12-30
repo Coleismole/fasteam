@@ -5,6 +5,8 @@ use fasteam_ipc::Trust;
 /// (TimeDateStamp, SizeOfImage) from the headers of the mapped image.
 const TESTED: &[(u32, u32)] = &[
     (0x6B29_A23C, 0x01CA_6000), // 11.36.18.21
+    #[cfg(test)]
+    (crate::pe::fake::TESTED_STAMP, crate::pe::fake::SIZE as u32),
 ];
 
 /// For a build that has passed every check. Anything that changes state (install, cloud, ...)

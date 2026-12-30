@@ -3,11 +3,12 @@
 
 use crate::active_process::{ActiveProcess, Saved, Witness};
 use crate::mock_apps::{mock_app, mock_app_id, MAX_APPS};
+use crate::mock_content::MockContent;
 use crate::stock::Stock;
 use crate::{
     AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login, OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Logon, Row, Trust};
+use fasteam_ipc::{Logon, Reach, Row, Trust};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -90,6 +91,11 @@ pub struct MockSpec {
     pub lib: MockLibrary,
     /// `LibraryChanged` in every step.
     pub churn: bool,
+    pub reach: Reach,
+    /// How many times the core starts an update that nobody asked for.
+    pub foreign: u32,
+    /// Time from `hold` until nothing downloads any more.
+    pub stop_ms: u32,
 }
 
 impl MockSpec {
@@ -119,6 +125,9 @@ impl MockSpec {
             apps: 0,
             lib: MockLibrary::Ok,
             churn: false,
+            reach: Reach::Change,
+            foreign: 0,
+            stop_ms: 100,
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -166,6 +175,16 @@ impl MockSpec {
                     }
                 }
                 "churn" => spec.churn = number(0, 1)? == 1,
+                "reach" => {
+                    spec.reach = match value {
+                        "none" => Reach::None,
+                        "hold" => Reach::Hold,
+                        "change" => Reach::Change,
+                        _ => return Err(()),
+                    }
+                }
+                "foreign" => spec.foreign = number(0, u32::MAX)?,
+                "stop_ms" => spec.stop_ms = number(0, u32::MAX)?,
                 _ => return Err(()),
             }
         }
@@ -266,6 +285,7 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
         goodbye: None,
         logon: Logon::Out,
         logging_off: false,
+        content: MockContent::new(spec),
         // Not zero, so that every page is really written.
         _ballast: std::hint::black_box(vec![1; spec.ballast_mb as usize * 1024 * 1024]),
         _spinner: (spec.spin_pct > 0).then(|| Spinner::start(spec.spin_pct)),
@@ -306,6 +326,7 @@ struct MockCore {
     /// The state reported last.
     logon: Logon,
     logging_off: bool,
+    content: MockContent,
     _ballast: Vec<u8>,
     _spinner: Option<Spinner>,
     _lock: InstallLock,
@@ -390,6 +411,7 @@ impl Core for MockCore {
             self.logon = logon;
             on(CoreEvent::Logon(logon));
         }
+        self.content.step(logon == Logon::In, on);
         Ok(())
     }
 
@@ -454,6 +476,18 @@ impl Core for MockCore {
             std::thread::sleep(SLOW_READ);
         }
         Ok(mock_app(id, with))
+    }
+
+    fn reach(&self) -> Reach {
+        self.content.reach()
+    }
+
+    fn hold(&mut self) -> Result<(), CoreError> {
+        self.content.hold()
+    }
+
+    fn downloading(&mut self) -> Result<u32, CoreError> {
+        self.content.downloading()
     }
 
     #[cfg(feature = "attended")]
@@ -544,6 +578,7 @@ mod tests {
         assert_eq!((s.log_off_ms, s.hang), (0, MockHang::None));
         assert_eq!((s.wipe_user, s.apps, s.churn), (true, 0, false));
         assert_eq!(s.lib, MockLibrary::Ok);
+        assert_eq!((s.reach, s.foreign, s.stop_ms), (Reach::Change, 0, 100));
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -554,7 +589,7 @@ mod tests {
             "open_ms=1,refuse=5,games=2,step_hang_after=3,close_hang=1,ballast_mb=64,\
              spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z,signed_in=1,signin=wrong-once,\
              logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1,\
-             log_off_ms=8,hang=log-on",
+             log_off_ms=8,hang=log-on,reach=hold,foreign=9,stop_ms=5",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -567,6 +602,11 @@ mod tests {
         assert_eq!((s.wipe_user, s.apps, s.churn), (false, 20_000, true));
         assert_eq!(s.lib, MockLibrary::Slow);
         assert_eq!((s.log_off_ms, s.hang), (8, MockHang::LogOn));
+        assert_eq!((s.reach, s.foreign, s.stop_ms), (Reach::Hold, 9, 5));
+        for reach in [Reach::None, Reach::Hold, Reach::Change] {
+            let s = MockSpec::parse(&format!("id=a,reach={}", reach.code())).unwrap();
+            assert_eq!(s.reach, reach);
+        }
 
         for name in SIGN_INS {
             let s = MockSpec::parse(&format!("id=a,signin={name}")).unwrap();
@@ -615,6 +655,10 @@ mod tests {
             "id=a,apps=20001",
             "id=a,lib=no",
             "id=a,churn=2",
+            "id=a,reach=",
+            "id=a,reach=all",
+            "id=a,foreign=-1",
+            "id=a,stop_ms=x",
             "id=a,log_off_ms=x",
             "id=a,hang=1",
             "id=a,close_hang=2",
@@ -737,6 +781,8 @@ mod tests {
                         l.code().to_owned()
                     }
                     CoreEvent::LibraryChanged => "library".to_owned(),
+                    CoreEvent::AppState { old, state, .. } => format!("state {old:x} {state:x}"),
+                    CoreEvent::Transfers { on } => format!("transfers {on}"),
                 });
             })
             .unwrap();
@@ -859,6 +905,78 @@ mod tests {
         let start = Instant::now();
         assert_eq!(core.read_app(0, &mut |_| {}), Ok(AppRead::NoInfo));
         assert!(start.elapsed() >= SLOW_READ);
+    }
+
+    /// Steps until `downloading` changes from 0 to an app or back.
+    fn step_until_running(core: &mut dyn Core, want: bool) -> (Vec<String>, Duration) {
+        let start = Instant::now();
+        let mut seen = Vec::new();
+        while (core.downloading().unwrap() != 0) != want {
+            assert!(start.elapsed() < Duration::from_secs(20), "stuck: {seen:?}");
+            std::thread::sleep(Duration::from_millis(5));
+            core.step(&mut |e| match e {
+                CoreEvent::AppState {
+                    app,
+                    old,
+                    state,
+                    error,
+                } => {
+                    assert_eq!((app, error), (mock_app_id(18), 0));
+                    seen.push(format!("state {old:x} {state:x}"));
+                }
+                CoreEvent::Transfers { on } => seen.push(format!("transfers {on}")),
+                _ => {}
+            })
+            .unwrap();
+        }
+        (seen, start.elapsed())
+    }
+
+    #[test]
+    fn a_foreign_download_runs_until_it_is_held() {
+        let (mode, site, _, _cleanup) = setup(",logon_ms=0,foreign=2,stop_ms=200");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        assert_eq!(core.reach(), Reach::Change);
+        // Nothing to stop. That is no error.
+        core.hold().unwrap();
+        assert_eq!(core.downloading(), Ok(0));
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+
+        let (seen, took) = step_until_running(core.as_mut(), true);
+        assert_eq!(seen, ["state 6 506", "transfers true"]);
+        assert!(took >= Duration::from_millis(1900), "{took:?}");
+        assert_eq!(core.downloading(), Ok(mock_app_id(18)));
+
+        let held = Instant::now();
+        core.hold().unwrap();
+        assert_ne!(core.downloading(), Ok(0), "takes a moment");
+        // A second one does not make it longer.
+        std::thread::sleep(Duration::from_millis(100));
+        core.hold().unwrap();
+        let (seen, _) = step_until_running(core.as_mut(), false);
+        assert_eq!(seen, ["state 506 406", "transfers false"]);
+        assert!(held.elapsed() >= Duration::from_millis(200));
+
+        let (seen, took) = step_until_running(core.as_mut(), true);
+        assert_eq!(seen, ["state 406 506", "transfers true"]);
+        assert!(took >= Duration::from_millis(900), "{took:?}");
+        // A log-off stops it as well, and nothing starts without a sign-in.
+        core.begin_log_off().unwrap();
+        step_until_running(core.as_mut(), false);
+    }
+
+    #[test]
+    fn without_reach_nothing_can_be_held() {
+        let (mode, site, _, _cleanup) = setup(",reach=none");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        assert_eq!(core.reach(), Reach::None);
+        assert!(core.hold().is_err() && core.downloading().is_err());
+
+        let (mode, site, _, _cleanup) = setup(",reach=hold");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        assert_eq!(core.reach(), Reach::Hold);
+        assert_eq!((core.hold(), core.downloading()), (Ok(()), Ok(0)));
     }
 
     #[test]

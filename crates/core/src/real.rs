@@ -4,7 +4,8 @@
 //! from what we know, we refuse before calling it.
 
 use crate::active_process::{read_value, ActiveProcess, Saved, Value, Witness};
-use crate::library::Library;
+use crate::content::Content;
+use crate::library::{Library, MANAGER_CLASS};
 use crate::pe::Image;
 #[cfg(feature = "attended")]
 use crate::probe::{self, Probe};
@@ -14,7 +15,7 @@ use crate::{
     builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
     OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Logon, Row, Trust};
+use fasteam_ipc::{Logon, Reach, Row, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
@@ -287,8 +288,10 @@ unsafe fn start(
     let sign_in = set_login_token.zip(log_on);
     let apps = interface(GET_APPS_IFACE);
     let manager = interface(GET_MANAGER_IFACE);
+    let manager_methods = image.methods_of(manager, MANAGER_CLASS);
+    let trust = builds::trust(image.build());
     #[cfg(feature = "attended")]
-    let attended = Attended::new(image, &methods, manager);
+    let attended = Attended::new(&methods, manager, &manager_methods);
     Ok(SteamCore {
         run_frame: session.engine.method(RUN_FRAME),
         user,
@@ -296,14 +299,15 @@ unsafe fn start(
         log_off: function(log_off),
         num_games_running: function(num_games_running),
         sign_in: sign_in.map(|(token, log_on)| (function(token), function(log_on))),
-        library: Library::new(image, user, &methods, apps, manager),
+        library: Library::new(image, user, &methods, apps, manager, &manager_methods),
+        content: Content::new(image, manager, &manager_methods, trust),
         modules,
         signature_ms: 0,
         #[cfg(feature = "attended")]
         attended,
         get_callback,
         free_callback,
-        trust: builds::trust(image.build()),
+        trust,
         logon: Logon::Out,
         logging_off: false,
         session,
@@ -397,6 +401,7 @@ pub(crate) struct SteamCore {
     num_games_running: NumGamesRunning,
     sign_in: Option<(SetLoginToken, LogOn)>,
     library: Library,
+    content: Content,
     modules: Modules,
     signature_ms: u32,
     #[cfg(feature = "attended")]
@@ -424,16 +429,10 @@ impl Attended {
     /// # Safety
     /// As for `Library::new`.
     unsafe fn new(
-        image: &Image,
         user_methods: &std::collections::HashMap<String, usize>,
         manager: Obj,
+        manager_methods: &std::collections::HashMap<String, usize>,
     ) -> Self {
-        let known = image.class_name(manager).as_deref() == Some(crate::library::MANAGER_CLASS);
-        let manager_methods = if known {
-            image.methods(manager)
-        } else {
-            Default::default()
-        };
         let [cached] = probe::USER_METHODS.map(|name| user_methods.get(name).copied());
         let [installed] = probe::MANAGER_METHODS.map(|name| manager_methods.get(name).copied());
         Self {
@@ -457,13 +456,15 @@ fn logon(state: i32) -> Logon {
 
 /// Something about licences, app data or installed apps has changed. The public sources disagree on
 /// some of these numbers, so they are only a hint to read again, and no payload is looked at.
-const LIBRARY_CHANGED: [i32; 8] = [
-    1020094, 1020046, 1020070, 1280003, 1270006, 1280006, 1270010, 1280010,
-];
+const LIBRARY_CHANGED: [i32; 6] = [1020094, 1020046, 1020070, 1280003, 1280006, 1280010];
+/// The state of an app has changed: app, old state, new state, error.
+const APP_STATE: i32 = 1270006;
+/// Downloads began or ended: the first byte.
+const TRANSFERS: i32 = 1270009;
 
 impl CallbackMsg {
     /// The only parts of a payload that we ever read: the EResult at the start of 102 and 103,
-    /// and the byte behind it in 102.
+    /// the byte behind it in 102, and what the two constants above say.
     ///
     /// # Safety
     /// If `data` is not null, it must point to `len` readable bytes.
@@ -485,6 +486,22 @@ impl CallbackMsg {
                     .then(|| unsafe { *self.data.add(4) } != 0),
             }),
             103 => Some(CoreEvent::Disconnected(eresult())),
+            APP_STATE if !self.data.is_null() && self.len == 16 => {
+                // SAFETY: sixteen bytes, by the contract above.
+                let [app, old, state, error] =
+                    unsafe { self.data.cast::<[u32; 4]>().read_unaligned() };
+                Some(CoreEvent::AppState {
+                    app,
+                    old,
+                    state,
+                    error,
+                })
+            }
+            TRANSFERS if !self.data.is_null() && self.len == 144 => Some(CoreEvent::Transfers {
+                // SAFETY: not empty, by the contract above.
+                on: unsafe { *self.data } != 0,
+            }),
+            APP_STATE | TRANSFERS => Some(CoreEvent::Transfers { on: true }),
             id if LIBRARY_CHANGED.contains(&id) => Some(CoreEvent::LibraryChanged),
             _ => None,
         }
@@ -601,6 +618,20 @@ impl Core for SteamCore {
         unsafe { self.attended.tally.read_app(&self.library, id, with) }
     }
 
+    fn reach(&self) -> Reach {
+        self.content.reach()
+    }
+
+    fn hold(&mut self) -> Result<(), CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.hold() }
+    }
+
+    fn downloading(&mut self) -> Result<u32, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.content.downloading() }
+    }
+
     #[cfg(feature = "attended")]
     fn check_modules(&self) -> Result<(), CoreError> {
         self.modules.look()
@@ -645,7 +676,8 @@ mod tests {
     //! functions below. Nothing of Valve's is loaded, and no real Steam key is read.
 
     use super::*;
-    use crate::pe::fake::{Class, FakeImage};
+    use crate::content;
+    use crate::pe::fake::{Class, FakeImage, TESTED_STAMP};
     use crate::testing::{unique_id, FakeProcess, KeyCleanup, TempDir};
     use crate::wide;
     use fasteam_ipc::{Kind, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED};
@@ -686,6 +718,10 @@ mod tests {
         /// Ids that the core lists as installed.
         listed: Vec<u32>,
         listed_count: Option<u32>,
+        /// What the switch for downloads was set to.
+        switched: Vec<u8>,
+        switch_result: u8,
+        downloading: u32,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -799,7 +835,7 @@ mod tests {
             is_user(this) && capacity == 65_536 && flag == 0,
         );
         world(|w| {
-            // SAFETY: the caller has at least `capacity` + 64 cells.
+            // SAFETY: the caller has at least `capacity` + 1024 cells.
             unsafe {
                 std::ptr::copy_nonoverlapping(w.owned.as_ptr(), out, w.owned.len());
                 if w.overrun == Overrun::Ids {
@@ -842,7 +878,7 @@ mod tests {
         world(|w| {
             if let Some(value) = w.data.get(&(id, key)) {
                 assert!(value.len() <= 512);
-                // SAFETY: the caller has at least `size` + 256 bytes.
+                // SAFETY: the caller has at least `size` + 4096 bytes.
                 unsafe { std::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()) };
             }
             if w.overrun == Overrun::Text {
@@ -862,7 +898,7 @@ mod tests {
             world(|w| w.manager_iface == this) && capacity == 65_536,
         );
         world(|w| {
-            // SAFETY: the caller has at least `capacity` + 64 cells.
+            // SAFETY: the caller has at least `capacity` + 1024 cells.
             unsafe {
                 std::ptr::copy_nonoverlapping(w.listed.as_ptr(), out, w.listed.len());
                 if w.overrun == Overrun::Installed {
@@ -871,6 +907,17 @@ mod tests {
             }
             w.listed_count.unwrap_or(w.listed.len() as u32)
         })
+    }
+    extern "system" fn set_downloading(this: Obj, on: u8) -> u8 {
+        note("switch", world(|w| w.manager_iface == this));
+        world(|w| {
+            w.switched.push(on);
+            w.switch_result
+        })
+    }
+    extern "system" fn get_downloading(this: Obj) -> u32 {
+        note("downloading", world(|w| w.manager_iface == this));
+        world(|w| w.downloading)
     }
     #[cfg(feature = "attended")]
     extern "system" fn has_cached_credentials(this: Obj, account: *const c_char) -> u8 {
@@ -939,6 +986,9 @@ mod tests {
         apps: Vec<(&'static str, usize)>,
         manager_class: &'static str,
         manager: Vec<(&'static str, usize)>,
+        /// Bytes in the code of methods of the manager.
+        marks: Vec<(&'static str, Vec<u8>)>,
+        tested: bool,
         ids: (User, Pipe),
         missing_export: Option<&'static CStr>,
         /// Runs after the image is built.
@@ -989,8 +1039,22 @@ mod tests {
                     get_install_state as *const () as usize,
                 ),
                 ("GetInstalledApps", get_installed as *const () as usize),
+                (
+                    "SetDownloadingEnabled",
+                    set_downloading as *const () as usize,
+                ),
+                ("GetDownloadingAppID", get_downloading as *const () as usize),
             ];
+            manager.extend(content::CHANGE.map(|m| (m.name, unnamed.1)));
             manager.extend(traps);
+            let mut marks = Vec::new();
+            for m in content::HOLD.iter().chain(&content::CHANGE) {
+                marks.extend(m.marks.map(|mark| (m.name, mark.to_le_bytes().to_vec())));
+                let size = m
+                    .size
+                    .map(|size| [&[0x41, 0xB8], &size.to_le_bytes()[..]].concat());
+                marks.extend(size.map(|size| (m.name, size)));
+            }
             #[cfg(feature = "attended")]
             {
                 user.push((
@@ -1008,6 +1072,8 @@ mod tests {
                 apps,
                 manager_class: "IClientAppManagerMap",
                 manager,
+                marks,
+                tested: false,
                 ids: (USER, PIPE),
                 missing_export: None,
                 damage: |_, _, _| {},
@@ -1032,6 +1098,18 @@ mod tests {
             let user = fake.add_class(self.user_class, &self.user);
             let apps = fake.add_class(self.apps_class, &self.apps);
             let manager = fake.add_class(self.manager_class, &self.manager);
+            if self.tested {
+                fake.set_stamp(TESTED_STAMP);
+            }
+            for (i, (name, bytes)) in self.marks.iter().enumerate() {
+                let slot = self.manager.iter().position(|m| m.0 == *name);
+                // SAFETY: a slot of the class that was just added.
+                let code = slot.map(|s| unsafe { *((manager.vtable + s * 8) as *const usize) });
+                if let Some(code) = code {
+                    // Behind the code that runs, and no two in one place.
+                    fake.put(code + 0x40 + i * 8, bytes);
+                }
+            }
             (self.damage)(&fake, engine, user);
             WORLD.set(Some(World {
                 engine: engine.obj,
@@ -1056,6 +1134,9 @@ mod tests {
                 states: HashMap::new(),
                 listed: Vec::new(),
                 listed_count: None,
+                switched: Vec::new(),
+                switch_result: 1,
+                downloading: 0,
             }));
             let export = |name: &CStr| {
                 let address = match name.to_str().unwrap() {
@@ -1145,6 +1226,7 @@ mod tests {
                 CoreEvent::Disconnected(r) => ("disconnected", r),
                 CoreEvent::Logon(l) => ("logon", l as i32),
                 CoreEvent::LibraryChanged => ("library", 0),
+                CoreEvent::AppState { .. } | CoreEvent::Transfers { .. } => ("content", 0),
             });
         })
         .unwrap();
@@ -1355,10 +1437,8 @@ mod tests {
     }
 
     /// Must not appear in `USER`, `APPS` or `MANAGER` lists of this crate.
-    const NEVER_RESOLVED: [&str; 13] = [
+    const NEVER_RESOLVED: [&str; 28] = [
         "LaunchApp",
-        "InstallApp",
-        "UninstallApp",
         "MoveApp",
         "VerifyApp",
         "SetAppConfigValue",
@@ -1369,9 +1449,26 @@ mod tests {
         "DestroyCachedCredentials",
         "InvalidateCredentials",
         "GetAppDataSection",
+        "RemoveLibraryFolder",
+        "AddLibraryFolder",
+        "ForceInstallDirOverride",
+        "SetDebugInstallDir",
+        "MarkContentCorrupt",
+        "RunInstallScript",
+        "ShutdownApp",
+        "BuildBackup",
+        "BuildInstaller",
+        "RestoreAppFromBackup",
+        "SetAppAutoUpdateBehavior",
+        "SetGlobalAppUpdateBehavior",
+        "SetAppDownloadQueueIndex",
+        "SetActiveBeta",
+        "SetDlcEnabled",
+        "SetLocalAppConfig",
+        "BGetLibraryFolderInfo",
     ];
 
-    /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs.
+    /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs, 4.1 of Phase 3.
     #[test]
     fn only_the_listed_methods_are_resolved() {
         use crate::library;
@@ -1403,6 +1500,33 @@ mod tests {
             (GET_MANAGER_IFACE, library::MANAGER_CLASS),
             (43, "IClientAppManagerMap")
         );
+        let content: Vec<_> = content::HOLD
+            .iter()
+            .chain(&content::CHANGE)
+            .map(|m| (m.name, m.marks, m.size))
+            .collect();
+        #[rustfmt::skip]
+        let want = [
+            ("SetDownloadingEnabled", [0xC5C057CD, 0xC803F66F], None),
+            ("GetDownloadingAppID", [0xAE86F2E8, 0xB0CC4A91], None),
+            ("InstallApp", [0xDD9AF16D, 0xDFC08995], None),
+            ("ChangeAppDownloadQueuePlacement", [0x9BD943AA, 0x9E23C668], None),
+            ("StartValidatingApp", [0x507803D3, 0x52A77423], None),
+            ("UninstallApp", [0x4505E2C8, 0x47312407], None),
+            ("SetDownloadThrottleRateKbps", [0x7BDD20A3, 0x7E39D9AB], None),
+            ("GetDownloadThrottleRateKbps", [0x1F585F34, 0x21B5573D], None),
+            ("GetUpdateInfo", [0x27B7A56B, 0x29EB83CD], Some(248)),
+            ("GetDownloadStats", [0x5AF3472C, 0x5D37E1D2], Some(540)),
+            ("GetAppContentInfo", [0xF3C5DFD0, 0xF5E68BE4], None),
+            ("GetAppInstallDir", [0x369A58D4, 0x38C4DD10], None),
+            ("GetNumLibraryFolders", [0xAB50EB23, 0xADA5C40B], None),
+            ("GetLibraryFolderPath", [0xF27C5D44, 0xF4D27131], None),
+            ("BIsLibraryFolderMounted", [0xE13F518F, 0xE396DF82], None),
+        ];
+        assert_eq!(content, want);
+        let mut resolved = [&user[..], &library::APPS_METHODS, &library::MANAGER_METHODS].concat();
+        resolved.extend(content.iter().map(|m| m.0));
+        assert!(NEVER_RESOLVED.iter().all(|name| !resolved.contains(name)));
         #[cfg(feature = "attended")]
         {
             assert_eq!(probe::USER_METHODS, ["BHasCachedCredentials"]);
@@ -1733,9 +1857,7 @@ mod tests {
         assert_eq!(seen, [(5, None), (5, no), (5, yes), (5, yes), (0, None)]);
 
         // Both numberings of the public sources, with and without a payload.
-        let ids = [
-            1020094, 1020046, 1020070, 1280003, 1270006, 1280006, 1270010, 1280010,
-        ];
+        let ids = [1020094, 1020046, 1020070, 1280003, 1280006, 1280010];
         for id in ids {
             world(|w| w.callbacks = [(id, vec![]), (id, vec![1; 40]), (id + 1, vec![])].into());
             let mut hints = 0;
@@ -1743,6 +1865,123 @@ mod tests {
                 .unwrap();
             assert_eq!(hints, 2, "{id}");
         }
+    }
+
+    #[test]
+    fn events_about_downloads() {
+        let (_test, mut core) = running(Setup::good());
+        let state: Vec<u8> = [10u32, 6, 0x506, 12]
+            .iter()
+            .flat_map(|n| n.to_le_bytes())
+            .collect();
+        let transfers = |first: u8| [&[first][..], &[1; 143]].concat();
+        world(|w| {
+            w.callbacks = [
+                (1270006, state.clone()),
+                (1270009, transfers(0)),
+                (1270009, transfers(1)),
+                // Another length: the host must look for itself.
+                (1270006, state[..15].to_vec()),
+                (1270006, [&state[..], &[0]].concat()),
+                (1270006, vec![]),
+                (1270009, transfers(0)[..143].to_vec()),
+                (1270009, vec![0; 145]),
+                (1270009, vec![]),
+                // Comes all the time during a download.
+                (1270010, vec![0; 16]),
+            ]
+            .into();
+        });
+        let mut seen = Vec::new();
+        core.step(&mut |e| {
+            seen.push(match e {
+                CoreEvent::AppState {
+                    app,
+                    old,
+                    state,
+                    error,
+                } => [app, old, state, error],
+                CoreEvent::Transfers { on } => [on.into(), 0, 0, 0],
+                _ => panic!("another event"),
+            });
+        })
+        .unwrap();
+        let (on, off) = ([1, 0, 0, 0], [0; 4]);
+        let want = [[10, 6, 0x506, 12], off, on, on, on, on, on, on, on];
+        assert_eq!(seen, want);
+    }
+
+    #[test]
+    fn the_brake_only_ever_sends_a_zero() {
+        let (_test, mut core) = running(Setup::good());
+        assert_eq!(core.reach(), Reach::Hold, "not a listed build");
+        world(|w| w.downloading = 10);
+        for _ in 0..2 {
+            assert_eq!(core.hold(), Ok(()));
+        }
+        assert_eq!(core.downloading(), Ok(10));
+        world(|w| w.switch_result = 0);
+        let error = core.hold().unwrap_err();
+        assert!(matches!(error, CoreError::Os { op: "hold", .. }));
+        assert_eq!(calls(), ["switch", "switch", "downloading", "switch"]);
+        assert_eq!(world(|w| w.switched.clone()), [0; 3]);
+    }
+
+    #[test]
+    fn reach_needs_every_method_in_the_known_form() {
+        let check = |setup: Setup, want: Reach, what: &str| {
+            let (_test, mut core) = running(setup);
+            assert_eq!(core.reach(), want, "{what}");
+            assert!(core.can_sign_in() && core.owned(&mut Vec::new()).is_ok());
+            calls();
+            if want == Reach::None {
+                assert!(core.hold().is_err() && core.downloading().is_err());
+                assert_eq!(calls(), [""; 0], "{what}");
+            }
+        };
+        let tested = || Setup {
+            tested: true,
+            ..Setup::good()
+        };
+        check(tested(), Reach::Change, "a listed build");
+        check(Setup::good(), Reach::Hold, "another build");
+        let other_class = Setup {
+            manager_class: "IClientOtherMap",
+            ..tested()
+        };
+        check(other_class, Reach::None, "another class");
+
+        let without = |name: &str| match content::HOLD.iter().any(|m| m.name == name) {
+            true => Reach::None,
+            false => Reach::Hold,
+        };
+        // Each number and each size.
+        for i in 0..tested().marks.len() {
+            let mut setup = tested();
+            let (name, bytes) = &mut setup.marks[i];
+            *bytes.last_mut().unwrap() ^= 1;
+            let name = *name;
+            check(setup, without(name), name);
+        }
+        for m in content::HOLD.iter().chain(&content::CHANGE) {
+            let mut setup = tested();
+            rename(&mut setup.manager, m.name);
+            check(setup, without(m.name), m.name);
+        }
+    }
+
+    #[test]
+    fn what_is_not_built_yet_says_so() {
+        let (_test, mut core) = running(Setup {
+            tested: true,
+            ..Setup::good()
+        });
+        assert!(core.app_state(1).is_err() && core.rate().is_err());
+        assert!(core.progress(1, fasteam_ipc::Act::Update).is_err());
+        assert!(core.folders(&mut Vec::new()).is_err() && core.facts(1).is_err());
+        let no = crate::Answer::No(fasteam_ipc::Why::Unsupported, 0);
+        assert_eq!(core.order(&crate::Order::Go(1)), Ok(no));
+        assert_eq!(calls(), [""; 0]);
     }
 
     #[cfg(feature = "attended")]

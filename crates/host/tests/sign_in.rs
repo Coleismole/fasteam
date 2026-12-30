@@ -24,6 +24,7 @@ use fasteam_ipc::{
     Denial, HostMsg, LibGap, Logon, Note, ParkReason, Secret, Stage, UiMsg, BUILD_ID, PROTO,
     WAY_APP_CODE, WAY_EMAIL_CODE, WAY_PHONE,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_ENDSESSION;
 
 const SECOND: Duration = Duration::from_secs(1);
 /// From the start of stock Steam to the end of our old process.
@@ -1217,6 +1218,219 @@ fn steam_starts_during_a_slow_quit() {
     assert!(mock.window().is_none(), "a quit leaves no successor");
 }
 
+// --- Downloads that nobody asked for ---
+
+/// The mock starts one 2 s after the sign-in, or in the step after that.
+const FOREIGN_RUNS: Duration = Duration::from_millis(4_600);
+/// So long that the core still downloads when it is closed.
+const NEVER_STOPS: &str = ",signed_in=1,foreign=1,stop_ms=600000";
+
+fn signed_in_tray(mock: &Mock) -> Proc {
+    let host = mock.start_ready(&["--tray"]);
+    mock.wait_state("signed in", |s| s.logon == Logon::In);
+    host
+}
+
+/// Milliseconds that the last stop took, and whether nothing ran any more by then.
+fn dl_stop(mock: &Mock) -> (u32, bool) {
+    let log = mock.log("host.log");
+    let line = log.lines().rfind(|line| line.contains(" dl.stop "));
+    let (_, rest) = line.expect("no stop").split_once("ms=").unwrap();
+    let (ms, done) = rest.split_once(" done=").unwrap();
+    (ms.parse().unwrap(), done == "true")
+}
+
+/// Cut off as often as it comes, on a build that we know and on one that we do not. Nothing else
+/// changes.
+fn foreign_downloads_are_cut_off() {
+    for (reach, foreign) in [("change", 1), ("hold", 3)] {
+        let mock = product(&format!(
+            ",signed_in=1,apps=20,reach={reach},foreign={foreign}"
+        ));
+        let (host, window) = start(&mock);
+        window.wait_load();
+        wait_for("brake", LONG, || {
+            (count(&mock, " dl.held ms=") == foreign).then_some(())
+        });
+        std::thread::sleep(4 * SECOND);
+        assert_eq!(count(&mock, " dl.held "), foreign);
+        assert_eq!(count(&mock, &format!(" dl.reach reach={reach}")), 1);
+        assert_eq!(count(&mock, " dl."), foreign + 1);
+        let stages: Vec<_> = views(&window).iter().map(|view| view.stage).collect();
+        assert_eq!(stages.last(), Some(&Stage::In));
+        assert_eq!(count(&mock, "core.logon state=in"), 1);
+        assert_eq!(count(&mock, "core.log_on"), 1);
+        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        mock.quit();
+        assert_eq!(host.exit_code(LONG), Some(0));
+        assert!(!mock.host_log_has("dl.stop"), "nothing to wait for");
+        mock.assert_logs_clean();
+    }
+}
+
+/// There is no brake, so nothing is asked, told or waited for.
+fn without_reach_there_is_no_brake() {
+    let mock = product(",signed_in=1,reach=none,foreign=1");
+    let host = signed_in_tray(&mock);
+    std::thread::sleep(FOREIGN_RUNS);
+    assert!(!risk_file(&mock).exists());
+    mock.quit();
+    assert_eq!(host.exit_code(LONG), Some(0));
+    assert_eq!(count(&mock, " dl.reach reach=none"), 1);
+    assert_eq!(count(&mock, " dl."), 1);
+}
+
+/// The brake lives on the tick that is there anyway.
+fn the_brake_wakes_nobody() {
+    for extra in [",signed_in=1", ",signed_in=1,foreign=1000"] {
+        let mock = product(extra);
+        let _host = signed_in_tray(&mock);
+        std::thread::sleep(SECOND);
+        let before = mock.core_wakes();
+        std::thread::sleep(11 * SECOND);
+        let wakes = mock.core_wakes() - before;
+        assert!((8..=11).contains(&wakes), "{wakes} in 11 s");
+        mock.quit();
+    }
+}
+
+/// The core crashes in the first `hold` or right after it. The next run has no brake but is signed
+/// in, and the one after is as always.
+fn killed_after_the_first_hold() {
+    // Step 1 logs on, step 2 is signed in, and step 3 never ends.
+    let mut mock = product(",signed_in=1,logon_ms=0,foreign=1,step_hang_after=3");
+    let host = signed_in_tray(&mock);
+    wait_stuck(&mock);
+    assert_eq!(fs::read(risk_file(&mock)).unwrap(), [4]);
+    host.kill();
+    mock.set(",step_hang_after=1000000");
+
+    let host = signed_in_tray(&mock);
+    std::thread::sleep(FOREIGN_RUNS);
+    assert_eq!(count(&mock, " dl.blocked"), 1);
+    assert_eq!(count(&mock, " dl.reach reach=none"), 1);
+    assert_eq!(count(&mock, " dl.held "), 0);
+    assert!(!risk_file(&mock).exists());
+    mock.quit();
+    assert_eq!(host.exit_code(LONG), Some(0));
+    assert!(!mock.host_log_has("dl.stop"));
+
+    let _host = signed_in_tray(&mock);
+    wait_for("brake", LONG, || {
+        mock.host_log_has(" dl.held ").then_some(())
+    });
+    assert_eq!(count(&mock, " dl.blocked"), 1);
+    mock.quit();
+    mock.assert_logs_clean();
+}
+
+fn quit_waits_for_a_foreign_download() {
+    for (stop_ms, stops) in [(4_000, true), (600_000, false)] {
+        let mock = product(&format!(",signed_in=1,foreign=1,stop_ms={stop_ms}"));
+        let host = signed_in_tray(&mock);
+        std::thread::sleep(FOREIGN_RUNS);
+        mock.quit();
+        assert_eq!(host.exit_code(LONG), Some(0));
+        let (ms, done) = dl_stop(&mock);
+        assert_eq!(done, stops, "{ms}");
+        assert!(if stops { ms < 3_000 } else { ms < 3_500 }, "{ms}");
+        assert!(stops || ms >= 3_000, "{ms}");
+        assert_eq!(count(&mock, " dl.stop "), 1);
+        let log = mock.log("host.log");
+        assert!(log.find(" dl.stop ") < log.find(" core.log_off "));
+        assert!(log_off(&mock).1 && !mock.host_log_has("host.watchdog"));
+        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        mock.assert_logs_clean();
+    }
+}
+
+/// Two cores in one folder: we wait, but not for long. Also with a slow log-off after it.
+fn takeover_during_a_foreign_download() {
+    for extra in ["", ",log_off_ms=60000"] {
+        let mock = product(&format!("{NEVER_STOPS}{extra}"));
+        let (old, window) = start(&mock);
+        window.wait_stage(Stage::In);
+        std::thread::sleep(FOREIGN_RUNS);
+        let begin = Instant::now();
+        let (_steam, _parked) = take_over(&mock, &old, "download");
+        // The window process says goodbye within this time as well.
+        assert!(begin.elapsed() < 6 * SECOND, "{:?}", begin.elapsed());
+        let (ms, done) = dl_stop(&mock);
+        assert!((1_500..2_000).contains(&ms) && !done, "{ms} {done}");
+        assert_eq!(log_off(&mock).1, extra.is_empty());
+        assert!(!mock.host_log_has("host.watchdog"));
+        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        mock.quit();
+        mock.assert_logs_clean();
+    }
+}
+
+fn steam_starts_while_a_quit_waits_for_the_stop() {
+    let mock = product(&format!("{NEVER_STOPS},log_off_ms=60000"));
+    let old = signed_in_tray(&mock);
+    std::thread::sleep(FOREIGN_RUNS);
+    mock.menu(MENU_QUIT);
+    mock.wait_state("stopping", |s| s.state == CoreState::Stopping);
+    let _steam = mock.start_fake_steam();
+    wait_for("core to close", TAKEOVER, || {
+        mock.host_log_has("core.closed").then_some(())
+    });
+    let (ms, done) = dl_stop(&mock);
+    assert!((1_500..2_800).contains(&ms) && !done, "{ms} {done}");
+    let (ms, done) = log_off(&mock);
+    assert!((900..1_500).contains(&ms) && !done, "{ms} {done}");
+    assert_eq!(old.exit_code(TAKEOVER), Some(0));
+}
+
+/// The sign-out waits for the stop, but not in a loop: Quit and takeover still get through.
+fn sign_out_during_a_foreign_download() {
+    for then in ["nothing", "quit", "takeover"] {
+        let mock = product(NEVER_STOPS);
+        let (host, window) = start(&mock);
+        window.wait_stage(Stage::In);
+        std::thread::sleep(FOREIGN_RUNS);
+        window.send(&UiMsg::SignOut);
+        window.wait_stage(Stage::Leaving);
+        wait_for("session to go", LONG, || {
+            (!session_file(&mock).exists()).then_some(())
+        });
+        std::thread::sleep(SECOND / 2);
+        assert_eq!(mock.snapshot().map(|s| s.logon), Some(Logon::In), "{then}");
+        match then {
+            "nothing" => {
+                window.wait_note(Stage::Out, Note::None);
+                let (ms, done) = dl_stop(&mock);
+                assert!((3_000..3_500).contains(&ms) && !done, "{ms} {done}");
+                assert!(host.alive());
+                mock.quit();
+            }
+            "quit" => {
+                mock.quit();
+                assert_eq!(host.exit_code(LONG), Some(0));
+            }
+            _ => {
+                let (_steam, _parked) = take_over(&mock, &host, then);
+                mock.quit();
+            }
+        }
+        assert!(log_off(&mock).1, "{then}");
+        assert!(!mock.host_log_has("host.watchdog"));
+        assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+        mock.assert_logs_clean();
+    }
+}
+
+fn end_of_session_during_a_foreign_download() {
+    let mock = product(NEVER_STOPS);
+    let host = signed_in_tray(&mock);
+    std::thread::sleep(FOREIGN_RUNS);
+    assert_eq!(mock.send(WM_ENDSESSION, 1), Some(0));
+    assert!(mock.host_log_has("host.session_end closed=true"));
+    let (ms, done) = dl_stop(&mock);
+    assert!((1_000..1_500).contains(&ms) && !done, "{ms} {done}");
+    assert_eq!(host.exit_code(LONG), Some(0));
+}
+
 // --- Attended build ---
 
 /// Live test L-10 against the mock: revoke, keep the file, and use it at the next start only.
@@ -1408,6 +1622,15 @@ fn main() {
         a_failed_attempt_is_forgotten_with_its_window,
         takeover_does_not_wait_for_a_slow_log_off,
         steam_starts_during_a_slow_quit,
+        foreign_downloads_are_cut_off,
+        without_reach_there_is_no_brake,
+        the_brake_wakes_nobody,
+        killed_after_the_first_hold,
+        quit_waits_for_a_foreign_download,
+        takeover_during_a_foreign_download,
+        steam_starts_while_a_quit_waits_for_the_stop,
+        sign_out_during_a_foreign_download,
+        end_of_session_during_a_foreign_download,
     ];
     let cases = cases.into_iter().chain(attended);
     if args.iter().any(|arg| arg == "--list") {

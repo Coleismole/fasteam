@@ -83,6 +83,17 @@ impl Image {
         a >= self.text.0 && a < self.text.1
     }
 
+    /// Do the first `len` bytes of the code at `start` contain `bytes`? Never looks past `.text`.
+    ///
+    /// # Safety
+    /// `start` must come from `methods`.
+    pub unsafe fn code_contains(&self, start: usize, len: usize, bytes: &[u8]) -> bool {
+        let len = len.min(self.text.1 - start);
+        std::slice::from_raw_parts(start as *const u8, len)
+            .windows(bytes.len())
+            .any(|part| part == bytes)
+    }
+
     /// Class name from RTTI, for an object whose vtable lies in this image.
     ///
     /// # Safety
@@ -202,6 +213,18 @@ impl Image {
             .filter_map(|(name, a)| Some((name, a?)))
             .collect()
     }
+
+    /// The methods of `obj` if it is of this class, else none.
+    ///
+    /// # Safety
+    /// As for `class_name`.
+    pub unsafe fn methods_of(&self, obj: *const c_void, class: &str) -> HashMap<String, usize> {
+        if self.class_name(obj).as_deref() == Some(class) {
+            self.methods(obj)
+        } else {
+            HashMap::new()
+        }
+    }
 }
 
 /// A made-up image whose methods load a name and then jump to a function of the test.
@@ -216,6 +239,8 @@ pub(crate) mod fake {
     const DATA: usize = 0x6_0000;
     pub const SIZE: usize = 0x8_0000;
     pub const STAMP: u32 = 0x1234_5678;
+    /// Counts as tested. `STAMP` does not.
+    pub const TESTED_STAMP: u32 = 0x1234_5679;
     /// More than the bytes that `slot_mentions` reads, so neighbours are not seen.
     const SPACING: usize = 0x700;
 
@@ -274,6 +299,10 @@ pub(crate) mod fake {
             assert!(a >= self.base && a + bytes.len() <= self.base + SIZE);
             // SAFETY: inside our own allocation.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), a as *mut u8, bytes.len()) }
+        }
+
+        pub fn set_stamp(&self, stamp: u32) {
+            self.put(self.base + 0x88, &stamp.to_le_bytes());
         }
 
         fn add_data(&mut self, bytes: &[u8]) -> usize {
@@ -383,6 +412,25 @@ mod tests {
             let methods = image.methods(class.obj);
             assert_eq!(methods.len(), 2, "one name is too short");
             assert_eq!(methods["Second"], read::<usize>(class.vtable + 8));
+        }
+    }
+
+    #[test]
+    fn code_is_searched_up_to_the_limit_and_the_end_of_text() {
+        let mut fake = FakeImage::new();
+        let class = fake.add_class("IFooMap", &[("First", 1)]);
+        let image = fake.image().ok().unwrap();
+        // SAFETY: code of the made-up image.
+        unsafe {
+            let first: usize = read(class.vtable);
+            fake.put(first + 1020, &[1, 2, 3, 4]);
+            assert!(image.code_contains(first, 1024, &[1, 2, 3, 4]));
+            assert!(!image.code_contains(first, 1023, &[1, 2, 3, 4]));
+            assert!(!image.code_contains(first, 1024, &[1, 2, 3, 5]));
+            let end = image.text.1;
+            fake.put(end - 2, &[1, 2, 3, 4]);
+            assert!(image.code_contains(end - 2, 1024, &[1, 2]));
+            assert!(!image.code_contains(end - 2, 1024, &[1, 2, 3]));
         }
     }
 
