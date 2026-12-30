@@ -112,7 +112,7 @@ component Notice inherits Rectangle {
         if Main.notice-button != "": Button {
             text: Main.notice-button;
             enabled: !SignIn.busy;
-            clicked => { SignIn.use-saved(); }
+            clicked => { SignIn.saved(); }
         }
     }
 }
@@ -139,6 +139,13 @@ component StatusPage inherits VerticalLayout {
             clicked => { Main.restart(); }
             init => { self.focus(); }
         }
+        if SignIn.saved-button != "": Button {
+            text: SignIn.saved-button;
+            primary: true;
+            enabled: !SignIn.busy;
+            clicked => { SignIn.saved(); }
+            init => { self.focus(); }
+        }
         if !Main.lost: Button {
             text: "Quit";
             clicked => { Main.quit(); }
@@ -155,10 +162,10 @@ component HeldPage inherits VerticalLayout {
         spacing: 8px;
         alignment: start;
         Button {
-            text: "Try again";
+            text: SignIn.saved-button;
             primary: true;
             enabled: !SignIn.busy;
-            clicked => { SignIn.use-saved(); }
+            clicked => { SignIn.saved(); }
             init => { self.focus(); }
         }
         Button {
@@ -216,7 +223,7 @@ export component MainWindow inherits Window {
                 vertical-stretch: 1;
                 clip: true;
                 // Pages without a control to start with.
-                if Main.tab == 0 && Main.page == Page.status && !Main.can-resume && !Main.lost: FocusHolder { }
+                if Main.tab == 0 && Main.page == Page.status && !Main.can-resume && !Main.lost && SignIn.saved-button == "": FocusHolder { }
                 if Main.tab == 1 && !SignIn.can-sign-out: FocusHolder { }
                 if Main.tab == 2: FocusHolder { }
 

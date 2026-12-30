@@ -477,10 +477,10 @@ fn failures_while_polling() {
         (result(87), Note::Limited, 87),
         (result(43), Note::Disabled, 43),
         (result(5), Note::Other, 5),
-        (result(20), Note::Other, 20),
+        (result(20), Note::ServiceDown, 20),
         (Err(CallError::Http(429)), Note::Limited, 429),
         (Err(CallError::Http(404)), Note::Other, 404),
-        (Err(CallError::Tls(12175)), Note::Other, 12175),
+        (Err(CallError::Tls(12175)), Note::Tls, 12175),
         (Err(CallError::Malformed), Note::BadAnswer, 0),
         (Ok((1, vec![0xFF])), Note::BadAnswer, 0),
         // The token as a number.
@@ -528,7 +528,8 @@ fn results_of_a_code() {
         (result(5), Note::Other, 5),
         (Err(CallError::Http(502)), Note::ServiceDown, 502),
         (Err(CallError::Http(429)), Note::Limited, 429),
-        (Err(CallError::Offline(12007)), Note::Other, 12007),
+        (Err(CallError::Offline(12007)), Note::NoNetwork, 12007),
+        (Err(CallError::Tls(12175)), Note::Tls, 12175),
         (Err(CallError::Malformed), Note::BadAnswer, 0),
     ] {
         let got = play_codes([begin(), vec![reply]].concat(), CodeKind::App, &FAST);

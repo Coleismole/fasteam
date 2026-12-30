@@ -40,12 +40,15 @@ export global SignIn {
     in property <string> connection;
     in property <string> expiry;
     in property <bool> can-sign-out;
+    // What can be done with the saved sign-in now. Empty if nothing.
+    in property <string> saved-button;
 
     callback start-qr();
     callback start-password(account: string, password: string);
     callback send-code(code: string);
     callback cancel();
-    callback use-saved();
+    // The button above.
+    callback saved();
     callback sign-in-again();
     callback sign-out();
     pure callback clean-code(text: string) -> string;

@@ -118,6 +118,10 @@ wire_enum!(
         Rejected = 17 => "rejected",
         NotSupported = 18 => "not-supported",
         Other = 19 => "other",
+        // The user signed out, but the saved sign-in is still on the disk.
+        NotRemoved = 20 => "not-removed",
+        // A new sign-in could not be saved, so the one from before is still there.
+        OldKept = 21 => "old-kept",
     }
 );
 

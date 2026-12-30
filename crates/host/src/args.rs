@@ -6,6 +6,7 @@ use fasteam_core::{MockSpec, Mode};
 use fasteam_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
+const REVOKE_ONLY: &str = "--revoke-only";
 
 #[derive(Default)]
 pub struct Args {
@@ -19,6 +20,9 @@ pub struct Args {
     pub mock: Option<Mock>,
     /// Never read the library. Only for the live tests with the owner.
     pub no_library: bool,
+    /// Ask Valve to forget the saved sign-in, but keep it here and do not use it. Only for the live
+    /// tests, and never passed on to a successor.
+    pub revoke_only: bool,
 }
 
 pub struct Mock {
@@ -37,6 +41,7 @@ impl Args {
                 None if arg == "--quit" => out.quit = true,
                 None if arg == "--version" => out.version = true,
                 None if cfg!(feature = "attended") && arg == NO_LIBRARY => out.no_library = true,
+                None if cfg!(feature = "attended") && arg == REVOKE_ONLY => out.revoke_only = true,
                 Some(("--parked", value)) if out.parked.is_none() => {
                     out.parked = Some(parse_parked(value)?);
                 }
@@ -110,10 +115,16 @@ mod tests {
     }
 
     #[test]
-    fn no_library_needs_the_attended_build() {
+    fn live_tests_need_the_attended_build() {
+        let attended = if cfg!(feature = "attended") {
+            Ok(true)
+        } else {
+            Err(())
+        };
         let args = parse(&[NO_LIBRARY]).map(|args| args.no_library);
-        let attended = cfg!(feature = "attended");
-        assert_eq!(args, if attended { Ok(true) } else { Err(()) });
+        assert_eq!(args, attended);
+        let args = parse(&[REVOKE_ONLY]).map(|args| args.revoke_only);
+        assert_eq!(args, attended);
     }
 
     #[test]

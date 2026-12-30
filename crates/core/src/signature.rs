@@ -115,9 +115,55 @@ unsafe fn attribute(cert: *const CERT_CONTEXT, oid: *const u8) -> String {
     String::from_utf16_lossy(&text[..len])
 }
 
+/// What Valve ships and loads into this process, for `suspect`.
+#[cfg(feature = "attended")]
+const KNOWN_FILES: [&str; 13] = [
+    "steamclient64.dll",
+    "tier0_s64.dll",
+    "vstdlib_s64.dll",
+    "crashhandler64.dll",
+    "SDL3.dll",
+    "libusb-1.0.dll",
+    "video64.dll",
+    "libavfilter-11.dll",
+    "libavcodec-62.dll",
+    "libavformat-62.dll",
+    "libswresample-6.dll",
+    "libavutil-60.dll",
+    "libswscale-9.dll",
+];
+
+#[cfg(feature = "attended")]
+thread_local!(static SUSPECT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("none") });
+
+/// The file that failed the last check on this thread: a name that everybody has, `other`, or
+/// `none`. Only for the live tests.
+#[cfg(feature = "attended")]
+pub fn suspect() -> &'static str {
+    SUSPECT.get()
+}
+
+#[cfg(feature = "attended")]
+fn note_suspect(path: &Path) {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let known = KNOWN_FILES
+        .into_iter()
+        .find(|k| k.eq_ignore_ascii_case(name));
+    SUSPECT.set(known.unwrap_or("other"));
+}
+
 /// Opens a file so that nobody can write, rename or delete it while the result lives, and checks
 /// it.
 fn hold_valve_file(path: &Path) -> Result<File, CoreError> {
+    let held = open_valve_file(path);
+    #[cfg(feature = "attended")]
+    if held.is_err() {
+        note_suspect(path);
+    }
+    held
+}
+
+fn open_valve_file(path: &Path) -> Result<File, CoreError> {
     let file = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
@@ -228,9 +274,15 @@ impl Modules {
 
     /// Every loaded module from the Steam folder must be signed by Valve. Runs once.
     pub fn check(&mut self) -> Result<(), CoreError> {
-        if self.passed {
-            return Ok(());
+        if !self.passed {
+            self.look()?;
+            self.passed = true;
         }
+        Ok(())
+    }
+
+    /// The check itself.
+    pub fn look(&self) -> Result<(), CoreError> {
         let folder = open_for_name(&self.dir).and_then(|d| device_name(&d));
         let folder = below(&folder.ok_or(REFUSED)?);
         let as_loaded = below(&self.dir.to_string_lossy());
@@ -256,7 +308,6 @@ impl Modules {
                 return Err(REFUSED);
             }
         }
-        self.passed = true;
         Ok(())
     }
 }
@@ -448,6 +499,8 @@ mod tests {
             std::fs::copy(system("kernel32.dll"), dir.join(name)).unwrap();
         }
         assert_eq!(Held::new(&dir).err(), Some(REFUSED));
+        #[cfg(feature = "attended")]
+        assert_eq!(suspect(), "steamclient64.dll");
     }
 
     #[test]
@@ -465,6 +518,8 @@ mod tests {
         for folder in [&*dir, &upper, &dir.join("bin")] {
             let mut modules = Modules::new(folder);
             assert_eq!(modules.check(), Err(REFUSED));
+            #[cfg(feature = "attended")]
+            assert_eq!(suspect(), "other", "says nothing about unknown files");
             assert_eq!(
                 modules.check(),
                 Err(REFUSED),

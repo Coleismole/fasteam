@@ -32,7 +32,8 @@ impl Covers {
         let mut keys = Vec::new();
         for n in 0..apps {
             mock_app(mock_app_id(n), &mut |row| {
-                covers.rows += u32::from(row.kind == Kind::Game);
+                let shown = matches!(row.kind, Kind::Game | Kind::Application);
+                covers.rows += u32::from(shown);
                 if !row.art.is_empty() {
                     keys.push(cover_key(row.id, row.art, row.art_time));
                 }

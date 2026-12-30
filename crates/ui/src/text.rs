@@ -24,6 +24,8 @@ pub const SIGNING_OUT: &str = "Signing out...";
 pub const READING: &str = "Reading your games...";
 pub const UNAVAILABLE: &str = "The library cannot be read with this Steam version.";
 pub const CONNECTION_LOST: &str = "Connection lost. Steam is trying again.";
+pub const WAITING: &str = "Not connected to Steam.";
+pub const TRIES_AGAIN: &str = "fasteam tries again from time to time.";
 pub const SIGNED_OUT_HERE: &str = "You are signed out here. To remove the device from your \
      account, open Steam Guard in Steam and remove 'fasteam'.";
 
@@ -32,8 +34,11 @@ pub const CONNECTED: &str = "Connected to Steam.";
 pub const CONNECTING: &str = "Connecting to Steam...";
 
 pub const TRY_AGAIN: &str = "Try again";
+pub const USE_SAVED: &str = "Use saved sign-in";
+pub const SIGN_OUT: &str = "Sign out";
 
 pub const NO_GAMES: &str = "This account has no games.";
+pub const NO_DETAILS: &str = "Steam has not loaded the details of your games yet.";
 pub const NO_MATCH: &str = "No game matches your search.";
 pub const NOTHING_HERE: &str = "No game fits this filter.";
 
@@ -97,6 +102,12 @@ pub fn note(note: Note) -> &'static str {
         Note::Rejected => "Steam did not accept your saved sign-in.",
         Note::NotSupported => "Sign-in does not work with this Steam version yet.",
         Note::Other => "Sign-in failed.",
+        Note::NotRemoved => {
+            "The saved sign-in could not be deleted. Close other programs, then choose Sign out."
+        }
+        Note::OldKept => {
+            "The new sign-in could not be saved. The earlier one is still stored on this PC."
+        }
     }
 }
 

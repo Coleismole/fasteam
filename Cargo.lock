@@ -1107,6 +1107,7 @@ dependencies = [
  "fasteam-core",
  "fasteam-ipc",
  "fasteam-log",
+ "fasteam-net",
  "windows-sys 0.61.2",
 ]
 

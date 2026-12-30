@@ -36,6 +36,8 @@ const RISK_FILE: &str = "risk.bin";
 pub enum Risk {
     SignIn = 1,
     Library = 2,
+    /// No crash: the session should be gone but could not be deleted.
+    SignOut = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +136,7 @@ impl Vault {
         let risk = match fs::read(self.folder.join(RISK_FILE)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return None,
             Ok(data) if data == [Risk::Library as u8] => Risk::Library,
+            Ok(data) if data == [Risk::SignOut as u8] => Risk::SignOut,
             // Also for a file that makes no sense: something was interrupted, and one more click
             // to sign in is better than a crash at every start.
             _ => Risk::SignIn,
@@ -487,7 +490,7 @@ mod tests {
         let vault = vault(&folder);
         assert_eq!(vault.take_risk(), None);
         vault.clear_risk();
-        for risk in [Risk::SignIn, Risk::Library] {
+        for risk in [Risk::SignIn, Risk::Library, Risk::SignOut] {
             vault.set_risk(risk);
             assert_eq!(vault.take_risk(), Some(risk));
             assert_eq!(vault.take_risk(), None);

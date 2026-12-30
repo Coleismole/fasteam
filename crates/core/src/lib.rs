@@ -32,10 +32,12 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub use active_process::KeyWatch;
-pub use mock::{MockLibrary, MockSpec};
+pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
 #[cfg(feature = "attended")]
 pub use probe::{Probe, Shares};
+#[cfg(feature = "attended")]
+pub use signature::suspect;
 pub use stock::ProcessWatch;
 
 pub enum Mode {
@@ -162,6 +164,10 @@ pub trait Core {
     fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError>;
     /// Calls `with` once for a kind that we list.
     fn read_app(&mut self, id: u32, with: &mut dyn FnMut(&Row)) -> Result<AppRead, CoreError>;
+    /// The check of `log_on` at another time, so that a live test can stop before there is a token.
+    /// It does not count for `log_on`.
+    #[cfg(feature = "attended")]
+    fn check_modules(&self) -> Result<(), CoreError>;
     /// Measurements for the live tests. `account` is only used to ask whether the core keeps a
     /// sign-in of it.
     #[cfg(feature = "attended")]

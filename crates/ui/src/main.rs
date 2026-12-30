@@ -20,7 +20,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 use std::thread;
 
-use fasteam_ipc::{Secret, UiMsg};
+use fasteam_ipc::{Secret, Stage, UiMsg};
 use fasteam_log::{log, Os, Proc};
 use qrcode::{Color, EcLevel, QrCode};
 use slint::{
@@ -80,6 +80,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
+    fasteam_net::keep_heap_out_of_crash_reports();
     let args: Option<Vec<String>> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -116,10 +117,14 @@ fn main() -> ExitCode {
     }
 }
 
+/// A test window must never contact anybody.
+fn fetch_for(instance: Option<&str>) -> Option<covers::Fetch> {
+    instance.is_none().then(covers::download)
+}
+
 fn run(instance: Option<String>) -> Result<(), PlatformError> {
     let failed = |e: io::Error| PlatformError::from(e.to_string());
-    // A test window must never contact anybody.
-    let fetch = instance.is_none().then(covers::download);
+    let fetch = fetch_for(instance.as_deref());
     let folder = fasteam_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
     let covers = Covers::new(folder, fetch, |done| {
         to_window(move |app| {
@@ -221,7 +226,8 @@ impl App {
 
         let sign_in = self.window.global::<SignIn>();
         sign_in.on_start_qr(send(|| UiMsg::StartQr));
-        sign_in.on_use_saved(send(|| UiMsg::UseSaved));
+        let saved = on(self, |app, ()| app.saved());
+        sign_in.on_saved(move || saved(()));
         sign_in.on_sign_out(send(|| UiMsg::SignOut));
         let again = on(self, |app, ()| {
             app.state.borrow_mut().sign_in_again();
@@ -286,11 +292,14 @@ impl App {
             Event::State(snapshot) => self.state.borrow_mut().set_snapshot(snapshot),
             Event::Denied(denial) => self.state.borrow_mut().set_denied(denial),
             Event::Auth(view) => {
-                let signed_out = view.stage == fasteam_ipc::Stage::Out;
+                let signed_out = view.stage == Stage::Out;
+                // A new sign-in has succeeded, perhaps in the place of a held one.
+                let replaced = view.stage == Stage::Connecting
+                    && view::in_attempt(self.state.borrow().auth.stage);
                 if self.state.borrow_mut().set_auth(view) {
                     self.set_table(None);
                 }
-                if signed_out {
+                if signed_out || replaced {
                     // The next user must not see what this one looked for.
                     self.window.global::<Library>().set_search("".into());
                     self.games.covers().wipe();
@@ -332,6 +341,16 @@ impl App {
         }
         self.link.send(msg);
         self.refresh();
+    }
+
+    /// The button about the saved sign-in.
+    fn saved(&self) {
+        let offer = self.state.borrow().offer();
+        match offer {
+            Offer::Nothing => {}
+            Offer::TryAgain | Offer::UseSaved => self.act(&UiMsg::UseSaved),
+            Offer::SignOut => self.act(&UiMsg::SignOut),
+        }
     }
 
     fn restart(&self) {
@@ -407,6 +426,7 @@ impl App {
         library.set_current(self.games.selected_row().map_or(-1, |row| row as i32));
         library.set_empty_text(match (self.games.row_count(), self.games.total()) {
             (1.., _) => "".into(),
+            (0, 0) if self.games.unknown() > 0 => text::NO_DETAILS.into(),
             (0, 0) => text::NO_GAMES.into(),
             (0, _) if !library.get_search().is_empty() => text::NO_MATCH.into(),
             (0, _) => text::NOTHING_HERE.into(),
@@ -423,15 +443,13 @@ impl App {
         let (notice, offer) = state.notice();
         main.set_notice(notice.into());
         main.set_notice_for_games(state.page() == Page::Library && state.online());
-        main.set_notice_button(match offer {
-            Offer::Nothing => "".into(),
-            Offer::TryAgain => text::TRY_AGAIN.into(),
-        });
+        main.set_notice_button(offer.label().into());
         main.set_core(state.core().into());
         main.set_trust(state.trust().into());
 
         let sign_in = self.window.global::<SignIn>();
         sign_in.set_busy(state.busy);
+        sign_in.set_saved_button(state.offer().label().into());
         sign_in.set_seen(state.auth.seen);
         sign_in.set_guard_text(state.guard().into());
         sign_in.set_code_entry(state.code_kind().is_some());
@@ -439,7 +457,7 @@ impl App {
         sign_in.set_connection(state.connection().into());
         sign_in.set_expiry(state.expiry().into());
         sign_in.set_can_sign_out(state.can_sign_out());
-        if state.auth.stage == fasteam_ipc::Stage::In {
+        if state.auth.stage == Stage::In {
             sign_in.set_account("".into());
         }
 

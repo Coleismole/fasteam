@@ -65,6 +65,9 @@ const RISK_LIMIT: Duration = Duration::from_secs(10);
 /// Between two slices of the library.
 const READING_MS: u32 = 15;
 
+/// EResult.
+const OK: i32 = 1;
+
 /// Whether a sign-out also tells Valve to forget our token. Off until a live test has shown that
 /// stock Steam does not use the same token.
 pub const REVOKE_ON_SIGN_OUT: bool = false;
@@ -145,24 +148,27 @@ impl Shared {
     }
 
     /// Signs in with a new session. False, and the session is dropped, if this is not the time.
-    pub fn log_on(&self, session: Session) -> bool {
-        self.connect(LOG_ON, Some(session))
-    }
-
-    /// Signs in with the stored session. False if this is not the time.
-    pub fn use_saved(&self) -> bool {
-        self.connect(USE_SAVED, None)
-    }
-
+    ///
     /// Like `resume`, this changes the state on the caller, so that no second request fits in.
-    fn connect(&self, command: u32, session: Option<Session>) -> bool {
+    pub fn log_on(&self, session: Session) -> bool {
         let mut auth = lock(&self.auth);
         if !auth.may_start() {
             return false;
         }
-        *auth = CoreAuth::Connecting;
-        *lock(&self.session) = session;
-        self.send(command);
+        *auth = CoreAuth::Connecting(Note::None, 0);
+        *lock(&self.session) = Some(session);
+        self.send(LOG_ON);
+        true
+    }
+
+    /// Signs in with the stored session, as `log_on`. False if this is not the time.
+    pub fn use_saved(&self) -> bool {
+        let mut auth = lock(&self.auth);
+        if !auth.may_use_saved() {
+            return false;
+        }
+        auth.use_saved();
+        self.send(USE_SAVED);
         true
     }
 
@@ -196,6 +202,8 @@ pub struct Setup {
     pub vault: Option<Vault>,
     /// Never read the library.
     pub no_library: bool,
+    /// Hand the stored session over for a revoke instead of using it, and keep it.
+    pub revoke_only: bool,
 }
 
 /// Starts the thread.
@@ -206,6 +214,7 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
         parked,
         vault,
         no_library,
+        revoke_only,
     } = setup;
     let hwnd = hwnd as isize;
     if let Some((reason, detail)) = parked {
@@ -225,6 +234,7 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 retry: Retry::new(),
                 library: Library::new(no_library),
                 library_works: false,
+                revoke_only,
             };
             thread.run(&mode, site, parked.is_some());
             unsafe { SetEvent(shared.finished_event()) };
@@ -320,6 +330,8 @@ fn open(
 fn log_signature(error: CoreError) {
     if error == CoreError::Refused(Refusal::Signature) {
         log!(Error, "core.signature", ok = false);
+        #[cfg(feature = "attended")]
+        crate::probe::suspect();
     }
 }
 
@@ -367,8 +379,6 @@ enum Phase {
     },
     Leaving {
         since: Instant,
-        /// The stored session could not be deleted.
-        kept: bool,
     },
 }
 
@@ -408,6 +418,7 @@ struct CoreThread {
     library: Library,
     /// This process has read the whole library once.
     library_works: bool,
+    revoke_only: bool,
 }
 
 impl CoreThread {
@@ -426,6 +437,7 @@ impl CoreThread {
                         self.store_mock_session(mode);
                         self.live(core, watch);
                         self.clear_risk();
+                        self.forget_again();
                         return;
                     }
                     Err((error, true)) => {
@@ -463,17 +475,19 @@ impl CoreThread {
             s.state = CoreState::Ready;
             s.trust = trust;
         });
+        #[cfg(feature = "attended")]
+        crate::probe::modules(core.as_ref());
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
         loop {
             connect_until = connect_until.filter(|end| Instant::now() < *end);
             self.wait(self.tick_ms(connect_until.is_some()));
 
             if self.take(FORCE_QUIT) {
-                return self.quit(core, LOG_OFF_FORCED);
+                return self.quit(core, LOG_OFF_FORCED, &mut watch);
             }
             if self.take(QUIT) {
                 if no_games(core.as_mut()) {
-                    return self.quit(core, LOG_OFF_QUIT);
+                    return self.quit(core, LOG_OFF_QUIT, &mut watch);
                 }
                 // Closing the core under a game hangs that game.
                 self.post(DENIED);
@@ -538,7 +552,7 @@ impl CoreThread {
         }
         if seen.fell_out {
             // Counts only while we still want to be signed in.
-            self.retry.need();
+            self.retry.need(None);
         }
         match self.phase {
             Phase::Start => self.first_sign_in(core),
@@ -546,14 +560,15 @@ impl CoreThread {
                 #[cfg(feature = "attended")]
                 if !self.shared.auth().is_in() {
                     crate::probe::write(core, "signed-in", self.phase.account());
+                    self.log_expiry();
                 }
                 self.arrived();
             }
-            Phase::Leaving { since, kept } => {
+            Phase::Leaving { since } => {
                 let out = self.logon() == Logon::Out;
                 if out || now >= since + LOG_OFF_STAY {
                     log!(Info, "core.log_off", ms = ms_since(since), done = out);
-                    self.signed_out(kept);
+                    self.signed_out();
                 }
             }
             _ => {}
@@ -566,9 +581,18 @@ impl CoreThread {
         if self.take(LOG_ON) {
             self.store_and_use();
         }
-        if self.take(USE_SAVED) {
+        // The click may come just after we have tried again by ourselves. The core can still
+        // say Out then, so what counts is whether we are waiting.
+        let trying = matches!(self.phase, Phase::Wanted { .. })
+            && (self.logon() != Logon::Out || self.retry.waiting().is_none());
+        if self.take(USE_SAVED) && !trying {
+            // Even if the user had signed out before: this is the later wish.
+            self.unmark();
             self.phase = Phase::Ready(now + LOG_OFF_STAY);
             self.retry = Retry::new();
+        }
+        if matches!(self.phase, Phase::Idle) {
+            self.forget_again();
         }
 
         let out = self.logon() == Logon::Out;
@@ -580,6 +604,11 @@ impl CoreThread {
         if log_on {
             self.log_on(core)?;
         }
+        let waiting = match self.phase {
+            Phase::Wanted { .. } => self.retry.waiting(),
+            _ => None,
+        };
+        self.change_auth(|auth| auth.set_waiting(waiting));
         Ok(())
     }
 
@@ -591,14 +620,24 @@ impl CoreThread {
             self.library.block();
         }
         self.phase = Phase::Idle;
+        let kept = match risk {
+            // The last run could not delete it. Whatever happens, it is not used.
+            Some(Risk::SignOut) => self.forget().err(),
+            _ => None,
+        };
         if !core.can_sign_in() {
             self.set_auth(CoreAuth::Out(Note::NotSupported, 0));
+        } else if let Some(code) = kept {
+            self.set_auth(CoreAuth::Held(Note::NotRemoved, code));
+        } else if self.revoke_only {
+            *lock(&self.shared.session) = self.load();
+            self.set_auth(CoreAuth::Out(Note::None, 0));
         } else if let Some(session) = self.load() {
             drop(session);
             if risk == Some(Risk::SignIn) {
                 self.set_auth(CoreAuth::Held(Note::Interrupted, 0));
             } else {
-                self.set_auth(CoreAuth::Connecting);
+                self.set_auth(CoreAuth::Connecting(Note::None, 0));
                 self.phase = Phase::Ready(Instant::now());
             }
         }
@@ -615,13 +654,21 @@ impl CoreThread {
         };
         match saved {
             Ok(()) => {
+                self.unmark();
                 self.phase = Phase::Ready(Instant::now() + LOG_OFF_STAY);
                 self.retry = Retry::new();
             }
             // Every hand-over to stock Steam restarts us, so this sign-in would not last.
             Err(code) => {
                 self.phase = Phase::Idle;
-                self.set_auth(CoreAuth::Out(Note::NotStored, code));
+                // `save` leaves an older file alone. As long as there is one, the user must be
+                // able to sign out of it.
+                let old = self.vault.as_ref().map(Vault::load);
+                self.set_auth(match old {
+                    None | Some(Ok(None)) => CoreAuth::Out(Note::NotStored, code),
+                    Some(_) if self.marked() => CoreAuth::Held(Note::NotRemoved, 0),
+                    Some(_) => CoreAuth::Held(Note::OldKept, code),
+                });
             }
         }
     }
@@ -634,14 +681,14 @@ impl CoreThread {
         };
         let auth = match loaded {
             Ok(Some(session)) if session.expires != 0 && session.expires <= unix_now() => {
-                self.forget();
+                let _ = self.forget();
                 CoreAuth::Out(Note::SavedInvalid, 0)
             }
             Ok(Some(session)) => return Some(session),
             Ok(None) => CoreAuth::Out(Note::None, 0),
             Err(error @ VaultError::Damaged) => {
                 log_vault_error(error);
-                self.forget();
+                let _ = self.forget();
                 CoreAuth::Out(Note::SavedInvalid, 0)
             }
             // The file may be fine, so keep it.
@@ -658,7 +705,7 @@ impl CoreThread {
         };
         let text = |secret| CStr::from_bytes_with_nul(Secret::as_bytes(secret)).ok();
         let (Some(account), Some(token)) = (text(&session.account), text(&session.token)) else {
-            self.forget();
+            let _ = self.forget();
             self.phase = Phase::Idle;
             self.set_auth(CoreAuth::Out(Note::SavedInvalid, 0));
             return Ok(());
@@ -685,8 +732,7 @@ impl CoreThread {
             },
             fast_until: start + LOG_ON_FAST,
         };
-        const STARTED: i32 = 1;
-        if result != STARTED {
+        if result != OK {
             self.judge(core, result, None);
         }
         Ok(())
@@ -705,7 +751,16 @@ impl CoreThread {
         self.set_auth(CoreAuth::In {
             account: session.account_text(),
             expires_days: session.days_left(unix_now()),
+            note: Note::None,
+            code: 0,
         });
+    }
+
+    #[cfg(feature = "attended")]
+    fn log_expiry(&self) {
+        if let Phase::Wanted { session, .. } = &self.phase {
+            crate::probe::expiry(session.days_left(unix_now()));
+        }
     }
 
     /// The core reported a failure. It only means something while we want to be signed in.
@@ -735,9 +790,9 @@ impl CoreThread {
         );
         let auth = match verdict {
             Verdict::Wait => return,
-            Verdict::Retry => return self.retry.need(),
+            Verdict::Retry => return self.retry.need(Some(result)),
             Verdict::Forget => {
-                self.forget();
+                let _ = self.forget();
                 CoreAuth::Out(Note::SavedInvalid, result)
             }
             Verdict::Hold(note) => CoreAuth::Held(note, result),
@@ -767,7 +822,7 @@ impl CoreThread {
             false => None,
         };
         // First of all, so that a crash cannot sign the user in again.
-        let kept = !self.forget();
+        let _ = self.forget();
         self.clear_risk();
         *lock(&self.shared.session) = revoke;
         if self.logon() != Logon::Out || matches!(self.phase, Phase::Wanted { .. }) {
@@ -775,29 +830,63 @@ impl CoreThread {
         }
         self.phase = Phase::Leaving {
             since: Instant::now(),
-            kept,
         };
     }
 
-    fn signed_out(&mut self, kept: bool) {
+    fn signed_out(&mut self) {
         self.phase = Phase::Idle;
         // Another program may have had the file open. If it is still there, the user must know.
-        let note = match kept && !self.forget() {
-            true => Note::Other,
-            false => Note::None,
+        let kept = match self.marked() {
+            true => self.forget().err(),
+            false => None,
         };
-        self.set_auth(CoreAuth::Out(note, 0));
+        self.set_auth(match kept {
+            Some(code) => CoreAuth::Held(Note::NotRemoved, code),
+            None => CoreAuth::Out(Note::None, 0),
+        });
     }
 
-    /// True if no session is stored any more.
-    fn forget(&self) -> bool {
+    /// Deletes the stored session. If that fails, a mark in the vault keeps this process and the
+    /// next one from using it. The error is the OS code.
+    fn forget(&mut self) -> Result<(), i32> {
         match self.vault.as_ref().map(Vault::forget) {
             Some(Err(error)) => {
-                log_vault_error(error);
-                false
+                self.set_risk(Risk::SignOut);
+                Err(log_vault_error(error))
             }
-            _ => true,
+            _ => {
+                self.unmark();
+                Ok(())
+            }
         }
+    }
+
+    /// Whether a session is stored that should be gone.
+    fn marked(&self) -> bool {
+        matches!(self.risk, Some((Risk::SignOut, _)))
+    }
+
+    fn unmark(&mut self) {
+        if self.marked() {
+            self.risk = None;
+            if let Some(vault) = &self.vault {
+                vault.clear_risk();
+            }
+        }
+    }
+
+    /// Tries to delete what could not be deleted before. A failure is no news for the log.
+    fn forget_again(&mut self) {
+        let deleted = |vault: &Vault| vault.forget().is_ok();
+        if !self.marked() || !self.vault.as_ref().is_some_and(deleted) {
+            return;
+        }
+        self.unmark();
+        self.change_auth(|auth| {
+            if matches!(auth, CoreAuth::Held(Note::NotRemoved, _)) {
+                *auth = CoreAuth::Out(Note::None, 0);
+            }
+        });
     }
 
     fn set_risk(&mut self, risk: Risk) {
@@ -807,7 +896,11 @@ impl CoreThread {
         }
     }
 
+    /// The step that could crash us is over. `unmark` is for the other kind of mark.
     fn clear_risk(&mut self) {
+        if self.marked() {
+            return;
+        }
         if let (Some(vault), Some(_)) = (&self.vault, self.risk.take()) {
             vault.clear_risk();
         }
@@ -829,9 +922,14 @@ impl CoreThread {
     }
 
     fn set_auth(&self, new: CoreAuth) {
+        self.change_auth(|auth| *auth = new);
+    }
+
+    fn change_auth(&self, change: impl FnOnce(&mut CoreAuth)) {
         let mut auth = lock(&self.shared.auth);
-        if *auth != new {
-            *auth = new;
+        let old = auth.clone();
+        change(&mut auth);
+        if *auth != old {
             self.post(AUTH_CHANGED);
         }
     }
@@ -884,16 +982,16 @@ impl CoreThread {
 
     // --- End ---
 
-    fn quit(&mut self, mut core: Box<dyn Core>, limit: Duration) {
+    fn quit(&mut self, mut core: Box<dyn Core>, limit: Duration, watch: &mut ProcessWatch) {
         self.begin_stop(End::Quit);
-        self.log_off(core.as_mut(), limit);
+        self.log_off(core.as_mut(), limit, Some(watch));
         close(core);
     }
 
     /// Frees the Steam install for stock Steam as soon as no game depends on our core.
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
-        self.log_off(core.as_mut(), LOG_OFF_TAKEOVER);
+        self.log_off(core.as_mut(), LOG_OFF_TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
             self.update(|s| s.games = games.try_into().unwrap_or(u16::MAX));
@@ -917,7 +1015,13 @@ impl CoreThread {
         self.update(|s| s.state = CoreState::Stopping);
     }
 
-    fn log_off(&mut self, core: &mut dyn Core, limit: Duration) {
+    /// With `watch`, a start of stock Steam shortens the limit. `fs-main` does not look any more.
+    fn log_off(
+        &mut self,
+        core: &mut dyn Core,
+        mut limit: Duration,
+        mut watch: Option<&mut ProcessWatch>,
+    ) {
         // A logon that was started a moment ago does not show in the state yet.
         if self.logon() == Logon::Out && !matches!(self.phase, Phase::Wanted { .. }) {
             return;
@@ -927,10 +1031,13 @@ impl CoreThread {
         let start = Instant::now();
         if core.begin_log_off().is_ok() {
             while self.step(core).is_ok() && self.logon() != Logon::Out {
-                let limit = match self.bits & FORCE_QUIT {
-                    0 => limit,
-                    _ => limit.min(LOG_OFF_FORCED),
-                };
+                if self.bits & FORCE_QUIT != 0 {
+                    limit = limit.min(LOG_OFF_FORCED);
+                }
+                let steam = watch.as_mut().is_some_and(|watch| watch.poll());
+                if steam || self.bits & TAKEOVER != 0 {
+                    limit = limit.min(LOG_OFF_TAKEOVER);
+                }
                 let left = limit.saturating_sub(start.elapsed());
                 if left.is_zero() {
                     break;
@@ -958,7 +1065,11 @@ impl CoreThread {
                 log!(Warn, "core.connect_failed", result = EResult(result));
             }
             CoreEvent::Disconnected(result) => {
-                seen.failures.push((result, None));
+                // "OK" is how the core reports the end of our own log-off, and that may come after
+                // the next sign-in has begun.
+                if result != OK {
+                    seen.failures.push((result, None));
+                }
                 log!(Warn, "core.disconnected", result = EResult(result));
             }
             CoreEvent::Logon(state) => {

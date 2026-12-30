@@ -175,16 +175,15 @@ fn verdict(at: At, result: Result<i32, CallError>) -> End {
         (At::Poll, Ok(9)) => (Note::Declined, 9),
         (_, Ok(r @ (84 | 87))) => (Note::Limited, r),
         (_, Ok(43)) => (Note::Disabled, 43),
-        (At::Begin | At::Code, Ok(20)) => (Note::ServiceDown, 20),
+        (_, Ok(20)) => (Note::ServiceDown, 20),
         // Also while polling, so that the host makes the user wait before the next attempt.
         (_, Err(CallError::Http(429))) => (Note::Limited, 429),
         (_, Err(CallError::Http(s @ 500..=599))) => (Note::ServiceDown, i32::from(s)),
-        (At::Begin | At::Poll, Err(CallError::Offline(e))) => (Note::NoNetwork, e as i32),
-        (At::Begin, Err(CallError::Tls(e))) => (Note::Tls, e as i32),
+        (_, Err(CallError::Offline(e))) => (Note::NoNetwork, e as i32),
+        (_, Err(CallError::Tls(e))) => (Note::Tls, e as i32),
         (_, Err(CallError::Malformed)) => (Note::BadAnswer, 0),
         (_, Ok(r)) => (Note::Other, r),
         (_, Err(CallError::Http(s))) => (Note::Other, i32::from(s)),
-        (_, Err(CallError::Offline(e) | CallError::Tls(e))) => (Note::Other, e as i32),
     };
     End::Failed(note, code)
 }

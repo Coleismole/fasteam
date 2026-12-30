@@ -14,11 +14,14 @@ pub enum CoreAuth {
     /// The core has not looked for a saved sign-in yet.
     Unknown,
     Out(Note, i32),
-    Connecting,
-    /// Stays while a lost connection comes back.
+    /// With a note while we wait before we try again. The user need not wait.
+    Connecting(Note, i32),
+    /// Stays while a lost connection comes back. The note is as for `Connecting`.
     In {
         account: String,
         expires_days: i16,
+        note: Note,
+        code: i32,
     },
     /// The saved sign-in is kept, but only the user may use it again.
     Held(Note, i32),
@@ -38,8 +41,33 @@ impl CoreAuth {
     pub fn may_sign_out(&self) -> bool {
         matches!(
             self,
-            CoreAuth::In { .. } | CoreAuth::Held(..) | CoreAuth::Connecting
+            CoreAuth::In { .. } | CoreAuth::Held(..) | CoreAuth::Connecting(..)
         )
+    }
+
+    /// Whether the user may ask for the saved sign-in to be used now.
+    pub fn may_use_saved(&self) -> bool {
+        match self {
+            // The user wants to be rid of this one.
+            CoreAuth::Held(note, _) => *note != Note::NotRemoved,
+            CoreAuth::Connecting(note, _) | CoreAuth::In { note, .. } => *note != Note::None,
+            _ => false,
+        }
+    }
+
+    /// What it is once the saved sign-in is used.
+    pub fn use_saved(&mut self) {
+        match self {
+            CoreAuth::In { .. } => self.set_waiting(None),
+            _ => *self = CoreAuth::Connecting(Note::None, 0),
+        }
+    }
+
+    /// Why we wait before we try again, or `None` if we do not.
+    pub fn set_waiting(&mut self, why: Option<(Note, i32)>) {
+        if let CoreAuth::Connecting(note, code) | CoreAuth::In { note, code, .. } = self {
+            (*note, *code) = why.unwrap_or((Note::None, 0));
+        }
     }
 
     pub fn is_in(&self) -> bool {
@@ -115,7 +143,7 @@ impl Account {
         }
     }
 
-    /// The attempt succeeded or was cancelled, or the user did something else.
+    /// The attempt succeeded or was cancelled, or the user did something else or left.
     pub fn clear_attempt(&mut self) {
         self.attempt = None;
         self.failed = None;
@@ -141,12 +169,20 @@ impl Account {
             CoreAuth::Unknown => blank(Stage::Unknown),
             CoreAuth::Out(note, code) => noted(Stage::Out, *note, *code),
             CoreAuth::Held(note, code) => noted(Stage::Held, *note, *code),
-            CoreAuth::Connecting => blank(Stage::Connecting),
+            CoreAuth::Connecting(note, code) => AuthView {
+                note: *note,
+                code: *code,
+                ..blank(Stage::Connecting)
+            },
             CoreAuth::Leaving => blank(Stage::Leaving),
             CoreAuth::In {
                 account,
                 expires_days,
+                note,
+                code,
             } => AuthView {
+                note: *note,
+                code: *code,
                 expires_days: *expires_days,
                 account: account.clone(),
                 ..blank(Stage::In)
@@ -203,6 +239,8 @@ pub fn verdict(result: i32, retrying: Option<bool>) -> Verdict {
 /// Our own second, third... logon after the core gave up.
 pub struct Retry {
     needed: bool,
+    /// Note and EResult of the last failure, if the core named one.
+    why: Option<(Note, i32)>,
     at: Option<Instant>,
     pause: Duration,
 }
@@ -214,13 +252,28 @@ impl Retry {
     pub fn new() -> Self {
         Self {
             needed: false,
+            why: None,
             at: None,
             pause: Self::FIRST,
         }
     }
 
-    pub fn need(&mut self) {
+    /// `result` is the EResult, if there is one.
+    pub fn need(&mut self, result: Option<i32>) {
         self.needed = true;
+        if let Some(result) = result {
+            const SERVICE_UNAVAILABLE: i32 = 20;
+            let note = match result {
+                SERVICE_UNAVAILABLE => Note::ServiceDown,
+                _ => Note::NoNetwork,
+            };
+            self.why = Some((note, result));
+        }
+    }
+
+    /// Why nobody tries at the moment. `None` while the core is at it.
+    pub fn waiting(&self) -> Option<(Note, i32)> {
+        self.at.map(|_| self.why.unwrap_or((Note::NoNetwork, 0)))
     }
 
     /// Asked on every tick. True once when it is time to log on again.
@@ -233,6 +286,7 @@ impl Retry {
             return false;
         }
         self.needed = false;
+        self.why = None;
         self.at = None;
         self.pause = (self.pause * 2).min(Self::LONGEST);
         true
@@ -247,6 +301,8 @@ mod tests {
         CoreAuth::In {
             account: "someone".to_owned(),
             expires_days: 12,
+            note: Note::None,
+            code: 0,
         }
     }
 
@@ -268,7 +324,13 @@ mod tests {
                 Note::NotStored,
                 112,
             ),
-            (CoreAuth::Connecting, Stage::Connecting, none, 0),
+            (CoreAuth::Connecting(none, 0), Stage::Connecting, none, 0),
+            (
+                CoreAuth::Connecting(Note::ServiceDown, 20),
+                Stage::Connecting,
+                Note::ServiceDown,
+                20,
+            ),
             (signed_in(), Stage::In, none, 0),
             (
                 CoreAuth::Held(Note::Rejected, 5),
@@ -365,12 +427,74 @@ mod tests {
             (CoreAuth::Out(Note::None, 0), true, false),
             (CoreAuth::Out(Note::SavedInvalid, 0), true, false),
             (CoreAuth::Out(Note::NotSupported, 0), false, false),
-            (CoreAuth::Connecting, false, true),
+            (CoreAuth::Connecting(Note::None, 0), false, true),
+            (CoreAuth::Connecting(Note::NoNetwork, 3), false, true),
             (signed_in(), false, true),
             (held, true, true),
             (CoreAuth::Leaving, false, false),
         ] {
             assert_eq!((core.may_start(), core.may_sign_out()), (start, sign_out));
+        }
+    }
+
+    #[test]
+    fn the_saved_sign_in_can_be_used_when_nobody_tries() {
+        let waiting = Some((Note::NoNetwork, 3));
+        let mut lost = signed_in();
+        lost.set_waiting(waiting);
+        for (mut core, may, stage) in [
+            (CoreAuth::Unknown, false, None),
+            (CoreAuth::Out(Note::None, 0), false, None),
+            (CoreAuth::Leaving, false, None),
+            (CoreAuth::Held(Note::NotRemoved, 32), false, None),
+            (CoreAuth::Connecting(Note::None, 0), false, None),
+            (signed_in(), false, None),
+            (
+                CoreAuth::Held(Note::OldKept, 5),
+                true,
+                Some(Stage::Connecting),
+            ),
+            (
+                CoreAuth::Connecting(Note::ServiceDown, 20),
+                true,
+                Some(Stage::Connecting),
+            ),
+            // The window keeps its list meanwhile.
+            (lost, true, Some(Stage::In)),
+        ] {
+            assert_eq!(core.may_use_saved(), may);
+            if let Some(stage) = stage {
+                core.use_saved();
+                assert!(!core.may_use_saved(), "only once");
+                let mut account = Account::new();
+                account.set_core(core, Instant::now());
+                assert_eq!(seen(&account), (0, stage, Note::None, 0));
+            }
+        }
+        // Nothing else has a place for the reason.
+        let mut out = CoreAuth::Out(Note::None, 0);
+        out.set_waiting(waiting);
+        assert!(out == CoreAuth::Out(Note::None, 0));
+    }
+
+    #[test]
+    fn the_reason_shows_only_while_nobody_tries() {
+        let now = Instant::now();
+        for (result, want) in [
+            (None, (Note::NoNetwork, 0)),
+            (Some(3), (Note::NoNetwork, 3)),
+            (Some(20), (Note::ServiceDown, 20)),
+        ] {
+            let mut retry = Retry::new();
+            retry.need(result);
+            // The core fell out as well, which says nothing new.
+            retry.need(None);
+            assert!(!retry.due(false, now));
+            assert_eq!(retry.waiting(), None);
+            assert!(!retry.due(true, now));
+            assert_eq!(retry.waiting(), Some(want));
+            assert!(retry.due(true, now + Retry::FIRST));
+            assert_eq!(retry.waiting(), None);
         }
     }
 
@@ -402,7 +526,7 @@ mod tests {
         assert!(!retry.due(true, now), "nothing failed");
         for minutes in [1, 2, 4, 8, 15, 15] {
             let pause = Duration::from_secs(60 * minutes);
-            retry.need();
+            retry.need(None);
             // While the core tries by itself, no time runs.
             assert!(!retry.due(false, now));
             now += pause;

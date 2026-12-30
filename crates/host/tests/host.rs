@@ -9,6 +9,7 @@ use common::{
     MENU_QUIT, MENU_RESUME,
 };
 use fasteam_ipc::{control, CoreState, ParkReason};
+use windows_sys::Win32::System::ErrorReporting::WER_FAULT_REPORTING_FLAG_NOHEAP;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_ENDSESSION};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -52,6 +53,19 @@ fn second_start_opens_the_window() {
     assert_eq!(ui.exit_code(LONG), Some(0));
     assert_eq!(mock.value("pid"), Some(0));
     mock.assert_logs_clean();
+}
+
+/// Both programs can hold an account name, and the window a password.
+#[test]
+fn crash_reports_hold_no_heap() {
+    let mock = Mock::new("");
+    let host = mock.start_ready(&[]);
+    let (_, ui) = mock.wait_ui();
+    for process in [&host, &ui] {
+        let flags = process.crash_report_flags();
+        assert_eq!(flags, Some(WER_FAULT_REPORTING_FLAG_NOHEAP));
+    }
+    mock.quit();
 }
 
 #[test]

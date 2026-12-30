@@ -31,6 +31,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::ErrorReporting::WerGetFlags;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -252,6 +253,18 @@ impl Proc {
             }
             assert!(seen > 100_000, "nothing was read");
             false
+        }
+    }
+
+    /// What it told Windows about its crash reports.
+    pub fn crash_report_flags(&self) -> Option<u32> {
+        let access = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
+        let mut flags = 0;
+        unsafe {
+            let process = OpenProcess(access, 0, self.pid);
+            assert!(!process.is_null());
+            let process = OwnedHandle::from_raw_handle(process);
+            (WerGetFlags(process.as_raw_handle(), &mut flags) == 0).then_some(flags)
         }
     }
 

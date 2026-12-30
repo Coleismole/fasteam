@@ -40,10 +40,10 @@ Edit only your own files. Ask the owner for a contract change.
 | Crate | New or changed dependencies |
 |---|---|
 | `fasteam-ipc` | none |
-| `fasteam-net` (new) | ipc, `windows-sys` (`Win32_Networking_WinHttp`) |
+| `fasteam-net` (new) | ipc, `windows-sys` (`Win32_Networking_WinHttp`, `Win32_System_ErrorReporting`) |
 | `fasteam-auth` (new) | ipc, log, net, `windows-sys` (`Win32_Security_Cryptography`) |
 | `fasteam-core` | more `windows-sys` features: `Win32_Security_WinTrust`, `Win32_Security_Cryptography`, `..._Catalog`, `..._Sip`, `Win32_Storage_FileSystem` |
-| `fasteam` | auth; `windows-sys` `Win32_System_Time` |
+| `fasteam` | auth, net (only for the crash report flag of section 4); `windows-sys` `Win32_System_Time` |
 | `fasteam-ui` | net; `qrcode = { version = "0.14.1", default-features = false }`; `zune-jpeg = "0.5.19"`; `icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }`; dev: `i-slint-backend-testing = "=1.19.1"` |
 
 - `zune-jpeg` and `icu_normalizer` already ship through Slint **[V]**. `qrcode` is the only third-party crate new to the product. No GPL-only code: the test backend is also offered under the Slint licence that `check-repo.ps1` accepts **[V]**.
@@ -76,7 +76,7 @@ impl PartialEq for Secret {}                // for tests
 #[repr(u8)] pub enum Note { None = 0, BadPassword = 1, BadCode = 2, Expired = 3, Declined = 4, Limited = 5,
     ServiceDown = 6, NoNetwork = 7, Tls = 8, Agreement = 9, UnsupportedGuard = 10, BadAnswer = 11,
     Disabled = 12, SavedInvalid = 13, NotStored = 14, UsedElsewhere = 15, Interrupted = 16,
-    Rejected = 17, NotSupported = 18, Other = 19 }
+    Rejected = 17, NotSupported = 18, Other = 19, NotRemoved = 20, OldKept = 21 }
 #[repr(u8)] pub enum CodeKind { Email = 2, App = 3 }                                    // Valve's code_type
 #[repr(u8)] pub enum LibGap   { SignedOut = 0, Reading = 1, Unavailable = 2 }
 #[repr(u8)] pub enum Kind     { Game = 0, Demo = 1, Beta = 2, Application = 3, Tool = 4 }
@@ -176,8 +176,9 @@ pub struct Reply { pub status: u16, pub eresult: Option<i32>, pub body: Secret }
 pub enum NetError { Os(u32), Tls(u32), TooBig, BadPath }
 ```
 - HTTPS only, port 443, two fixed hosts, Windows certificate checks, no redirects, no cookies, no automatic logon, system proxy.
-- Timeouts: resolve 5 s, connect 5 s, send 10 s, receive 10 s. Above `max` is `TooBig`, never a cut reply.
+- Timeouts: resolve 5 s, connect 5 s, send 10 s, receive 10 s. The body must be complete 30 s after the start of the call; this is noticed at most one receive timeout late. Headers that trickle in have no total limit, because only asynchronous WinHTTP offers one. That is accepted for two fixed hosts of Valve. Above `max` is `TooBig`, never a cut reply.
 - User agent `fasteam/<version>`. The spike was only proven with another one **[L-3]**. If Valve refuses it, stop and ask the owner; do not change it silently.
+- `pub fn keep_heap_out_of_crash_reports()` sets `WER_FAULT_REPORTING_FLAG_NOHEAP`. Both programs call it first in `main`, because the flag is per process. It is here because the window has no `unsafe` of its own.
 - No logging in this crate. No error or type can return a path: the key request carries the account name in its URL.
 
 ## 5. `fasteam-auth` (owner 3)
@@ -205,7 +206,7 @@ pub struct Pace { pub min: Duration, pub max: Duration, pub limit: Duration } //
 pub fn run(service: &mut dyn Service, start: Start, input: &Receiver<Input>, pace: &Pace, on: &mut dyn FnMut(Step));
 pub fn revoke(service: &mut dyn Service, session: &Session) -> Result<i32, CallError>;
 
-pub enum Risk { SignIn = 1, Library = 2 }
+pub enum Risk { SignIn = 1, Library = 2, SignOut = 3 }
 pub enum VaultError { Damaged, Os { op: &'static str, code: u32 } }
 pub struct Vault { /* folder */ }
 impl Vault {
@@ -264,9 +265,12 @@ Golden messages (account `ab`, encrypted password `QUI=`, timestamp 300, client 
 | 9 | poll | `Declined` |
 | 84, 87 | any | `Limited` |
 | 43 | any | `Disabled` |
-| 20, HTTP 5xx, 429 | begin, code | `ServiceDown`, for 429 `Limited` |
+| 20 | any | `ServiceDown` |
+| HTTP 429 | any | `Limited` |
+| HTTP 5xx | begin, code | `ServiceDown` |
 | `Offline`, HTTP 5xx | poll | retry, at most 5 in a row, then `NoNetwork` or `ServiceDown` |
-| `Offline`, `Tls` | begin | `NoNetwork`, `Tls` |
+| `Offline` | begin, code | `NoNetwork` |
+| `Tls` | any | `Tls` |
 | anything else | any | `Failed(Other)` with the code |
 
 Begin calls are never retried by us.
@@ -276,7 +280,7 @@ Begin calls are never retried by us.
 ### 5.4 Vault: a DPAPI file
 `<data_dir>\session.bin`: `FSS1`, then `CryptProtectData` (current user, `UI_FORBIDDEN`, no description, entropy `fasteam/session/1`). Content: version u8 = 1, SteamID u64, expires u64, account str8, token length u16, token. At most 8 KiB. Write `session.tmp`, flush, rename over the old file.
 
-`<data_dir>\risk.bin`: one byte. It exists only while a step runs that could crash the process.
+`<data_dir>\risk.bin`: one byte. It exists only while a step runs that could crash the process, or with `SignOut` while a session is stored that should be gone (7.5).
 
 *Why not Credential Manager:* it limits a secret to 2,560 bytes, lists our entry to every tool, and leaves test entries in the user's vault. DPAPI is proven here **[P]** and protects equally well. Neither stops malware running as the same user, and no text may claim so.
 
@@ -324,7 +328,7 @@ Everything of Phase 1, plus exactly these. Methods are found by name; interface 
 
 **Buffers:** zeroed, 256 bytes larger than the announced size, with a pattern behind the announced part. A changed pattern is `CoreError::Os { op: "overrun" }`. Announced: 512 bytes for text, 65,536 ids. Clamp returned counts. Find the NUL ourselves.
 
-**Rows:** compare types without case: `game`, `demo`, `beta`, `application`, `tool`. Other types are `Skipped`. No type and no name is `NoInfo`. Name: lossy UTF-8, control and bidirectional override characters removed. Installed is `state & 4 != 0`, update needed `state & 2 != 0`. `LastPlayed = 0` means never played. Art goes through `art_path_ok`, otherwise it is empty.
+**Rows:** compare types without case: `game`, `demo`, `beta`, `application`, `tool`. Other types are `Skipped`. No type is `NoInfo`, even with a name: without it we cannot tell a game from a soundtrack. Name: lossy UTF-8, control and bidirectional override characters removed. Installed is `state & 4 != 0`, update needed `state & 2 != 0`. `LastPlayed = 0` means never played. Art goes through `art_path_ok`, otherwise it is empty.
 
 **Callbacks:** read 102 as i32 plus one byte at offset 4, only if at least 5 bytes long, else `retrying = None`. `LibraryChanged` for ids 1020094, 1020046, 1020070, 1280003, 1270006, 1280006, 1270010 and 1280010, without reading their payload. The public sources disagree on some numbers, so these are hints only.
 
@@ -340,7 +344,9 @@ Failure in 1 or 2: `Refused(Signature)`, `dirty = false`. Failure in 3: the same
 Measured **[V]**: all 13 known files pass; 0.10 to 0.14 s for `steamclient64.dll`, 0.26 to 0.30 s for all 13. Limits: a planted extra DLL has already run its start code before step 3, and malware of the same user is not stopped. If Valve changes its signer name, fasteam parks until updated.
 
 ### 6.4 `attended` feature
-Off by default, never built in CI, forbidden in the package (section 10.4). It adds `Core::probe()`, called by the host at fixed points, and the host argument `--no-library`. Output goes to `host.log` as `probe.*`: booleans, milliseconds, callback ids with payload lengths, and whole percentages. No counts of games.
+Off by default, never built in CI, forbidden in the package (section 10.4). It adds `Core::probe()`, called by the host at fixed points, and the host argument `--no-library`. Output goes to `host.log` as `probe.*`: booleans, milliseconds, callback ids with payload lengths, and whole percentages. No counts of games. `probe.expiry` is the whole days left of the saved sign-in, `probe.modules` the check of 6.3 step 3 over all files loaded when the core is ready, without counting for `log_on`, and `probe.signature` names the file that failed a check if it is one of the 13 known ones, else `other`.
+
+The host argument `--revoke-only`, also only here, is for L-10: it sends `revoke` once for the saved sign-in, keeps `session.bin` and does not sign in during that run. It is an exception to rule 4, because the tester types it. A successor process does not get it.
 
 ### 6.5 Keeping stock Steam's `ActiveUser`
 Today the "before" reading is taken after our log-off. If `LogOff` clears the value, it is lost.
@@ -351,6 +357,7 @@ impl Witness { fn look(&mut self, key: &ActiveProcess); } // keeps the last read
 ```
 - `look` runs directly before and after `LogOff`, in every `step` after it, and in `close` before the user is released.
 - `plan` uses `foreign` in place of `before`. The other rows of Phase 1 section 6.4 stay. Before writing, read again: same pid, alive, user is 0.
+- **Known limit:** if stock Steam clears the user itself while we wait for a game with the core logged off, and keeps its process, `close` writes the old id back. Telling this apart would need a reading around every single call, and would then miss a value that the core clears between two calls. Not seen; look for it in **[L-7]**.
 - If the seen user is our own left-over id, write it back too. Usually both use the same account, and stock Steam writes its own value when it signs in.
 
 ## 7. `fasteam.exe` (owner 4)
@@ -364,13 +371,16 @@ New files: `account.rs` (pure state and view), `library.rs` (reading job).
 | `fs-core` | Owns the vault, calls the core, reads the library |
 | `fs-auth` | One attempt or one revoke, at most one at a time. Ends afterwards |
 
-New command bits for `fs-core`: `LOG_ON = 16`, `SIGN_OUT = 32`, `USE_SAVED = 64`, `LIB_ON = 128`, `LIB_OFF = 256`. Order in each tick stays: force quit, quit, takeover, then the rest. `Shared` gains three slots: `session: Mutex<Option<Session>>`, `auth: Mutex<CoreAuth>`, `load: Mutex<Option<LoadResult>>`. `WM_CORE` gains 3 = auth changed, 4 = library ready, 5 = sign-out denied. `fs-auth` posts `WM_APP+3`.
+New command bits for `fs-core`: `LOG_ON = 16`, `SIGN_OUT = 32`, `USE_SAVED = 64`, `LIB_ON = 128`, `LIB_OFF = 256`. Order in each tick stays: force quit, quit, takeover, then the rest. `Shared` gains three slots: `session: Mutex<Option<Session>>`, `auth: Mutex<CoreAuth>`, `load: Mutex<Option<LoadResult>>`. `WM_CORE` gains 3 = auth changed, 4 = library ready, 5 = sign-out denied. `fs-auth` posts `WM_APP+4`; `WM_APP+3` is the tray icon.
 
 ```rust
-enum CoreAuth { Unknown, Out(Note, i32), Connecting, In { account: String, expires_days: i16 }, Held(Note, i32), Leaving }
+enum CoreAuth { Unknown, Out(Note, i32), Connecting(Note, i32), In { account: String, expires_days: i16, note: Note, code: i32 },
+                Held(Note, i32), Leaving }
 enum LoadResult { Ready(LibraryLoad), Unavailable }
 ```
-**View rule:** while an attempt runs, show the attempt; otherwise show `CoreAuth`, plus the note of the last failed attempt until the next action. `account.rs` is table-tested.
+**View rule:** while an attempt runs, show the attempt; otherwise show `CoreAuth`, plus the note of the last failed attempt until the next action or until the window closes. `account.rs` is table-tested.
+
+`Connecting` and `In` carry a note only while the core is out and we wait before the next logon (7.3, Retry): `ServiceDown` for 20, otherwise `NoNetwork`.
 
 ### 7.2 One path for every sign-in
 ```
@@ -378,7 +388,7 @@ attempt Done -> session slot -> LOG_ON -> vault.save -+
 start with a saved file, or USE_SAVED ----------------+-> vault.load -> risk -> log_on -> In
 ```
 - Fresh and saved sign-ins run the same code. Drop the `Session` as soon as `log_on` returns.
-- `vault.save` fails: do not log on. `Out(NotStored)`. *Why:* every hand-over to stock Steam restarts fasteam, so a sign-in that is not stored would be lost each time. For the same reason there is no "stay signed in" box; Sign out is the way to leave nothing behind.
+- `vault.save` fails: do not log on. `Out(NotStored)`, or `Held(OldKept)` if an older session is still stored, so that the user can use it or sign out of it. *Why:* every hand-over to stock Steam restarts fasteam, so a sign-in that is not stored would be lost each time. For the same reason there is no "stay signed in" box; Sign out is the way to leave nothing behind.
 - A saved sign-in is used right after the first core step. The core accepts it before it is connected **[P]**.
 - `set_risk(SignIn)` before `log_on`; `clear_risk` at `In`, at any verdict, at a normal stop, or 10 s later. If it is found at start: `Held(Interrupted)`, no automatic sign-in.
 - Expired by its own date: `forget`, `Out(SavedInvalid)`. Damaged file: the same.
@@ -386,12 +396,12 @@ start with a saved file, or USE_SAVED ----------------+-> vault.load -> risk -> 
 - Tick 50 ms from `log_on` until `In`, at most 30 s, and while signing out. Then 1100 ms, still `Connecting`.
 
 ### 7.3 When the core refuses
-Pure function `verdict(result: i32, retrying: Option<bool>) -> Verdict`, used only while a sign-in is wanted. Never applied to our own `LogOff`.
+Pure function `verdict(result: i32, retrying: Option<bool>) -> Verdict`, used only while a sign-in is wanted. Never applied to our own `LogOff`: the core reports its end as a disconnect with result 1 **[P]**, perhaps after the next logon has begun, so a disconnect with 1 is only logged.
 
 | Case | Verdict |
 |---|---|
 | `retrying == Some(true)` | Wait: do nothing, the core retries |
-| 0, 2, 3, 16, 20, 48 | Retry: if the core falls back to `Out`, call `log_on` again after 60 s, then double up to 15 min. Checked on the normal tick, no new timer |
+| 0, 2, 3, 16, 20, 48 | Retry: if the core falls back to `Out`, call `log_on` again after 60 s, then double up to 15 min. Checked on the normal tick, no new timer. Meanwhile the window shows why and offers "Try again" (`UseSaved`), which logs on at once and starts the pauses anew |
 | 26, 27 | `forget`, `Out(SavedInvalid)` |
 | 5, 15 | `Held(Rejected)`; 43: `Held(Disabled)` |
 | 6, 34, 50 | `Held(UsedElsewhere)`. Never automatic, or two PCs would throw each other out |
@@ -405,7 +415,7 @@ Pure function `verdict(result: i32, retrying: Option<bool>) -> Verdict`, used on
 |---|---|---|
 | `StartQr`, `StartPassword` | core `Ready`, `CoreAuth` is `Out` or `Held`, `can_sign_in` | `Denied(NotNow)` |
 | `GuardCode`, `CancelSignIn` | the attempt number matches | ignored |
-| `UseSaved` | `Held` | `Denied(NotNow)` |
+| `UseSaved` | `Held` except `NotRemoved`; `Connecting` or `In` with a note | `Denied(NotNow)` |
 | `SignOut` | `In`, `Held` or `Connecting` | `Denied(NotNow)` |
 
 - After `Limited`, both starts answer with `Limited` for 5 minutes without any request.
@@ -418,9 +428,10 @@ Pure function `verdict(result: i32, retrying: Option<bool>) -> Verdict`, used on
 3. `LogOff`, steps at 50 ms, at most 5 s. The core stays loaded.
 4. `const REVOKE_ON_SIGN_OUT: bool = false`: if true, `fs-auth` sends `revoke` once. It stays false until **[L-10]**, because the core may have stored the same token for stock Steam.
 5. `Out(None)` and `LibNone(SignedOut)`.
+6. If the file cannot be deleted, not even at the end: `Held(NotRemoved)`, which allows Sign out again. `risk.bin` = `SignOut` keeps the next start from using the file; that start tries to delete it first. While it is there, every idle tick and the end of the process try again, without a log line. Once it is gone: `Out(None)`. The same mark is set if any other deletion of the file fails.
 
 ### 7.6 Takeover while signed in
-As Phase 1, with the witness of 6.5. The log-off limit for a takeover drops from 2 s to 1 s, to shorten the time in which two signed-in cores share one install. Forced quit keeps 2 s.
+As Phase 1, with the witness of 6.5. The log-off limit for a takeover drops from 2 s to 1 s, to shorten the time in which two signed-in cores share one install. Forced quit keeps 2 s. If stock Steam starts while a Quit logs off, the limit drops to 1 s as well, and it stays a Quit.
 
 ### 7.7 Reading the library, on `fs-core`
 - Runs only while a greeted window exists and the core is `In`. Main sends `LibNone(Reading)` and `LIB_ON`; closing the window sends `LIB_OFF`.
@@ -454,7 +465,7 @@ Files: `main.rs`, `link.rs`, `view.rs` (pure), `text.rs`, `library.rs`, `covers.
 | Core | Stage | View |
 |---|---|---|
 | Starting, Parked, Stopping | any | Phase 1 status text, Resume or Quit |
-| Ready | Unknown, Connecting | "Signing in..." |
+| Ready | Unknown, Connecting | "Signing in...". With a note: its text, "fasteam tries again from time to time." and **Try again** |
 | Ready | Out, Working, Qr, Guard | Sign-in page |
 | Ready | Held | Held page |
 | Ready | Leaving | "Signing out..." |
@@ -462,7 +473,7 @@ Files: `main.rs`, `link.rs`, `view.rs` (pure), `text.rs`, `library.rs`, `covers.
 | Ready | In, `Unavailable` | "The library cannot be read with this Steam version." |
 | Ready | In, rows | Library |
 
-If the connection is lost after `In`, the rows stay and the notice says "Connection lost. Steam is trying again."
+If the connection is lost after `In`, the rows stay and the notice says "Connection lost. Steam is trying again." With a note it says that text instead and offers **Try again**.
 
 ### 9.2 Sign-in page
 - Left: button **Show QR code**, which has the focus. Then the code, dark modules on white with a 4-module border in both themes, and "Open the Steam app, choose Steam Guard, then scan. Scan only with the Steam app." Right: Account name, Password, **Sign in**. Below 760 px the parts stack.
@@ -502,8 +513,10 @@ The code field makes capitals, drops spaces and submits only on Enter or Continu
 | Rejected | Steam did not accept your saved sign-in. |
 | NotSupported | Sign-in does not work with this Steam version yet. |
 | Other | Sign-in failed. |
+| NotRemoved | The saved sign-in could not be deleted. Close other programs, then choose Sign out. |
+| OldKept | The new sign-in could not be saved. The earlier one is still stored on this PC. |
 
-Held page: the text, **Try again** and **Sign in again**. The latter shows the sign-in page.
+Held page: the text, **Try again** (`UseSaved`) and **Sign in again**. The latter shows the sign-in page, with **Use saved sign-in** in the notice line. A failed attempt from there stays on that page with its own note, because "Try again" beside it would not repeat the attempt. For `OldKept` the first button is **Use saved sign-in**, for `NotRemoved` it is **Sign out**.
 Parked StockSteam becomes: "Steam is open. fasteam and Steam cannot run at the same time. Close Steam, then choose Resume."
 Parked Refused with code 9: "Steam's files could not be verified. Start Steam once so that it can repair them, then choose Resume (code 9)."
 
@@ -515,9 +528,9 @@ Sign out asks inside the page: "Sign out of fasteam on this PC?" with **Sign out
 ### 9.4 Library
 - One virtualised `ListView`, rows 96 px high: cover 60 x 90, name (two lines, then "..."), state, playtime, last played. No grid. *Why:* measured in a scratch window, the grid needed about three times the memory and 1.7 times the scrolling CPU.
 - States: "Installed", "Installed, update needed", "Not installed", "Unknown". Playtime: "Never played", "35 minutes", "12.4 hours", "1,204 hours", "Unknown". Last played: "Today", "Yesterday", "3 Dec 2026", "Never", "Unknown". Local day = UTC plus the offset from `LibEnd`; near midnight it may be one day off after a clock change.
-- **Show:** All, Installed, Not installed. Box **Include demos and tools**, off by default. **Sort:** Name (numbers inside names compare as numbers), Last played, Playtime. Unknown goes last, ties by name.
+- **Show:** All, Installed, Not installed. Games and software (`application`) are always listed; demos, tools and betas only with the box **Include demos and tools**, off by default. **Sort:** Name (numbers inside names compare as numbers), Last played, Playtime. Unknown goes last, ties by name.
 - **Search:** on each edit; lower case, NFKD, accents and trademark signs dropped, punctuation as space; every word must occur. Folded names are built once per load.
-- Notice if `unknown > 0`: "N entries have no details yet." Texts for no match, empty filter and "This account has no games."
+- Notice if `unknown > 0`: "N entries have no details yet." Texts for no match and empty filter. Without any entry: "This account has no games." only if `unknown` is 0, else "Steam has not loaded the details of your games yet."
 - Keys: Up, Down, Page Up, Page Down, Home, End. Click selects. Enter and double-click do nothing. After a reload the selected app stays selected.
 - Data: one text buffer, one compact entry per app, `Vec<u32>` of visible positions, and an own `Model` that builds a row when drawn. `fs-win-rx` builds the table and posts to the window once per load.
 - Fonts by script of the name: kana Yu Gothic UI, hangul Malgun Gothic, other Han characters Microsoft YaHei UI, else default. Without this, Slint dropped a Simplified Chinese character in a scratch test.
@@ -531,7 +544,7 @@ Sign out asks inside the page: "Sign out of fasteam on this PC?" with **Sign out
 5. **Disk:** `<data_dir>\covers\<cover_key>.jpg`, 128 MiB. Prune the oldest files once per window start.
 6. **Crash guard:** write a finished download as `.part` directly before its first decode, rename it after success. A left-over or failed `.part`, and an empty `.404` file, both mean "no cover" for one day.
 7. No path, 404, not a JPEG, too large or broken: a tile with the first letter. No error text.
-8. When the view says signed out, the worker deletes the `covers` folder. It repeats this at the next start if it was interrupted.
+8. When the view says signed out, the worker deletes the `covers` folder. It repeats this at the next start if it was interrupted. A new sign-in that succeeds (`Working`, `Qr` or `Guard`, then `Connecting`) does the same, and both empty the search field: it may have replaced the held sign-in of somebody else.
 9. With `--instance`, the worker uses the disk cache only and never the network.
 
 *Why the window and not the host:* untrusted pictures stay away from the token and the core, and the memory ends with the window. Valve's own cover folder is neither read nor written.
@@ -547,6 +560,8 @@ Sign out asks inside the page: "Sign out of fasteam on this PC?" with **Sign out
 | `logon` | 1 | EResult of the logon. Not 1: `ConnectFailed { result, retrying: false }` |
 | `logon_ms` | 200 | Time until `In` or the failure |
 | `kick` | 0 | EResult of a disconnect 2 s after `In` |
+| `log_off_ms` | 0 | Time that a log-off takes. Its end is reported as a disconnect with result 1 |
+| `hang` | `none` | `none`, `log-on`, `log-off`, `library`: the call that never returns |
 | `wipe_user` | 1 | `LogOff` clears `ActiveUser`, whoever owns the key |
 | `apps` | 0 | 0 to 20,000 owned apps |
 | `lib` | `ok` | `ok`, `fail`, `slow` |
@@ -595,7 +610,7 @@ No test may contact a network, open the real core or read a `Software\Valve` key
 - **net:** bad paths refused; error types hold numbers only.
 - **auth:** golden messages; truncated and random replies; every row of 5.3; each guard list; new client id used for the next call; a password begin is sent exactly once in every scenario; encrypt here and decrypt with a made-up key at 2048 and 4096 bits; key limits; token claims, including wrong account type, other SteamID and past expiry. Vault: round trip, flipped byte, cut file, left-over `.tmp`, oversize.
 - **core:** calls against `FakeImage` with recorded arguments; missing methods give the results of 6.2; oversized counts; missing NUL; overrun; 102 with 4 and with 5 bytes; both callback numberings. Signature: `kernel32.dll` is valid but refused as the wrong signer; a changed copy is refused; a held file cannot be replaced. `Witness`: user cleared by `LogOff`; user changed meanwhile; foreign process died; same account; nothing published.
-- **host (mock):** every `signin` scenario to its view; view table; every `verdict` row; 60 s of `kick=6` cause no new logon; password sign-in ends in a new window process; closing the window at each stage cancels; takeover during QR, code entry, save, logon, reading and sign-out matches 6.5 and ends within 7 s; killed during logon gives `Held(Interrupted)` once; killed during sign-out starts signed out; 2,000 rows reach a slow window without it being ended; 50 cycles leave handles and threads unchanged.
+- **host (mock):** every `signin` scenario to its view; view table; every `verdict` row; 60 s of `kick=6` cause no new logon; password sign-in ends in a new window process; closing the window at each stage cancels; takeover during QR, code entry, save, logon, reading and sign-out matches 6.5 and ends within 7 s; killed during logon gives `Held(Interrupted)` once; killed during sign-out starts signed out (both stuck inside the call of the core, so that the order before it is tested); a file that cannot be deleted; stock Steam during a slow Quit; 2,000 rows reach a slow window without it being ended; 50 cycles leave handles and threads unchanged.
 - **window (headless):** all views at both sizes, light and dark, 100% and 200%; roles, labels, focus order; at most 20 rows exist for 2,000 entries; sort, search, filters, dates; cache limits in bytes; `.part` and `.404` rules; broken and oversized JPEGs. UI Automation must not return the password, also not after the first key.
 - **Privacy:** a full mock session with random marker values for password, code, token, account and one game name. Afterwards search all logs, files (outside `session.bin`), command lines and the host's private memory for the password. Search the window's memory for the token.
 
@@ -608,16 +623,16 @@ Each needs the owner's agreement at that moment. The owner closes Steam first an
 
 | # | Test | Record | Stop if |
 |---|---|---|---|
-| **L-1** | Signed out: start with signature check, Quit, then stock Steam starts | ms, pass or fail, stock Steam signed in yes/no | any Valve file fails, start gets over 1 s slower, stock Steam needs a repair |
+| **L-1** | Signed out, `attended` build: start with signature check, Quit, then stock Steam starts | ms of both checks, pass or fail (`core.signature`, `probe.modules`), the file if one fails, stock Steam signed in yes/no | any Valve file fails, start gets over 1 s slower, stock Steam needs a repair |
 | **L-2** | `bench run --core real`, then `window-effect` | bench JSON | a budget of the tray is missed |
 | **L-3** | QR shown but never scanned, then cancelled | user agent accepted, seconds between new codes, final result code | HTTP error or result 84 or 87. Do not repeat |
 | **L-4** | First QR sign-in, `attended` build with `--no-library`. `BHasCachedCredentials` before, after `In`, after Quit. Then stock Steam starts | three yes/no, days until expiry, `client` audience yes/no, stock Steam still signed in yes/no | stock Steam is no longer signed in, or shows another account. This **blocks release** and goes to the owner |
 | **L-5** | Start with the saved sign-in, open the window, read the library | percent of apps with name, type, playtime, last played and art (hashed, plain, refused); installed total equals `GetNumInstalledApps` yes/no; ms; callback ids and lengths; memory before and after; owner confirms three games by eye | crash, `overrun`, wrong values, or any game starts to download or update by itself |
 | **L-6** | `bench run --core real --signed-in`; then network off and on once | bench JSON; result codes and retry flags; signed in again yes/no | a budget is missed: report it, do not raise it |
-| **L-7** | Open stock Steam while fasteam is signed in; later Resume | detection ms, overlap ms, result codes, `ActiveUser` kept yes/no, both sign-ins still valid yes/no | stock Steam is signed out or needs a repair |
+| **L-7** | Open stock Steam while fasteam is signed in; later Resume | detection ms, overlap ms, result codes, `ActiveUser` kept yes/no, both sign-ins still valid yes/no; if the owner signs out of stock Steam, whether its process stays (6.5) | stock Steam is signed out or needs a repair |
 | **L-8** | Sign out without revoke, then sign in by QR in the same process; stock Steam starts afterwards | codes, works yes/no, stock Steam signed in yes/no | the second sign-in fails: then restart the host after sign-out instead |
 | **L-9** | One password sign-in, typed by the owner into the window. Only with the owner's separate consent, because the current rule for live tests is QR only | method codes, results, guard types, key bits | anything but success. No second try on the same day. Then ship QR only |
-| **L-10** | `revoke` once for our own token, then one start with that saved sign-in | result code of the revoke, result code and retry flag of the core, device gone yes/no, stock Steam still signed in yes/no | stock Steam is signed out. Then `REVOKE_ON_SIGN_OUT` stays false for good |
+| **L-10** | `attended` build: `revoke` once for our own token with `--revoke-only`, Quit, then one normal start with that saved sign-in | result code of the revoke, result code and retry flag of the core, device gone yes/no, stock Steam still signed in yes/no | stock Steam is signed out. Then `REVOKE_ON_SIGN_OUT` stays false for good |
 
 **What depends on them**
 

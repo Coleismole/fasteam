@@ -602,6 +602,11 @@ impl Core for SteamCore {
     }
 
     #[cfg(feature = "attended")]
+    fn check_modules(&self) -> Result<(), CoreError> {
+        self.modules.look()
+    }
+
+    #[cfg(feature = "attended")]
     fn probe(&mut self, account: Option<&CStr>) -> Probe {
         let a = &self.attended;
         // SAFETY: as in `step`; both methods belong to these objects.
@@ -1408,6 +1413,8 @@ mod tests {
         for _ in 0..2 {
             let refused = Err(CoreError::Refused(Refusal::Signature));
             assert_eq!(core.log_on(&LOGIN), refused);
+            #[cfg(feature = "attended")]
+            assert!(core.check_modules().is_err());
         }
         assert_eq!(calls(), [""; 0]);
         // SAFETY: loaded above.

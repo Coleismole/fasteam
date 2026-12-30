@@ -3,10 +3,11 @@
 //! Yes or no, whole percentages, and callback numbers with their length. Never a count of games.
 
 use std::ffi::CStr;
+use std::time::Instant;
 
 use fasteam_core::Core;
 use fasteam_ipc::Secret;
-use fasteam_log::{log, Code, Count};
+use fasteam_log::{log, Code, Count, Ms};
 
 /// `at` names the moment. `account` ends with a NUL and is only passed on to the core.
 pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
@@ -39,6 +40,35 @@ pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
         let (id, len) = (Count(id as u32), Count(len as u32));
         log!(Info, "probe.callback", at = at, id = id, len = len);
     }
+}
+
+/// Whole days until the saved sign-in ends. Negative if unknown.
+pub fn expiry(days: i16) {
+    match u32::try_from(days) {
+        Ok(days) => log!(Info, "probe.expiry", days = Count(days)),
+        Err(_) => log!(Info, "probe.expiry", days = Code("unknown")),
+    }
+}
+
+/// Checks all of Valve's files that are loaded so far. A failure is only noted here: `log_on`
+/// checks again and refuses.
+pub fn modules(core: &dyn Core) {
+    let start = Instant::now();
+    let ok = core.check_modules().is_ok();
+    let ms = Ms(start.elapsed().as_millis() as u32);
+    log!(Info, "probe.modules", ok = ok, ms = ms);
+    if !ok {
+        suspect();
+    }
+}
+
+/// The file that failed a signature check: one of the names that everybody has, or `other`.
+pub fn suspect() {
+    log!(
+        Error,
+        "probe.signature",
+        file = Code(fasteam_core::suspect())
+    );
 }
 
 fn answer(value: Option<bool>) -> Code {

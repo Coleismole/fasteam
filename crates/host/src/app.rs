@@ -133,6 +133,7 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         parked: args.parked,
         vault: data_dir(instance.as_deref()).map(Vault::new),
         no_library: args.no_library,
+        revoke_only: args.revoke_only,
     };
     core_thread::start(shared, hwnd, setup)?;
 
@@ -524,7 +525,13 @@ impl App {
     fn auth_changed(&mut self) {
         self.account.set_core(self.shared.auth(), Instant::now());
         // Only filled if a sign-out leaves something to tell Valve.
-        if matches!(self.account.core(), CoreAuth::Out(..)) {
+        let over = |auth: &CoreAuth| {
+            matches!(
+                auth,
+                CoreAuth::Out(..) | CoreAuth::Held(Note::NotRemoved, _)
+            )
+        };
+        if over(self.account.core()) {
             if let Some(session) = self.shared.take_session() {
                 self.sign_in.revoke(session);
             }
@@ -609,7 +616,7 @@ impl App {
                     self.account.clear_attempt();
                     let ready = self.shared.snapshot().state == CoreState::Ready;
                     if ready && self.shared.log_on(session) {
-                        self.account.set_core(CoreAuth::Connecting, Instant::now());
+                        self.account.set_core(self.shared.auth(), Instant::now());
                     }
                 }
             }
@@ -627,13 +634,13 @@ impl App {
     }
 
     fn use_saved(&mut self) {
-        let held = matches!(self.shared.auth(), CoreAuth::Held(..));
-        if !held || !self.may_start() || !self.shared.use_saved() {
+        let ready = self.shared.snapshot().state == CoreState::Ready;
+        if !ready || !self.shared.use_saved() {
             return self.send_ui(HostMsg::Denied(Denial::NotNow));
         }
         self.sign_in.cancel();
         self.account.clear_attempt();
-        self.account.set_core(CoreAuth::Connecting, Instant::now());
+        self.account.set_core(self.shared.auth(), Instant::now());
         self.send_auth();
     }
 
@@ -782,6 +789,8 @@ impl App {
         let link = self.link.take();
         self.stop_library();
         self.cancel_attempt();
+        // The next window must not name the error of an attempt that it knows nothing about.
+        self.account.clear_attempt();
         link
     }
 

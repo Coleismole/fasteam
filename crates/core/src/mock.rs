@@ -23,6 +23,15 @@ pub enum MockLibrary {
     Slow,
 }
 
+/// A call that never returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockHang {
+    None,
+    LogOn,
+    LogOff,
+    Library,
+}
+
 /// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
 /// not depend on that one.
 const SIGN_INS: [&str; 12] = [
@@ -70,6 +79,10 @@ pub struct MockSpec {
     pub logon_ms: u32,
     /// EResult of a disconnect 2 s after `In`, or 0.
     pub kick: i32,
+    /// Time that a log-off takes.
+    pub log_off_ms: u32,
+    /// The host hangs inside this call, so that a test can look at what it did before.
+    pub hang: MockHang,
     /// `LogOff` clears `ActiveUser`, whoever owns the key.
     pub wipe_user: bool,
     /// Number of owned apps.
@@ -100,6 +113,8 @@ impl MockSpec {
             logon: 1,
             logon_ms: 200,
             kick: 0,
+            log_off_ms: 0,
+            hang: MockHang::None,
             wipe_user: true,
             apps: 0,
             lib: MockLibrary::Ok,
@@ -130,6 +145,16 @@ impl MockSpec {
                 "logon" => spec.logon = number(0, i32::MAX as u32)? as i32,
                 "logon_ms" => spec.logon_ms = number(0, u32::MAX)?,
                 "kick" => spec.kick = number(0, i32::MAX as u32)? as i32,
+                "log_off_ms" => spec.log_off_ms = number(0, u32::MAX)?,
+                "hang" => {
+                    spec.hang = match value {
+                        "none" => MockHang::None,
+                        "log-on" => MockHang::LogOn,
+                        "log-off" => MockHang::LogOff,
+                        "library" => MockHang::Library,
+                        _ => return Err(()),
+                    }
+                }
                 "wipe_user" => spec.wipe_user = number(0, 1)? == 1,
                 "apps" => spec.apps = number(0, MAX_APPS)?,
                 "lib" => {
@@ -238,6 +263,7 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
         witness: Witness::default(),
         steps: 0,
         session: Session::Out,
+        goodbye: None,
         logon: Logon::Out,
         logging_off: false,
         // Not zero, so that every page is really written.
@@ -264,7 +290,7 @@ enum Session {
     In {
         kick: Option<Instant>,
     },
-    /// Reported once before `Out`, as the real core does.
+    /// Reported at least once before `Out`, as the real core does.
     Leaving,
 }
 
@@ -275,6 +301,8 @@ struct MockCore {
     witness: Witness,
     steps: u32,
     session: Session,
+    /// When the log-off is over. It is reported even if a new sign-in has begun by then.
+    goodbye: Option<Instant>,
     /// The state reported last.
     logon: Logon,
     logging_off: bool,
@@ -289,6 +317,18 @@ impl MockCore {
     /// Moves the sign-in on and returns the state to report.
     fn advance(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Logon {
         let now = Instant::now();
+        // The real core reports the end of our own log-off as a disconnect with "OK".
+        let gone = match self.session {
+            Session::Leaving => self.logon == Logon::Leaving,
+            _ => true,
+        };
+        if gone && self.goodbye.is_some_and(|at| now >= at) {
+            self.goodbye = None;
+            on(CoreEvent::Disconnected(1));
+            if matches!(self.session, Session::Leaving) {
+                self.session = Session::Out;
+            }
+        }
         match self.session {
             Session::Out => Logon::Out,
             Session::Connecting { until, .. } if now < until => Logon::Connecting,
@@ -316,10 +356,7 @@ impl MockCore {
                 Logon::Out
             }
             Session::In { .. } => Logon::In,
-            Session::Leaving => {
-                self.session = Session::Out;
-                Logon::Leaving
-            }
+            Session::Leaving => Logon::Leaving,
         }
     }
 }
@@ -361,9 +398,14 @@ impl Core for MockCore {
     }
 
     fn begin_log_off(&mut self) -> Result<(), CoreError> {
+        if self.spec.hang == MockHang::LogOff {
+            hang();
+        }
         self.witness.look(&self.site.key);
         if !matches!(self.session, Session::Out) {
             self.session = Session::Leaving;
+            let time = Duration::from_millis(self.spec.log_off_ms.into());
+            self.goodbye = Some(Instant::now() + time);
         }
         if self.spec.wipe_user {
             self.site.key.write_user(0);
@@ -378,6 +420,9 @@ impl Core for MockCore {
     }
 
     fn log_on(&mut self, login: &Login) -> Result<i32, CoreError> {
+        if self.spec.hang == MockHang::LogOn {
+            hang();
+        }
         self.witness = Witness::default();
         self.logging_off = false;
         self.session = Session::Connecting {
@@ -389,6 +434,9 @@ impl Core for MockCore {
 
     fn owned(&mut self, out: &mut Vec<u32>) -> Result<(), CoreError> {
         out.clear();
+        if self.spec.hang == MockHang::Library {
+            hang();
+        }
         if self.spec.lib == MockLibrary::Fail {
             return Err(CoreError::Os {
                 op: "library",
@@ -406,6 +454,11 @@ impl Core for MockCore {
             std::thread::sleep(SLOW_READ);
         }
         Ok(mock_app(id, with))
+    }
+
+    #[cfg(feature = "attended")]
+    fn check_modules(&self) -> Result<(), CoreError> {
+        Ok(())
     }
 
     #[cfg(feature = "attended")]
@@ -488,6 +541,7 @@ mod tests {
         assert_eq!(s.stock, "fasteam-fake-steam.exe");
         assert_eq!((s.signed_in, s.signin), (false, "ok"));
         assert_eq!((s.logon, s.logon_ms, s.kick), (1, 200, 0));
+        assert_eq!((s.log_off_ms, s.hang), (0, MockHang::None));
         assert_eq!((s.wipe_user, s.apps, s.churn), (true, 0, false));
         assert_eq!(s.lib, MockLibrary::Ok);
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
@@ -499,7 +553,8 @@ mod tests {
         let s = MockSpec::parse(
             "open_ms=1,refuse=5,games=2,step_hang_after=3,close_hang=1,ballast_mb=64,\
              spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z,signed_in=1,signin=wrong-once,\
-             logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1",
+             logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1,\
+             log_off_ms=8,hang=log-on",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -511,10 +566,19 @@ mod tests {
         assert_eq!((s.logon, s.logon_ms, s.kick), (84, 7, 6));
         assert_eq!((s.wipe_user, s.apps, s.churn), (false, 20_000, true));
         assert_eq!(s.lib, MockLibrary::Slow);
+        assert_eq!((s.log_off_ms, s.hang), (8, MockHang::LogOn));
 
         for name in SIGN_INS {
             let s = MockSpec::parse(&format!("id=a,signin={name}")).unwrap();
             assert_eq!(s.signin, name);
+        }
+        for (name, hang) in [
+            ("none", MockHang::None),
+            ("log-off", MockHang::LogOff),
+            ("library", MockHang::Library),
+        ] {
+            let s = MockSpec::parse(&format!("id=a,hang=log-on,hang={name}")).unwrap();
+            assert_eq!(s.hang, hang, "the last one counts");
         }
         let s = MockSpec::parse("id=a,lib=fail,refuse=9").unwrap();
         assert_eq!((s.lib, s.refuse), (MockLibrary::Fail, 9));
@@ -551,6 +615,8 @@ mod tests {
             "id=a,apps=20001",
             "id=a,lib=no",
             "id=a,churn=2",
+            "id=a,log_off_ms=x",
+            "id=a,hang=1",
             "id=a,close_hang=2",
             "id=a,spin_pct=101",
             "id=a,ballast_mb=4097",
@@ -709,7 +775,8 @@ mod tests {
 
         core.begin_log_off().unwrap();
         assert!(site.key.read().unwrap().user == 0);
-        assert_eq!(step_until(core.as_mut(), Logon::Out), ["leaving", "out"]);
+        let seen = step_until(core.as_mut(), Logon::Out);
+        assert_eq!(seen, ["leaving", "disconnected 1", "out"]);
 
         // Again in the same process.
         log_on(core.as_mut());
@@ -743,6 +810,34 @@ mod tests {
         let seen = step_until(core.as_mut(), Logon::Out);
         assert_eq!(seen, ["disconnected 6", "out"]);
         assert!(start.elapsed() >= KICK_AFTER);
+    }
+
+    #[test]
+    fn a_slow_log_off_reports_its_end_into_the_next_sign_in() {
+        let (mode, site, _, _cleanup) = setup(",logon_ms=0,log_off_ms=300");
+        let mut core = crate::open(&site, &mode).ok().unwrap();
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        let start = Instant::now();
+        core.begin_log_off().unwrap();
+        step_until(core.as_mut(), Logon::Out);
+        assert!(start.elapsed() >= Duration::from_millis(300));
+
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        core.begin_log_off().unwrap();
+        step_until(core.as_mut(), Logon::Leaving);
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut late = Vec::new();
+        core.step(&mut |e| {
+            if let CoreEvent::Disconnected(result) = e {
+                late.push(result);
+            }
+        })
+        .unwrap();
+        assert_eq!(late, [1]);
     }
 
     #[test]

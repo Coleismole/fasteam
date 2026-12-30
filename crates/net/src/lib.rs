@@ -3,15 +3,19 @@
 //! This crate does no logging, and no error or type here can return a path: one of the paths
 //! carries the account name.
 
+mod crash;
 mod winhttp;
 
 use std::time::{Duration, Instant};
 
+pub use crash::keep_heap_out_of_crash_reports;
 use fasteam_ipc::Secret;
 use winhttp::{Connection, Request, Wiped, TIMED_OUT, WRONG_LENGTH};
 
-/// The slowest request that still counts: all time limits of the single steps together. Without it
-/// a server that sends one byte now and then could hold a request open for hours.
+/// The slowest answer that still counts: all time limits of the single steps together. Without it
+/// a server that sends one byte now and then could hold a request open for hours. It ends the
+/// reading of the body, at most one receive limit late. Headers that trickle in are only noticed
+/// once they are complete: blocking WinHTTP has no limit for that.
 const TOTAL_LIMIT: Duration = Duration::from_secs(30);
 
 const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
@@ -94,6 +98,9 @@ impl Client {
             Some(body) => request.send(FORM, body.as_bytes())?,
             None => request.send("", &[])?,
         }
+        if Instant::now() >= deadline {
+            return Err(NetError::Os(TIMED_OUT));
+        }
         read_reply(&mut request, max, deadline)
     }
 }
@@ -148,7 +155,8 @@ fn collect(
 
 #[cfg(test)]
 mod tests {
-    //! Nothing here sends a request: every call ends before that, or uses a made-up reader.
+    //! Nothing here leaves this PC: every call ends before that, uses a made-up reader, or talks to
+    //! a server inside the test.
 
     use super::*;
 
@@ -258,6 +266,41 @@ mod tests {
             Ok(1)
         });
         assert_eq!((got.err(), calls), (Some(NetError::Os(TIMED_OUT)), 1));
+    }
+
+    /// WinHTTP by itself would wait until the whole buffer is full.
+    #[test]
+    fn a_body_that_trickles_in_ends_at_the_time_limit() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        let serve = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let header = b"HTTP/1.1 200 OK\r\nx-eresult: 1\r\nConnection: close\r\n\r\n";
+            stream.write_all(header).unwrap();
+            for _ in 0..80 {
+                if stream.write_all(b"x").is_err() {
+                    return; // the client has left
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let connection = Connection::local(port).unwrap();
+        let mut request = connection.request("GET", b"/").unwrap();
+        request.send("", &[]).unwrap();
+        let start = Instant::now();
+        let got = read_reply(&mut request, 1000, start + Duration::from_secs(1));
+        assert_eq!(got.err(), Some(NetError::Os(TIMED_OUT)));
+        assert!(start.elapsed() < Duration::from_secs(4), "noticed too late");
+        drop(request);
+        drop(connection);
+        serve.join().unwrap();
     }
 
     #[test]

@@ -27,9 +27,9 @@ Results are in [docs/phase0/REPORT.md](docs/phase0/REPORT.md) and [docs/phase1/R
 
 | File | Content | Deleted |
 |---|---|---|
-| `session.bin` | SteamID, account name and the token that keeps you signed in, encrypted by Windows for your user. Never your password | When you sign out, or when Steam no longer accepts it |
-| `risk.bin` | One byte, only while a step runs that could crash the program | After that step |
-| `covers` | Pictures of the games that you scrolled past, at most 128 MB | When you sign out |
+| `session.bin` | SteamID, account name and the token that keeps you signed in, encrypted by Windows for your user. Never your password | When you sign out, when it has expired, when Steam says that it was revoked, or when the file is damaged. After any other refusal it stays until you sign out |
+| `risk.bin` | One byte, only while a step runs that could crash the program, or while `session.bin` should be gone but could not be deleted | After that |
+| `covers` | Pictures of the games that you scrolled past, at most 128 MB | When you sign out, or when a new sign-in succeeds |
 | `logs` | Events and error numbers. No names, ids, games or addresses | The oldest part, above 1 MB per program |
 
 The encryption protects the file from other users and on a stolen disk. It does not protect against malware that runs

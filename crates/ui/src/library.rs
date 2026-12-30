@@ -124,7 +124,7 @@ impl Table {
                 Show::NotInstalled => app.installed() == Some(false),
             };
             shown
-                && (filter.extras || app.kind == Kind::Game)
+                && (filter.extras || matches!(app.kind, Kind::Game | Kind::Application))
                 && words.iter().all(|word| self.fold(app).contains(word))
         };
         let mut visible: Vec<u32> = (0..self.apps.len() as u32)
@@ -192,7 +192,7 @@ pub struct Filter {
     pub search: String,
     pub show: Show,
     pub sort: Sort,
-    /// Also what is not a game.
+    /// Also demos, tools and betas. Software is always shown: the user owns it like a game.
     pub extras: bool,
 }
 
@@ -373,6 +373,11 @@ impl Games {
     /// Entries of all kinds.
     pub fn total(&self) -> usize {
         self.table.borrow().as_ref().map_or(0, |t| t.apps.len())
+    }
+
+    /// Entries that have no details yet and therefore are not in the table.
+    pub fn unknown(&self) -> u32 {
+        self.table.borrow().as_ref().map_or(0, |t| t.unknown)
     }
 
     pub fn select(&self, row: usize) {
@@ -585,10 +590,16 @@ mod tests {
             row(3, "Blue: Red-Line"),
             row(4, "Redwood"),
             row(5, "Red Tool"),
+            row(6, "Paint Program"),
+            row(7, "Sample Demo"),
+            row(8, "Sample Beta"),
         ];
         rows[0].flags |= INSTALLED;
         rows[1].flags = INSTALLED | MINUTES_KNOWN; // the state is not known
         rows[4].kind = Kind::Tool;
+        rows[5].kind = Kind::Application;
+        rows[6].kind = Kind::Demo;
+        rows[7].kind = Kind::Beta;
         let table = table(&rows);
         let find = |search: &str| {
             let search = search.to_owned();
@@ -596,22 +607,22 @@ mod tests {
             found.sort();
             found
         };
-        assert_eq!(find(""), [1, 2, 3, 4, 5]);
+        assert_eq!(find(""), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(find("  RED  river "), [1, 2]);
         assert_eq!(find("red-line"), [3]);
         assert_eq!(find("r\u{e9}d wood"), [4]);
         assert_eq!(find("green"), [0; 0]);
         // Only signs are no search.
-        assert_eq!(find("!?").len(), 5);
+        assert_eq!(find("!?").len(), 8);
 
         let show = |show| ids(&table, &Filter { show, ..all() });
         assert_eq!(show(Show::Installed), [1]);
-        assert_eq!(show(Show::NotInstalled), [3, 5, 4]);
+        assert_eq!(show(Show::NotInstalled), [3, 6, 5, 4, 8, 7]);
         let games = Filter {
             extras: false,
             ..all()
         };
-        assert!(!ids(&table, &games).contains(&5));
+        assert_eq!(ids(&table, &games), [3, 6, 1, 4, 2]);
     }
 
     #[test]

@@ -66,7 +66,7 @@ fn host_messages() -> Vec<HostMsg> {
             ..no_view()
         })
     }));
-    all.extend((0..20).map(|v| {
+    all.extend((0..22).map(|v| {
         HostMsg::Auth(AuthView {
             note: Note::from_u8(v).unwrap(),
             code: -i32::from(v),
@@ -625,7 +625,7 @@ fn bad_enum_values_and_bools_are_rejected() {
         (&denied, 4, 2),
         (&bye, 4, 3),
         (&auth, 8, 9),   // stage
-        (&auth, 9, 20),  // note
+        (&auth, 9, 22),  // note
         (&auth, 14, 16), // ways
         (&auth, 15, 2),  // seen
         (&none, 4, 3),

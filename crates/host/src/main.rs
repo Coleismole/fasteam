@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 use fasteam_ipc::{control, CoreState, Snapshot};
 use fasteam_log::{log, Proc};
 use windows_sys::Win32::Foundation::{HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
-use windows_sys::Win32::System::ErrorReporting::{WerSetFlags, WER_FAULT_REPORTING_FLAG_NOHEAP};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentThread, OpenProcess, ReleaseMutex, SetThreadDescription,
     WaitForSingleObject, PROCESS_SYNCHRONIZE,
@@ -48,6 +47,7 @@ const QUIT_LIMIT: Duration = Duration::from_secs(15);
 const QUERY_LIMIT_MS: u32 = 500;
 
 fn main() -> ExitCode {
+    fasteam_net::keep_heap_out_of_crash_reports();
     let Ok(args) = Args::parse(std::env::args_os().skip(1)) else {
         return EXIT_BAD_ARGS.into();
     };
@@ -56,11 +56,7 @@ fn main() -> ExitCode {
     }
     let instance = args.mode().instance();
     fasteam_log::init(Proc::Host, instance.as_deref());
-    unsafe {
-        // Heap memory in a crash report could hold account data.
-        WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
-        SetThreadDescription(GetCurrentThread(), wide("fs-main").as_ptr());
-    }
+    unsafe { SetThreadDescription(GetCurrentThread(), wide("fs-main").as_ptr()) };
 
     let mutex = match become_host(&args, instance.as_deref()) {
         Ok(mutex) => mutex,

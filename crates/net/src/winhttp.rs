@@ -1,4 +1,4 @@
-//! The few WinHTTP calls we need, in blocking form. All `unsafe` code of the crate is here.
+//! The few WinHTTP calls we need, in blocking form. All `unsafe` code for requests is here.
 
 use std::ffi::c_void;
 use std::hint::black_box;
@@ -101,22 +101,39 @@ pub struct Connection {
     // Closed in this order: a child before its parent.
     connection: Handle,
     _session: Handle,
+    /// For `WinHttpOpenRequest`.
+    flags: u32,
     keep_alive: bool,
 }
 
 impl Connection {
     pub fn new(host: &str, keep_alive: bool) -> Result<Self, NetError> {
+        Self::open(
+            host,
+            INTERNET_DEFAULT_HTTPS_PORT,
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            WINHTTP_FLAG_SECURE,
+            keep_alive,
+        )
+    }
+
+    /// To a server inside a test, without encryption and without asking for a proxy.
+    #[cfg(test)]
+    pub fn local(port: u16) -> Result<Self, NetError> {
+        Self::open("127.0.0.1", port, WINHTTP_ACCESS_TYPE_NO_PROXY, 0, false)
+    }
+
+    fn open(
+        host: &str,
+        port: u16,
+        proxy: u32,
+        flags: u32,
+        keep_alive: bool,
+    ) -> Result<Self, NetError> {
         let agent = wide(USER_AGENT.as_bytes());
         // SAFETY: zero-terminated strings that outlive the call.
-        let session = Handle::new(unsafe {
-            WinHttpOpen(
-                agent.0.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                null(),
-                null(),
-                0,
-            )
-        })?;
+        let session =
+            Handle::new(unsafe { WinHttpOpen(agent.0.as_ptr(), proxy, null(), null(), 0) })?;
         // SAFETY: open handle.
         check(unsafe {
             WinHttpSetTimeouts(session.0, RESOLVE_MS, CONNECT_MS, SEND_MS, RECEIVE_MS)
@@ -125,13 +142,13 @@ impl Connection {
         session.set(WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, RECEIVE_MS as u32)?;
 
         let host = wide(host.as_bytes());
-        let port = INTERNET_DEFAULT_HTTPS_PORT;
         // SAFETY: open handle and a zero-terminated string that outlives the call.
         let connection =
             Handle::new(unsafe { WinHttpConnect(session.0, host.0.as_ptr(), port, 0) })?;
         Ok(Connection {
             connection,
             _session: session,
+            flags,
             keep_alive,
         })
     }
@@ -149,7 +166,7 @@ impl Connection {
                 null(),
                 null(),
                 null(),
-                WINHTTP_FLAG_SECURE,
+                self.flags,
             )
         })?;
         let mut off =
@@ -259,10 +276,17 @@ impl Request<'_> {
             .ok()
     }
 
-    /// 0 at the end of the body.
+    /// Returns what has arrived so far, and waits only if that is nothing. 0 at the end of the body.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetError> {
+        let mut there = 0;
+        // SAFETY: open handle, and a live integer.
+        check(unsafe { WinHttpQueryDataAvailable(self.handle.0, &mut there) })?;
+        if there == 0 {
+            return Ok(0);
+        }
+        // Asked for more, `WinHttpReadData` would wait until the buffer is full.
+        let room = u32::try_from(buf.len()).unwrap_or(u32::MAX).min(there);
         let mut got = 0;
-        let room = u32::try_from(buf.len()).unwrap_or(u32::MAX);
         // SAFETY: open handle and a buffer of at least that size.
         check(unsafe { WinHttpReadData(self.handle.0, buf.as_mut_ptr().cast(), room, &mut got) })?;
         Ok(got as usize)

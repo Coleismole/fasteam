@@ -17,8 +17,10 @@ pub struct State {
     /// Entries without details, while there is a library.
     library: Option<u32>,
     denied: Option<Denial>,
-    /// "Sign in again" was chosen on the held page.
+    /// "Sign in again" was chosen on the held page, or an attempt from there has failed.
     again: bool,
+    /// The held sign-in is one that the user wants to be rid of. A failed attempt hides that note.
+    not_removed: bool,
     /// The user signed out in this window.
     signed_out: bool,
     /// The host has not answered the last click yet. Keeps a second click from sending twice.
@@ -27,11 +29,27 @@ pub struct State {
     pub restart_failed: bool,
 }
 
-/// The one button of the notice line.
+/// What the first button of the held page does, and the one of the notice line and of a sign-in
+/// that has to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offer {
     Nothing,
+    /// The saved sign-in once more.
     TryAgain,
+    /// The same, where "Try again" would seem to mean a new sign-in that has just failed.
+    UseSaved,
+    SignOut,
+}
+
+impl Offer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Offer::Nothing => "",
+            Offer::TryAgain => text::TRY_AGAIN,
+            Offer::UseSaved => text::USE_SAVED,
+            Offer::SignOut => text::SIGN_OUT,
+        }
+    }
 }
 
 impl State {
@@ -54,6 +72,7 @@ impl State {
             library: None,
             denied: None,
             again: false,
+            not_removed: false,
             signed_out: false,
             busy: false,
             lost: false,
@@ -70,8 +89,17 @@ impl State {
     pub fn set_auth(&mut self, auth: AuthView) -> bool {
         let before = self.auth.stage;
         if auth.stage != before {
-            self.signed_out = before == Stage::Leaving && auth.stage == Stage::Out;
-            self.again = false;
+            // The file may have needed a second try, or a third.
+            let signing_out = before == Stage::Leaving || self.not_removed;
+            self.signed_out = signing_out && auth.stage == Stage::Out && auth.note == Note::None;
+            // The error of a new sign-in belongs to the page where it was tried.
+            self.again = in_attempt(before) && auth.stage == Stage::Held && auth.note != Note::None;
+        }
+        match auth.stage {
+            Stage::Held if auth.note == Note::NotRemoved => self.not_removed = true,
+            Stage::Held => {}
+            stage if in_attempt(stage) => {}
+            _ => self.not_removed = false,
         }
         self.auth = auth;
         self.busy = false;
@@ -152,6 +180,7 @@ impl State {
         match (self.auth.stage, self.gap) {
             (Stage::Held, _) => self.held(),
             (Stage::Leaving, _) => text::SIGNING_OUT.to_owned(),
+            _ if self.waiting() => self.note(),
             (Stage::In, LibGap::Unavailable) => text::UNAVAILABLE.to_owned(),
             (Stage::In, _) => text::READING.to_owned(),
             _ => text::SIGNING_IN.to_owned(),
@@ -161,6 +190,8 @@ impl State {
     pub fn detail(&self) -> &'static str {
         if self.restart_failed {
             text::RESTART_FAILED
+        } else if self.offer() != Offer::Nothing && self.waiting() {
+            text::TRIES_AGAIN
         } else {
             ""
         }
@@ -207,6 +238,25 @@ impl State {
         }
     }
 
+    /// The core is out and nobody tries at the moment. The note says why.
+    fn waiting(&self) -> bool {
+        matches!(self.auth.stage, Stage::Connecting | Stage::In) && self.auth.note != Note::None
+    }
+
+    /// What can be done with the saved sign-in now.
+    pub fn offer(&self) -> Offer {
+        if self.lost || self.snapshot.state != CoreState::Ready {
+            return Offer::Nothing;
+        }
+        match self.auth.stage {
+            Stage::Held if self.not_removed => Offer::SignOut,
+            Stage::Held if self.again || self.auth.note == Note::OldKept => Offer::UseSaved,
+            Stage::Held => Offer::TryAgain,
+            _ if self.waiting() => Offer::TryAgain,
+            _ => Offer::Nothing,
+        }
+    }
+
     /// The line under the tabs. Empty if there is nothing to say.
     pub fn notice(&self) -> (String, Offer) {
         let plain = |text: &str| (text.to_owned(), Offer::Nothing);
@@ -217,7 +267,7 @@ impl State {
             return plain(text::denied(denial));
         }
         match self.page() {
-            Page::SignIn if self.auth.stage == Stage::Held => (self.held(), Offer::TryAgain),
+            Page::SignIn if self.auth.stage == Stage::Held => (self.held(), self.offer()),
             Page::SignIn if self.auth.note == Note::None && self.signed_out => {
                 plain(text::SIGNED_OUT_HERE)
             }
@@ -225,6 +275,7 @@ impl State {
                 Note::None => String::new(),
                 _ => self.note(),
             }),
+            Page::Library if self.waiting() => (self.note(), self.offer()),
             Page::Library if !self.online() => plain(text::CONNECTION_LOST),
             Page::Library => match self.library {
                 Some(unknown) if unknown > 0 => plain(&text::no_details(unknown)),
@@ -268,6 +319,7 @@ impl State {
 
     pub fn connection(&self) -> &'static str {
         match self.auth.stage {
+            _ if self.waiting() => text::WAITING,
             Stage::In if self.online() => text::CONNECTED,
             Stage::In => text::CONNECTION_LOST,
             Stage::Connecting if self.library.is_some() => text::CONNECTION_LOST,
@@ -295,6 +347,11 @@ impl State {
             && self.snapshot.state == CoreState::Ready
             && matches!(self.auth.stage, Stage::In | Stage::Held | Stage::Connecting)
     }
+}
+
+/// A new sign-in is running.
+pub fn in_attempt(stage: Stage) -> bool {
+    matches!(stage, Stage::Working | Stage::Qr | Stage::Guard)
 }
 
 #[cfg(test)]
@@ -396,14 +453,12 @@ mod tests {
     fn pages_of_a_ready_core() {
         for (stage, page, title) in [
             (Stage::Unknown, Page::Status, text::SIGNING_IN),
-            (Stage::Connecting, Page::Status, text::SIGNING_IN),
             (Stage::Out, Page::SignIn, ""),
             (Stage::Working, Page::Working, ""),
             (Stage::Qr, Page::Qr, ""),
             (Stage::Guard, Page::Guard, ""),
             (Stage::Held, Page::Held, "Sign-in failed. (code 7)"),
             (Stage::Leaving, Page::Status, text::SIGNING_OUT),
-            (Stage::In, Page::Status, text::READING),
         ] {
             let state = at(stage, Note::Other, 7);
             assert_eq!(state.page(), page, "{stage:?}");
@@ -411,7 +466,15 @@ mod tests {
                 assert_eq!(state.title(), title);
             }
         }
+        let state = at(Stage::Connecting, Note::None, 0);
+        assert_eq!(state.title(), text::SIGNING_IN);
+        assert_eq!(
+            (state.page(), state.offer()),
+            (Page::Status, Offer::Nothing)
+        );
         let mut state = at(Stage::In, Note::None, 0);
+        assert_eq!(state.page(), Page::Status);
+        assert_eq!(state.title(), text::READING);
         assert!(state.set_gap(LibGap::Unavailable));
         assert_eq!(
             (state.page(), state.title().as_str()),
@@ -462,11 +525,68 @@ mod tests {
             notice,
             "This account is in use by Steam somewhere else. (code 6)"
         );
-        assert_eq!(offer, Offer::TryAgain);
-        // A failed attempt from there ends on the held page again.
+        assert_eq!(offer, Offer::UseSaved);
+        // A failed attempt stays on that page: "Try again" beside its error would do something else.
+        for stage in [Stage::Working, Stage::Qr, Stage::Guard] {
+            state.set_auth(auth(stage, Note::None, 0));
+            state.set_auth(auth(Stage::Held, Note::BadPassword, 5));
+            assert_eq!(state.page(), Page::SignIn);
+            let bad = "The account name or password is not correct. (code 5)";
+            assert_eq!(state.notice(), (bad.to_owned(), Offer::UseSaved));
+        }
+        state.set_auth(auth(Stage::Connecting, Note::None, 0));
+        state.set_auth(auth(Stage::Held, Note::UsedElsewhere, 6));
+        assert_eq!((state.page(), state.offer()), (Page::Held, Offer::TryAgain));
+        let kept = at(Stage::Held, Note::OldKept, 112);
+        assert_eq!((kept.page(), kept.offer()), (Page::Held, Offer::UseSaved));
+    }
+
+    #[test]
+    fn a_sign_in_that_could_not_be_deleted_offers_only_that() {
+        let mut state = at(Stage::Held, Note::NotRemoved, 32);
+        assert!(state
+            .title()
+            .starts_with("The saved sign-in could not be deleted."));
+        assert_eq!((state.page(), state.offer()), (Page::Held, Offer::SignOut));
+        // Still so when a new sign-in from there has failed.
         state.set_auth(auth(Stage::Working, Note::None, 0));
-        state.set_auth(auth(Stage::Held, Note::Declined, 0));
-        assert_eq!(state.page(), Page::Held);
+        state.set_auth(auth(Stage::Held, Note::Declined, 9));
+        assert_eq!(
+            (state.page(), state.offer()),
+            (Page::SignIn, Offer::SignOut)
+        );
+        // A later try has deleted it, so the user is told as after any other sign-out.
+        state.set_auth(auth(Stage::Out, Note::None, 0));
+        let mut usual = at(Stage::Leaving, Note::None, 0);
+        usual.set_auth(auth(Stage::Out, Note::None, 0));
+        assert!(!usual.notice().0.is_empty());
+        assert_eq!(state.notice(), usual.notice());
+        state.set_auth(auth(Stage::Held, Note::Rejected, 5));
+        assert_eq!(state.offer(), Offer::TryAgain);
+    }
+
+    #[test]
+    fn a_wait_says_why_and_offers_to_try_now() {
+        let text = "No connection to Steam. Check your internet connection. (code 3)";
+        let state = at(Stage::Connecting, Note::NoNetwork, 3);
+        assert_eq!(state.page(), Page::Status);
+        assert_eq!(
+            (state.title().as_str(), state.offer()),
+            (text, Offer::TryAgain)
+        );
+        assert_eq!(state.detail(), text::TRIES_AGAIN);
+        assert_eq!(state.connection(), text::WAITING);
+
+        let mut state = at(Stage::In, Note::NoNetwork, 3);
+        state.set_library(0);
+        state.set_snapshot(ready(Logon::Out));
+        assert_eq!(state.page(), Page::Library);
+        assert_eq!(state.notice(), (text.to_owned(), Offer::TryAgain));
+        assert_eq!(state.connection(), text::WAITING);
+        state.set_auth(auth(Stage::In, Note::None, 0));
+        assert_eq!(state.notice().0, text::CONNECTION_LOST);
+        state.set_snapshot(Snapshot::START);
+        assert_eq!(state.offer(), Offer::Nothing);
     }
 
     #[test]
@@ -494,13 +614,13 @@ mod tests {
 
     #[test]
     fn every_note_has_its_own_text() {
-        let mut texts: Vec<_> = (0..=19)
+        let mut texts: Vec<_> = (0..=21)
             .map(|n| text::note(Note::from_u8(n).unwrap()))
             .collect();
         assert_eq!(texts.iter().filter(|text| text.is_empty()).count(), 1);
         texts.sort();
         texts.dedup();
-        assert_eq!(texts.len(), 20);
+        assert_eq!(texts.len(), 22);
     }
 
     #[test]

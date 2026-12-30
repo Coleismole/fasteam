@@ -7,6 +7,7 @@ mod common;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use common::{
     fake_steam_with_registry, folder, holds, publish_steam, wait_for, FakeSteam, Mock, Proc, EXE,
-    LONG, MENU_RESUME,
+    LONG, MENU_QUIT, MENU_RESUME,
 };
 use fasteam_auth::MockService;
 use fasteam_ipc::{
@@ -354,16 +355,17 @@ fn unreadable_library() {
     mock.quit();
 }
 
-/// A crash while reading switches the library off for the next run, and only for that one.
+/// A crash while reading switches the library off for the next run, and only for that one. The
+/// host is stuck in its first question about the library, so the mark must be there already.
 fn killed_while_reading() {
-    let mut mock = product(",signed_in=1,apps=2000,lib=slow");
+    let mut mock = product(",signed_in=1,hang=library");
     let (host, _window) = start(&mock);
     wait_for("reading", LONG, || {
         let risk = fs::read(risk_file(&mock)).ok()?;
         (risk == [2]).then_some(())
     });
     host.kill();
-    mock.set(",lib=ok,apps=50");
+    mock.set(",hang=none,apps=50");
 
     let next = mock.start_ready(&["--tray"]);
     mock.wait_state("signed in", |s| s.logon == Logon::In);
@@ -412,14 +414,54 @@ fn lost_connection_comes_back() {
     });
     mock.wait_state("out", |s| s.logon == Logon::Out);
     let lost = Instant::now();
+    let waits =
+        |view: &AuthView| (view.stage, view.note, view.code) == (Stage::In, Note::NoNetwork, 3);
+    window.wait_view("reason", waits);
     wait_for("second logon", 80 * SECOND, || {
         (count(&mock, "core.log_on") == 2).then_some(())
     });
     assert!(lost.elapsed() > 55 * SECOND);
     mock.wait_state("in again", |s| s.logon == Logon::In);
     // Until then the window keeps its list.
-    assert_eq!(window.view().map(|view| view.stage), Some(Stage::In));
+    window.wait_note(Stage::In, Note::None);
+    assert!(views(&window).iter().all(|view| view.stage != Stage::Out));
     assert!(session_file(&mock).exists());
+
+    // It is lost again. The user need not wait for a minute.
+    window.wait_view("reason", waits);
+    let asked = Instant::now();
+    window.send(&UiMsg::UseSaved);
+    wait_for("third logon", LONG, || {
+        (count(&mock, "core.log_on") == 3).then_some(())
+    });
+    assert!(asked.elapsed() < 10 * SECOND);
+    window.wait_note(Stage::In, Note::None);
+    assert_eq!(window.denials(Denial::NotNow), 0);
+}
+
+/// Started without a network: the window says so, and the user can try again at once.
+fn no_connection_at_the_start() {
+    for (result, note) in [(3, Note::NoNetwork), (20, Note::ServiceDown)] {
+        let mock = product(&format!(",signed_in=1,logon={result}"));
+        let (_host, window) = start(&mock);
+        for tries in 1..=2 {
+            assert_eq!(window.wait_note(Stage::Connecting, note).code, result);
+            assert_eq!(count(&mock, "core.log_on"), tries);
+            window.send(&UiMsg::UseSaved);
+            wait_for("next logon", LONG, || {
+                (count(&mock, "core.log_on") == tries + 1).then_some(())
+            });
+        }
+        assert!(session_file(&mock).exists());
+        assert_eq!(window.denials(Denial::NotNow), 0);
+        // Nothing to try while the core is at it, and signing out is possible all the time.
+        window.wait_note(Stage::Connecting, note);
+        window.send(&UiMsg::SignOut);
+        window.wait_note(Stage::Out, Note::None);
+        assert!(!session_file(&mock).exists());
+        mock.quit();
+        mock.assert_logs_clean();
+    }
 }
 
 fn refused_sign_ins() {
@@ -450,15 +492,24 @@ fn refused_sign_ins() {
     }
 }
 
-fn killed_during_logon() {
-    let mut mock = product(",signed_in=1,logon_ms=60000");
-    let (host, old) = start(&mock);
-    wait_for("logon", LONG, || {
-        mock.host_log_has("core.log_on").then_some(())
+/// Until the count of its waits stands still: the core thread is stuck in a call.
+#[track_caller]
+fn wait_stuck(mock: &Mock) {
+    wait_for("hanging core", LONG, || {
+        let before = mock.core_wakes();
+        std::thread::sleep(SECOND / 2);
+        (mock.core_wakes() == before).then_some(())
     });
+}
+
+/// The core never comes back from the call that gets the token, so the mark must be there before.
+fn killed_during_logon() {
+    let mut mock = product(",signed_in=1,hang=log-on,tick_ms=50");
+    let (host, old) = start(&mock);
+    wait_stuck(&mock);
     assert_eq!(fs::read(risk_file(&mock)).unwrap(), [1]);
     host.kill();
-    mock.set(",logon_ms=100");
+    mock.set(",hang=none");
 
     let (host, window) = {
         let host = mock.start_ready(&[]);
@@ -467,7 +518,7 @@ fn killed_during_logon() {
         (host, window)
     };
     std::thread::sleep(2 * SECOND);
-    assert_eq!(count(&mock, "core.log_on"), 1, "no automatic sign-in");
+    assert_eq!(count(&mock, "core.log_on"), 0, "no automatic sign-in");
     window.send(&UiMsg::UseSaved);
     window.wait_stage(Stage::In);
     assert!(!risk_file(&mock).exists());
@@ -540,22 +591,98 @@ fn a_running_game_blocks_the_sign_out() {
     assert_eq!(mock.snapshot().map(|s| s.logon), Some(Logon::In));
 }
 
-/// The file is gone before anything else happens, so a crash cannot sign the user in again.
+/// The file is gone before the core is told anything, so a crash cannot sign the user in again.
 fn killed_during_sign_out() {
-    let mut mock = product(",signed_in=1");
+    let mut mock = product(",signed_in=1,hang=log-off,tick_ms=50");
     let (host, window) = start(&mock);
     window.wait_stage(Stage::In);
     window.send(&UiMsg::SignOut);
-    wait_for("sign-out", LONG, || {
-        (!session_file(&mock).exists()).then_some(())
-    });
+    window.wait_stage(Stage::Leaving);
+    wait_stuck(&mock);
+    assert!(!session_file(&mock).exists());
     host.kill();
-    mock.set(",signed_in=0");
+    mock.set(",signed_in=0,hang=none");
     let _host = mock.start_ready(&[]);
     let window = wait_window(&mock, Some(&window));
     window.wait_note(Stage::Out, Note::None);
     std::thread::sleep(SECOND);
     assert_eq!(count(&mock, "core.log_on"), 1);
+}
+
+/// Another program has the file open, as a backup or a virus scanner does.
+fn a_session_that_cannot_be_deleted() {
+    const SHARE_READ_AND_WRITE: u32 = 3;
+    let open = |mock: &Mock| {
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(SHARE_READ_AND_WRITE);
+        options.open(session_file(mock)).unwrap()
+    };
+    let mut mock = product(",signed_in=1");
+    let (host, window) = start(&mock);
+    window.wait_stage(Stage::In);
+    let reader = open(&mock);
+    window.send(&UiMsg::SignOut);
+    assert_eq!(window.wait_note(Stage::Held, Note::NotRemoved).code, 32);
+    assert_eq!(fs::read(risk_file(&mock)).unwrap(), [3]);
+    // It is not used any more, but the user can sign out again.
+    window.send(&UiMsg::UseSaved);
+    wait_for("denial", LONG, || {
+        (window.denials(Denial::NotNow) == 1).then_some(())
+    });
+    let shown = views(&window).len();
+    window.send(&UiMsg::SignOut);
+    wait_for("second try", LONG, || {
+        let views = views(&window);
+        let last = views.last().map(|view| (view.stage, view.note));
+        (views.len() > shown && last == Some((Stage::Held, Note::NotRemoved))).then_some(())
+    });
+    assert_eq!(window.denials(Denial::NotNow), 1);
+
+    // Nor does the next start use it.
+    mock.quit();
+    assert_eq!(host.exit_code(LONG), Some(0));
+    mock.set(",signed_in=0");
+    let host = mock.start_ready(&[]);
+    let window = wait_window(&mock, Some(&window));
+    window.wait_note(Stage::Held, Note::NotRemoved);
+    std::thread::sleep(2 * SECOND);
+    assert_eq!(count(&mock, "core.log_on"), 1);
+    assert!(session_file(&mock).exists());
+    // One try per sign-out and start in the log, not one per tick.
+    assert!(count(&mock, "vault.failed") <= 6);
+
+    // As soon as the other program is done, the file goes by itself.
+    drop(reader);
+    window.wait_note(Stage::Out, Note::None);
+    assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+
+    // A new sign-in replaces one that could not be deleted, and is used at the next start.
+    window.send(&UiMsg::StartQr);
+    window.wait_stage(Stage::In);
+    mock.quit();
+    assert_eq!(host.exit_code(LONG), Some(0));
+    let _host = mock.start_ready(&["--tray"]);
+    mock.wait_state("signed in", |s| s.logon == Logon::In);
+    mock.assert_logs_clean();
+}
+
+/// The core says goodbye to the old sign-in when the new one has already begun.
+fn a_slow_log_off_does_not_end_the_next_sign_in() {
+    let mock = product(",signed_in=1,log_off_ms=13000");
+    let (_host, window) = start(&mock);
+    window.wait_stage(Stage::In);
+    window.send(&UiMsg::SignOut);
+    window.wait_note(Stage::Out, Note::None);
+    window.send(&UiMsg::StartQr);
+    window.wait_stage(Stage::In);
+    assert!(!mock.host_log_has("core.disconnected"), "came too early");
+    wait_for("late goodbye", LONG, || {
+        mock.host_log_has("core.disconnected result=1")
+            .then_some(())
+    });
+    std::thread::sleep(2 * SECOND);
+    assert_eq!(count(&mock, "core.verdict"), 0);
+    assert_eq!(window.view().map(|view| view.stage), Some(Stage::In));
 }
 
 fn damaged_file_is_removed() {
@@ -863,6 +990,46 @@ fn a_sign_in_that_cannot_be_stored() {
     window.wait_stage(Stage::In);
 }
 
+/// The same with an older sign-in in the vault. The user is not signed out then.
+fn an_older_sign_in_stays_if_the_new_one_cannot_be_stored() {
+    let mock = product(",signed_in=1,kick=15");
+    let (_host, window) = start(&mock);
+    window.wait_note(Stage::Held, Note::Rejected);
+    let blocker = mock.data().join("session.tmp");
+    fs::create_dir_all(&blocker).unwrap();
+    window.send(&UiMsg::StartQr);
+    assert_ne!(window.wait_note(Stage::Held, Note::OldKept).code, 0);
+    assert_eq!(count(&mock, "core.log_on"), 1);
+    assert!(session_file(&mock).exists());
+    fs::remove_dir(&blocker).unwrap();
+    window.send(&UiMsg::UseSaved);
+    window.wait_stage(Stage::In);
+    window.wait_note(Stage::Held, Note::Rejected);
+    fs::create_dir_all(&blocker).unwrap();
+    window.send(&UiMsg::StartQr);
+    window.wait_note(Stage::Held, Note::OldKept);
+    fs::remove_dir(&blocker).unwrap();
+    window.send(&UiMsg::SignOut);
+    window.wait_note(Stage::Out, Note::None);
+    assert!(!session_file(&mock).exists());
+}
+
+/// The next window knows nothing of the attempt, so it shows why the old sign-in is held.
+fn a_failed_attempt_is_forgotten_with_its_window() {
+    let mock = product(",signed_in=1,kick=6,signin=bad-password");
+    let (_host, window) = start(&mock);
+    window.wait_note(Stage::Held, Note::UsedElsewhere);
+    window.start_password("someone", "wrong horse");
+    window.wait_note(Stage::Held, Note::BadPassword);
+    window.close();
+    mock.show();
+    let next = wait_window(&mock, Some(&window));
+    next.wait_note(Stage::Held, Note::UsedElsewhere);
+    assert!(views(&next)
+        .iter()
+        .all(|view| view.note != Note::BadPassword));
+}
+
 /// Sign-in again from the page of a rejected one, without leaving the process.
 fn a_new_sign_in_replaces_a_held_one() {
     let mock = product(",signed_in=1,kick=15");
@@ -988,6 +1155,73 @@ fn takeover_at_any_moment_of_a_sign_in() {
     }
 }
 
+/// Milliseconds that the log-off took, and whether the core was out by then.
+fn log_off(mock: &Mock) -> (u32, bool) {
+    let log = mock.log("host.log");
+    let line = log.lines().rfind(|line| line.contains(" core.log_off "));
+    let (_, rest) = line.expect("no log-off").split_once("ms=").unwrap();
+    let (ms, done) = rest.split_once(" done=").unwrap();
+    (ms.parse().unwrap(), done == "true")
+}
+
+/// Two signed-in cores must not share one install for longer than a second.
+fn takeover_does_not_wait_for_a_slow_log_off() {
+    let mock = product(",signed_in=1,log_off_ms=60000");
+    let (old, window) = start(&mock);
+    window.wait_stage(Stage::In);
+    let (_steam, _parked) = take_over(&mock, &old, "slow log-off");
+    let (ms, done) = log_off(&mock);
+    assert!((900..1500).contains(&ms) && !done, "{ms} {done}");
+}
+
+/// The same if the user has chosen Quit just before, which allows five seconds.
+fn steam_starts_during_a_slow_quit() {
+    let mock = product(",signed_in=1,log_off_ms=60000");
+    let old = mock.start_ready(&["--tray"]);
+    mock.wait_state("signed in", |s| s.logon == Logon::In);
+    mock.menu(MENU_QUIT);
+    mock.wait_state("stopping", |s| s.state == CoreState::Stopping);
+    let _steam = mock.start_fake_steam();
+    let begin = Instant::now();
+    wait_for("core to close", TAKEOVER, || {
+        mock.host_log_has("core.closed").then_some(())
+    });
+    assert!(begin.elapsed() < 2 * SECOND, "{:?}", begin.elapsed());
+    let (ms, done) = log_off(&mock);
+    assert!(ms < 4000 && !done, "{ms} {done}");
+    assert_eq!(old.exit_code(TAKEOVER), Some(0));
+    std::thread::sleep(SECOND);
+    assert!(mock.window().is_none(), "a quit leaves no successor");
+}
+
+// --- Attended build ---
+
+/// Live test L-10 against the mock: revoke, keep the file, and use it at the next start only.
+#[cfg(feature = "attended")]
+fn revoke_only_keeps_the_file() {
+    let mock = product(",signed_in=1");
+    let host = mock.start_ready(&["--tray", "--revoke-only"]);
+    wait_for("revoke", LONG, || {
+        mock.host_log_has("auth.revoked result=1").then_some(())
+    });
+    std::thread::sleep(2 * SECOND);
+    assert_eq!(count(&mock, "method=revoke"), 1);
+    assert!(session_file(&mock).exists() && !mock.host_log_has("core.log_on"));
+    mock.quit();
+    assert_eq!(host.exit_code(LONG), Some(0));
+
+    let _host = mock.start_ready(&["--tray"]);
+    mock.wait_state("signed in", |s| s.logon == Logon::In);
+    assert_eq!(count(&mock, "method=revoke"), 1);
+    // What L-1 and L-4 have to record.
+    wait_for("expiry", LONG, || {
+        mock.host_log_has("probe.expiry days=199").then_some(())
+    });
+    assert!(mock.host_log_has("probe.modules ok=true ms="));
+    mock.quit();
+    mock.assert_logs_clean();
+}
+
 // --- Privacy ---
 
 fn nothing_private_leaves_the_vault() {
@@ -1110,6 +1344,10 @@ fn main() {
         ($($name:ident),* $(,)?) => { [$((stringify!($name), $name as fn())),*] };
     }
     // The longest ones first, so that they do not have to be waited for alone.
+    #[cfg(feature = "attended")]
+    let attended = cases![revoke_only_keeps_the_file];
+    #[cfg(not(feature = "attended"))]
+    let attended: [Case; 0] = [];
     let cases = cases![
         kicked_out_stays_out,
         lost_connection_comes_back,
@@ -1139,14 +1377,21 @@ fn main() {
         a_closed_window_cancels,
         a_sign_in_that_cannot_be_stored,
         a_new_sign_in_replaces_a_held_one,
+        no_connection_at_the_start,
+        a_session_that_cannot_be_deleted,
+        a_slow_log_off_does_not_end_the_next_sign_in,
+        an_older_sign_in_stays_if_the_new_one_cannot_be_stored,
+        a_failed_attempt_is_forgotten_with_its_window,
+        takeover_does_not_wait_for_a_slow_log_off,
+        steam_starts_during_a_slow_quit,
     ];
+    let cases = cases.into_iter().chain(attended);
     if args.iter().any(|arg| arg == "--list") {
-        cases.iter().for_each(|(name, _)| println!("{name}: test"));
+        cases.for_each(|(name, _)| println!("{name}: test"));
         return;
     }
     let filters: Vec<_> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
     let chosen: Vec<Case> = cases
-        .into_iter()
         .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(*f)))
         .collect();
     let failed = run(&chosen);

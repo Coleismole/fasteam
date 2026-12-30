@@ -238,6 +238,10 @@ mod tests {
             None
         }
         #[cfg(feature = "attended")]
+        fn check_modules(&self) -> Result<(), CoreError> {
+            unreachable!()
+        }
+        #[cfg(feature = "attended")]
         fn probe(&mut self, _: Option<&std::ffi::CStr>) -> fasteam_core::Probe {
             Default::default()
         }

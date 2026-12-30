@@ -459,6 +459,8 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
         (
             "held",
             Box::new(|t| {
+                // Not after a failed attempt.
+                t.stage(Stage::Connecting);
                 t.auth(|v| {
                     v.stage = Stage::Held;
                     v.note = Note::UsedElsewhere;
@@ -806,8 +808,102 @@ fn held_sign_in() {
     test.stage(Stage::Held);
     test.click(&test.button("Sign in again"));
     assert!(test.sent().is_empty(), "only shows the page");
+    test.click(&test.button("Use saved sign-in"));
+    assert!(test.sent() == [UiMsg::UseSaved]);
+
+    // After a failed attempt from there, Return must not use the old sign-in.
+    test.stage(Stage::Working);
+    test.auth(|v| {
+        v.stage = Stage::Held;
+        v.note = Note::BadPassword;
+        v.code = 5;
+    });
+    assert!(test.has_text("The account name or password is not correct. (code 5)"));
+    test.press(Key::Return);
+    assert!(test.sent() == [UiMsg::StartQr]);
+
+    test.stage(Stage::Leaving);
+    test.auth(|v| {
+        v.stage = Stage::Held;
+        v.note = Note::NotRemoved;
+        v.code = 32;
+    });
+    test.shot("held-not-removed");
+    test.press(Key::Return);
+    assert!(test.sent() == [UiMsg::SignOut]);
+}
+
+#[test]
+fn a_waiting_sign_in_can_be_tried_now() {
+    let test = Test::new("waiting");
+    test.ready(Logon::Out);
+    test.stage(Stage::Connecting);
+    let labels = || test.labels(AccessibleRole::Button);
+    assert_eq!(labels(), ["Quit"]);
+    let wait = |stage| {
+        test.auth(|v| {
+            v.stage = stage;
+            v.note = Note::NoNetwork;
+            v.code = 3;
+        });
+    };
+    wait(Stage::Connecting);
+    test.shot("waiting");
+    assert_eq!(labels(), ["Try again", "Quit"]);
+    test.press(Key::Return);
+    assert!(test.sent() == [UiMsg::UseSaved]);
+    test.stage(Stage::Connecting);
+    assert_eq!(labels(), ["Quit"]);
+
+    // With a list on the screen, the button is in the notice.
+    test.library(many(3));
+    test.ready(Logon::Out);
+    wait(Stage::In);
+    test.shot("waiting-library");
     test.click(&test.button("Try again"));
     assert!(test.sent() == [UiMsg::UseSaved]);
+    assert_eq!(test.rows().len(), 3);
+}
+
+/// B signs in on the page where the sign-in of A is held. Nothing of A may be left.
+#[test]
+fn a_new_sign_in_starts_clean() {
+    let test = Test::new("replaced");
+    let folder = test.folder.0.join("covers");
+    let search = || test.app.window.global::<Library>().get_search();
+    let used = || {
+        test.library(many(3));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.jpg"), JPEG).unwrap();
+        test.app
+            .window
+            .global::<Library>()
+            .set_search("zebra".into());
+    };
+    for by in [Stage::Qr, Stage::Guard] {
+        used();
+        test.stage(Stage::Held);
+        test.stage(Stage::Working);
+        test.stage(by);
+        assert_eq!(search(), "zebra", "not yet: it may still fail");
+        test.stage(Stage::Connecting);
+        assert_eq!(search(), "");
+        assert!(!folder.exists());
+    }
+    // The same sign-in once more changes nothing.
+    used();
+    test.stage(Stage::Held);
+    test.stage(Stage::Connecting);
+    test.stage(Stage::In);
+    assert_eq!(search(), "zebra");
+    assert!(folder.exists());
+}
+
+#[test]
+fn a_test_window_has_no_way_to_the_network() {
+    assert!(fetch_for(Some("mock-a")).is_none());
+    // Contacts nobody before it is called.
+    assert!(fetch_for(None).is_some());
 }
 
 #[test]
@@ -959,13 +1055,17 @@ fn library_controls() {
         kind: Kind::Demo,
         ..known(3, "Gamma", INSTALLED)
     });
+    table.push(&Row {
+        kind: Kind::Application,
+        ..known(4, "Paint Tool", 0)
+    });
     test.library(table.finish(1, 0));
-    assert_eq!(test.rows(), ["Alpha", "Beta"]);
+    assert_eq!(test.rows(), ["Alpha", "Beta", "Paint Tool"]);
     assert!(test.has_text("1 entry has no details yet."));
 
     let extras = test.find(AccessibleRole::Checkbox, "Include demos and tools");
     test.click(&extras.unwrap());
-    assert_eq!(test.rows(), ["Alpha", "Beta", "Gamma"]);
+    assert_eq!(test.rows(), ["Alpha", "Beta", "Gamma", "Paint Tool"]);
     let show = test.find(AccessibleRole::Combobox, "Show").unwrap();
     test.click(&show);
     test.press(Key::DownArrow);
@@ -977,9 +1077,10 @@ fn library_controls() {
     test.control("f");
     test.write("beta");
     assert_eq!(empty(), text::NO_MATCH);
-    test.event(Event::Library(Box::new(
-        TableBuilder::default().finish(0, 0),
-    )));
+    let none = |unknown| Event::Library(Box::new(TableBuilder::default().finish(unknown, 0)));
+    test.event(none(40));
+    assert_eq!(empty(), text::NO_DETAILS);
+    test.event(none(0));
     assert_eq!(empty(), text::NO_GAMES);
 
     // Whoever signs in next starts without the search of this user.
@@ -1087,6 +1188,7 @@ fn focus_order() {
     test.ready(Logon::Out);
     test.stage(Stage::Out);
     // QR button, account, password, then the tabs. Without a text "Sign in" is off.
+    const TO_TABS: usize = 3;
     test.press(Key::Tab);
     test.write("me");
     test.press(Key::Tab);
@@ -1099,16 +1201,16 @@ fn focus_order() {
     };
     assert_eq!((account.as_str(), password.as_bytes()), ("me", &b"pw"[..]));
 
-    let test_tabs = |keys: &[Key], want| {
-        for key in keys {
-            test.press(*key);
-        }
-        assert_eq!(test.tab(), want);
-    };
-    test.stage(Stage::Out);
+    // A new page, with the focus on the QR button again.
+    test.stage(Stage::Working);
     test.app.window.global::<SignIn>().set_account("".into());
-    test.settle();
-    test_tabs(&[Key::RightArrow], 0);
+    test.stage(Stage::Out);
+    (0..TO_TABS).for_each(|_| test.press(Key::Tab));
+    test.press(Key::RightArrow);
+    assert_eq!(test.tab(), 0, "chosen only by Return");
+    test.press(Key::Return);
+    assert_eq!(test.tab(), 1);
+    assert!(test.sent().is_empty());
 }
 
 #[test]
