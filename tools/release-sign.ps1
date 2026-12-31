@@ -22,7 +22,8 @@ $repo = 'Coleismole/fasteam'
 $namespace = 'fasteam-update'
 $latin1 = [Text.Encoding]::GetEncoding(28591)
 $signature = $null
-$temporary = $null
+$lock = $null
+$temporary = @()
 
 function Invoke-Tool([string]$Tool, [string[]]$Arguments, [string]$Problem) {
     $out = & $Tool @Arguments
@@ -35,10 +36,13 @@ try {
     $dir = (Resolve-Path -LiteralPath $Folder).ProviderPath
     $textPath = Join-Path $dir 'update.txt'
     if (-not (Test-Path -LiteralPath $textPath -PathType Leaf)) { throw 'update.txt is missing.' }
+    # Open until the end, so that nobody can change or replace the text after it was checked.
+    $lock = [IO.File]::Open($textPath, 'Open', 'Read', 'Read')
+    $bytes = (New-Object IO.BinaryReader $lock).ReadBytes([int]$lock.Length)
     # Latin-1 keeps every byte, so nothing but plain ASCII fits the pattern.
-    $text = $latin1.GetString([IO.File]::ReadAllBytes($textPath))
+    $text = $latin1.GetString($bytes)
     $number = '(?:0|[1-9][0-9]{0,4})'
-    $form = "\Afasteam-update 1\nversion ($number\.$number\.$number)\ndate ([0-9]{4}-[0-9]{2}-[0-9]{2})\n" +
+    $form = "\Afasteam-update 1\nversion ($number\.$number\.$number)\ndate ([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))\n" +
         'commit ([0-9a-f]{40})\nfile (\S+)\nsize ([1-9][0-9]{0,7})\nsha256 ([0-9a-f]{64})\nend\n\z'
     if ($text -cnotmatch $form) { throw 'update.txt does not have the right form.' }
     $version, $date, $commit, $setup, $size, $sha256 = $Matches[1..6]
@@ -72,18 +76,19 @@ try {
     $tagged = Invoke-Tool 'git' @('-C', $root, 'rev-parse', '--verify', '--quiet', "refs/tags/$tag^{commit}") "Your clone has no tag $tag."
     if ($tagged -cne $commit) { throw "update.txt was made from another commit than $tag in your clone." }
     [void](Invoke-Tool 'git' @('-C', $root, 'merge-base', '--is-ancestor', $commit, 'refs/heads/main') "$tag is not on main in your clone. Is main up to date?")
-    # What the new version will trust. A signature that it refuses would be of no use.
+    # Only the main key. After a change of keys the older copies know it as their reserve key, but not
+    # the new reserve key: signed with that one, they would refuse the version for good.
     $source = Invoke-Tool 'git' @('-C', $root, 'show', "${commit}:crates/update/src/keys.rs") 'The commit has no keys.rs.'
     $code = @($source | Where-Object { $_ -notmatch '^\s*//' }) -join "`n"
-    $keys = @([regex]::Matches($code, 'from_ssh\(\s*"([A-Za-z0-9+/=]+)"') | ForEach-Object { $_.Groups[1].Value })
-    if ($keys.Count -eq 0) { throw 'This version has no public keys built in.' }
+    $main = [regex]::Matches($code, '\bconst MAIN\b[^;]*from_ssh\(\s*"([A-Za-z0-9+/=]+)"')
+    if ($main.Count -ne 1) { throw 'This version has no main key built in.' }
 
     # ---- what GitHub says ----
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'The tool gh is missing. Without it nothing shows where the files come from.' }
     $releases = Invoke-Tool 'gh' @('release', 'list', '--repo', $repo, '--exclude-drafts', '--limit', '1000', '--json', 'tagName', '--jq', '.[].tagName') 'gh could not list the releases.'
     $last = @($releases | Where-Object { $_ -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' } | ForEach-Object { [version]$_.Substring(1) } | Sort-Object)[-1]
     if ($last -and [version]$version -le $last) { throw "Version $version is not above $last, which is already published." }
-    foreach ($name in $setup, $zip) {
+    foreach ($name in $setup, $zip, 'update.txt') {
         [void](Invoke-Tool 'gh' @('attestation', 'verify', (Join-Path $dir $name), '--repo', $repo,
                 '--signer-workflow', "$repo/.github/workflows/release.yml", '--source-ref', "refs/tags/$tag",
                 '--source-digest', $commit, '--deny-self-hosted-runners') "gh found no proof that $name was built from $commit.")
@@ -102,14 +107,14 @@ try {
     & $sshKeygen -Y sign -n $namespace -f $keyPath $textPath
     if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen did not sign.' }
 
-    # ---- and look at the result as an installed copy would ----
-    $temporary = [IO.Path]::GetTempFileName()
-    $allowed = $keys | ForEach-Object { "fasteam namespaces=`"$namespace`" ecdsa-sha2-nistp256 $_`n" }
-    [IO.File]::WriteAllText($temporary, -join $allowed, $latin1)
+    # ---- and look at the result, with the bytes that were checked above ----
+    $temporary = [IO.Path]::GetTempFileName(), [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($temporary[0], "fasteam namespaces=`"$namespace`" ecdsa-sha2-nistp256 $($main[0].Groups[1].Value)`n", $latin1)
+    [IO.File]::WriteAllBytes($temporary[1], $bytes)
     # Start-Process, because a pipe of PowerShell would change the line ends of the text.
-    $arguments = "-Y verify -f `"$temporary`" -I fasteam -n $namespace -s `"$signature`""
-    $check = Start-Process -FilePath $sshKeygen -ArgumentList $arguments -RedirectStandardInput $textPath -NoNewWindow -Wait -PassThru
-    if ($check.ExitCode -ne 0) { throw 'The signature does not fit a key that is built in. Was it the right key file?' }
+    $arguments = "-Y verify -f `"$($temporary[0])`" -I fasteam -n $namespace -s `"$signature`""
+    $check = Start-Process -FilePath $sshKeygen -ArgumentList $arguments -RedirectStandardInput $temporary[1] -NoNewWindow -Wait -PassThru
+    if ($check.ExitCode -ne 0) { throw 'The signature is not one of the MAIN key of this version. Was it the right key file? Copies from before a change of keys would refuse any other key for good.' }
     $signature = $null
     Write-Output "SIGNED $version. Upload update.txt.sig to the draft."
     $code = 0
@@ -118,6 +123,7 @@ try {
     Write-Output "NOT SIGNED: $($_.Exception.Message)"
     $code = 1
 } finally {
-    if ($temporary) { Remove-Item -LiteralPath $temporary }
+    if ($lock) { $lock.Dispose() }
+    foreach ($file in $temporary) { Remove-Item -LiteralPath $file }
 }
 exit $code

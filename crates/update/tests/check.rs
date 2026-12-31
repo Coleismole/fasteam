@@ -61,20 +61,7 @@ fn a_file_of_ssh_keygen_is_accepted() {
 #[test]
 fn a_new_key_of_ssh_keygen_works() {
     let folder = testing::Folder::new("keygen");
-    let run = |args: &[&str]| {
-        let system = std::env::var("SystemRoot").unwrap();
-        let done =
-            std::process::Command::new(format!("{system}\\System32\\OpenSSH\\ssh-keygen.exe"))
-                .args(args)
-                .current_dir(&folder.0)
-                .output()
-                .expect("ssh-keygen of Windows");
-        assert!(
-            done.status.success(),
-            "{}",
-            String::from_utf8_lossy(&done.stderr)
-        );
-    };
+    let run = |args: &[&str]| testing::ssh_keygen(&folder, args);
     std::fs::write(folder.0.join("update.txt"), TEXT).unwrap();
     run(&[
         "-q",
@@ -152,6 +139,139 @@ fn the_text_of_the_release_script_is_accepted() {
     assert_eq!(offer.size, 3);
     let known = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
     assert_eq!(testing::base64(&offer.sha256), known);
+}
+
+/// A draft release as `tools/release-sign.ps1` gets it, with throw-away keys and stand-ins for git
+/// and GitHub.
+struct Draft {
+    folder: testing::Folder,
+    main: String,
+    reserve: String,
+}
+
+impl Draft {
+    const COMMIT: &'static str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn new(name: &str, date: &str) -> Self {
+        let folder = testing::Folder::new(name);
+        let new_key = |name: &str| {
+            let kind = [
+                "-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "test", "-f",
+            ];
+            testing::ssh_keygen(&folder, &[&kind[..], &[name]].concat());
+            let public = std::fs::read_to_string(folder.0.join(format!("{name}.pub"))).unwrap();
+            public.split(' ').nth(1).unwrap().to_owned()
+        };
+        let (main, reserve) = (new_key("main"), new_key("reserve"));
+
+        let hash = |data: &str| {
+            let mut hasher = Hasher::new().unwrap();
+            hasher.update(data.as_bytes()).unwrap();
+            let hash = hasher.finish().unwrap();
+            hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        let (setup, zip) = ("fasteam-0.6.0-setup.exe", "fasteam-0.6.0-x64.zip");
+        let text = format!(
+            "fasteam-update 1\nversion 0.6.0\ndate {date}\ncommit {}\nfile {setup}\nsize 3\nsha256 {}\nend\n",
+            Self::COMMIT,
+            hash("abc")
+        );
+        let files = [(setup, "abc"), (zip, "zip"), ("update.txt", &text)];
+        let sums: String = files
+            .iter()
+            .map(|(name, data)| format!("{}  {name}\n", hash(data)))
+            .collect();
+        std::fs::create_dir(folder.0.join("files")).unwrap();
+        for (name, data) in files.into_iter().chain([("SHA256SUMS", &*sums)]) {
+            std::fs::write(folder.0.join("files").join(name), data).unwrap();
+        }
+        Draft {
+            folder,
+            main,
+            reserve,
+        }
+    }
+
+    fn text(&self) -> Vec<u8> {
+        std::fs::read(self.folder.0.join("files/update.txt")).unwrap()
+    }
+
+    /// What the script printed, and the signature if it left one.
+    fn sign(&self, key: &str, more: &[&str]) -> (String, Option<Vec<u8>>) {
+        let here = env!("CARGO_MANIFEST_DIR");
+        let done = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(format!("{here}/tests/testing/sign.ps1"))
+            .arg("-Script")
+            .arg(format!("{here}/../../tools/release-sign.ps1"))
+            .arg("-Folder")
+            .arg(self.folder.0.join("files"))
+            .arg("-Key")
+            .arg(self.folder.0.join(key))
+            .args(["-Commit", Self::COMMIT])
+            .args(["-Main", &self.main, "-Reserve", &self.reserve])
+            .args(more)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&done.stdout).into_owned();
+        let signature = std::fs::read(self.folder.0.join("files/update.txt.sig")).ok();
+        assert_eq!(done.status.success(), signature.is_some(), "{said}");
+        (said, signature)
+    }
+}
+
+#[test]
+fn the_sign_script_signs_with_the_main_key_only() {
+    let draft = Draft::new("sign-main", "2027-02-01");
+    // Older copies do not know a new reserve key and would refuse the version for good.
+    let (said, signature) = draft.sign("reserve", &[]);
+    assert!(signature.is_none(), "{said}");
+    assert!(said.contains("MAIN"), "{said}");
+
+    let (said, signature) = draft.sign("main", &[]);
+    let signature = signature.expect(&said);
+    let main = PublicKey::from_ssh(&draft.main).unwrap();
+    assert!(check(&draft.text(), &signature, &[main]).is_ok());
+}
+
+#[test]
+fn the_sign_script_signs_only_what_it_checked() {
+    let draft = Draft::new("sign-swap", "2027-02-01");
+    let checked = draft.text();
+    let (said, signature) = draft.sign("main", &["-Swap"]);
+    assert!(said.contains("LOCKED"), "{said}");
+    assert!(!said.contains("CHANGED"), "{said}");
+    assert_eq!(draft.text(), checked);
+    let main = PublicKey::from_ssh(&draft.main).unwrap();
+    assert!(check(&checked, &signature.expect(&said), &[main]).is_ok());
+}
+
+#[test]
+fn the_sign_script_wants_a_proof_for_every_file() {
+    let draft = Draft::new("sign-proof", "2027-02-01");
+    for name in [
+        "fasteam-0.6.0-setup.exe",
+        "fasteam-0.6.0-x64.zip",
+        "update.txt",
+    ] {
+        let (said, signature) = draft.sign("main", &["-Unproven", name]);
+        assert!(signature.is_none(), "{said}");
+        assert!(said.contains(&format!("no proof that {name}")), "{said}");
+    }
+}
+
+/// `check` refuses such a date, so a signature would only spoil the release.
+#[test]
+fn the_sign_script_refuses_an_impossible_date() {
+    for (name, date) in [
+        ("sign-month", "2027-13-01"),
+        ("sign-day", "2027-12-32"),
+        ("sign-zero", "2027-00-10"),
+    ] {
+        let (said, signature) = Draft::new(name, date).sign("main", &[]);
+        assert!(signature.is_none(), "{said}");
+        assert!(said.contains("right form"), "{said}");
+    }
 }
 
 #[test]

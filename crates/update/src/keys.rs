@@ -11,7 +11,8 @@ use crate::{base64, Refused};
 /// pub const KEYS: &[PublicKey] = &[MAIN, RESERVE];
 /// ```
 ///
-/// `tools/release-sign.ps1` finds them in this file by `from_ssh("...")`.
+/// `tools/release-sign.ps1` finds the main key in this file by `const MAIN` and `from_ssh("...")`, and
+/// accepts no other one.
 /// Empty until the owner has made his keys.
 pub const KEYS: &[PublicKey] = &[];
 

@@ -268,3 +268,15 @@ impl Drop for Folder {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+/// The program of Windows, run in `folder`.
+pub fn ssh_keygen(folder: &Folder, args: &[&str]) {
+    let system = std::env::var("SystemRoot").unwrap();
+    let done = std::process::Command::new(format!("{system}\\System32\\OpenSSH\\ssh-keygen.exe"))
+        .args(args)
+        .current_dir(&folder.0)
+        .output()
+        .expect("ssh-keygen of Windows");
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{said}");
+}
