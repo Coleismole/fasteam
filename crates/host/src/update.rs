@@ -207,12 +207,13 @@ enum Source {
 }
 
 impl Source {
-    /// The text and its signature.
-    fn pair(&self) -> Result<(Vec<u8>, Vec<u8>), Why> {
+    /// The text and its signature. `go_on` is asked between the two.
+    fn pair(&self, go_on: impl Fn() -> Result<(), Why>) -> Result<(Vec<u8>, Vec<u8>), Why> {
         match self {
             Source::Net => {
                 let get = |file, max| net::fetch(file, max).map_err(|e| net_why(&e));
                 let text = get(net::File::Text, MAX_TEXT)?;
+                go_on()?;
                 Ok((text, get(net::File::Signature, MAX_SIG)?))
             }
             Source::Folder {
@@ -227,7 +228,9 @@ impl Source {
                         .or_else(|_| fs::read(folder.join(name)))
                         .map_err(|_| Why::NoText)
                 };
-                Ok((read("update.txt")?, read("update.txt.sig")?))
+                let text = read("update.txt")?;
+                go_on()?;
+                Ok((text, read("update.txt.sig")?))
             }
         }
     }
@@ -343,11 +346,20 @@ impl Worker {
         unsafe { PostMessageW(self.hwnd as HWND, WM_UPDATE, 0, 0) };
     }
 
+    /// Asked before every request: after a cancel there is no further one.
+    fn go_on(&self) -> Result<(), Why> {
+        match self.progress.cancel.load(SeqCst) {
+            true => Err(Why::None),
+            false => Ok(()),
+        }
+    }
+
     /// Between the two requests a new release can appear. So a pair that does not fit is loaded once
     /// more before anybody hears of it.
     fn look(&self) -> Result<Offer, Why> {
         let once = || {
-            let (text, signature) = self.source.pair()?;
+            self.go_on()?;
+            let (text, signature) = self.source.pair(|| self.go_on())?;
             Ok(check(&text, &signature, &self.keys))
         };
         match once()? {
@@ -380,19 +392,19 @@ impl Worker {
             log!(Warn, "update.disk", code = Os(code));
             Why::Disk
         };
+        self.go_on()?;
         let mut file = new_file(folder, path).map_err(disk)?;
         let mut hasher = Hasher::new().map_err(refused_why)?;
         let (mut size, mut result) = (0u32, Ok(()));
         let sent = self.source.setup(offer.version, &mut |piece| {
             size = size.saturating_add(piece.len() as u32);
-            result = if self.progress.cancel.load(SeqCst) {
-                Err(Why::None)
-            } else if size > offer.size {
-                Err(Why::Size)
-            } else {
-                let hashed = hasher.update(piece).map_err(refused_why);
-                hashed.and_then(|()| file.write_all(piece).map_err(disk))
-            };
+            result = self.go_on().and_then(|()| {
+                if size > offer.size {
+                    return Err(Why::Size);
+                }
+                hasher.update(piece).map_err(refused_why)?;
+                file.write_all(piece).map_err(disk)
+            });
             let percent = (u64::from(size) * 100 / u64::from(offer.size)).min(100) as u32;
             if self.progress.percent.swap(percent, SeqCst) != percent {
                 self.post();
@@ -728,6 +740,13 @@ impl Updates {
             job.progress.cancel.store(true, SeqCst);
         }
         self.set(state, Why::None);
+    }
+
+    /// The user does not want looks that come by themselves any more.
+    pub fn cancel_own_look(&mut self) {
+        if self.state == UpdateState::Looking && !self.by_user {
+            self.cancel();
+        }
     }
 
     /// At the end of this process. The thread gets a moment to delete its file; the next start

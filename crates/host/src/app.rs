@@ -1019,6 +1019,9 @@ impl App {
     }
 
     fn open_web(&mut self, page: Page, id: u32) {
+        if self.welcome {
+            return self.send_ui(HostMsg::Denied(Denial::NotNow));
+        }
         let opened = self.web.open(page, id, self.keep_web());
         self.web_opened(opened.then_some(page));
     }

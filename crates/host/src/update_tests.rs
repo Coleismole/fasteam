@@ -254,6 +254,20 @@ fn a_cancel_leaves_nothing() {
     worker.progress.cancel.store(true, SeqCst);
     assert_eq!(load(&worker, &offer, &folder).err(), Some(Why::None));
     assert!(is_clean(&folder));
+
+    // And no further request, wherever the cancel comes.
+    assert_eq!(worker.look().err(), Some(Why::None));
+    let Source::Folder { pairs, .. } = &worker.source else {
+        unreachable!()
+    };
+    assert_eq!(pairs.load(SeqCst), 1);
+    fs::remove_file(folder.site().join("update.txt.sig")).unwrap();
+    let pair = worker.source.pair(|| Err(Why::None));
+    assert_eq!(pair.err(), Some(Why::None), "not a missing signature");
+    fs::remove_dir_all(folder.site()).unwrap();
+    let path = folder.target().join("setup.exe");
+    let loaded = worker.load_to(&offer, &folder.target(), &path);
+    assert_eq!(loaded.err(), Some(Why::None), "not a missing setup");
 }
 
 #[test]

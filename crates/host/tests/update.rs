@@ -9,7 +9,7 @@ mod testing;
 use std::fs::{self, File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::web::EXE_NAME;
 use common::window::{self, *};
@@ -24,7 +24,10 @@ use testing::{Key, Parts};
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+use windows_sys::Win32::System::Threading::{
+    OpenThread, ResumeThread, SuspendThread, THREAD_SUSPEND_RESUME,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
 
 const NEW: Release = [9, 0, 0];
 const NEWER: Release = [9, 1, 0];
@@ -185,6 +188,20 @@ impl Rig {
         fs::write(self.mock.data().join("settings.bin"), bytes).unwrap();
     }
 
+    fn write_journal(&self, phase: &str) {
+        let text = format!("fasteam-journal 1\nphase {phase}\nfrom -\n");
+        fs::write(self.dir.join("update.state"), text).unwrap();
+    }
+
+    /// As a setup that works.
+    fn hold_lock(&self) -> File {
+        wait_for("lock", LONG, || {
+            let mut options = OpenOptions::new();
+            let options = options.write(true).create(true).share_mode(0);
+            options.open(self.dir.join("setup.lock")).ok()
+        })
+    }
+
     fn looks(&self) -> usize {
         count(&self.mock, " update.look ")
     }
@@ -331,6 +348,43 @@ fn no_request_without_a_choice() {
         rig.mock.quit();
         rig.mock.assert_logs_clean();
     }
+}
+
+fn off_ends_a_look_that_came_by_itself() {
+    let rig = Rig::new(",update_after_ms=0,tick_ms=50,update_ms=1500");
+    rig.publish(NEW);
+    // So that a second pair would be needed.
+    fs::write(rig.site().join("update.txt.1"), "x").unwrap();
+    rig.choose(UpdateChoice::Daily);
+    let (_host, window) = start(&rig.mock);
+    wait_update(&window, UpdateState::Looking, UpdateWhy::None);
+    window.send(&UiMsg::SetUpdates(UpdateChoice::Off));
+    wait_update(&window, UpdateState::Idle, UpdateWhy::None);
+    std::thread::sleep(4 * SECOND);
+    assert!(!rig.mock.host_log_has("update.seen"));
+    assert_eq!(update(&window).unwrap().state, UpdateState::Idle);
+
+    // His own look has nothing to do with the choice.
+    act(&window, UpdateAct::Look);
+    wait_update(&window, UpdateState::Looking, UpdateWhy::None);
+    window.send(&UiMsg::SetUpdates(UpdateChoice::Off));
+    wait_update(&window, UpdateState::Found, UpdateWhy::NotInstalled);
+    rig.mock.quit();
+}
+
+fn a_dead_setup_does_not_stop_the_looks() {
+    let rig = Rig::new(AT_ONCE);
+    rig.publish(NEW);
+    rig.choose(UpdateChoice::Daily);
+    rig.write_journal("trying");
+    let lock = rig.hold_lock();
+    rig.mock.start_ready(&["--tray"]);
+    std::thread::sleep(3 * SECOND);
+    assert_eq!(rig.looks(), 0, "the setup works");
+    drop(lock);
+    wait_for("a look", LONG, || (rig.looks() == 1).then_some(()));
+    assert!(rig.dir.join("update.state").exists());
+    rig.mock.quit();
 }
 
 fn a_build_without_keys_never_looks() {
@@ -881,6 +935,37 @@ fn quit_for_setup_waits_for_a_game() {
     rig.mock.quit();
 }
 
+fn quit_for_setup_knows_an_old_no() {
+    let rig = Rig::new(",games=1,tick_ms=50");
+    let host = rig.mock.start_ready(&["--tray"]);
+    let quit = rig.mock.start(&["--quit-for-setup"]);
+    assert_eq!(quit.exit_code(LONG), Some(3));
+    set_games(&rig, 0);
+    rig.mock.wait_state("no game", |s| s.games == 0);
+
+    // `fs-main` answers nothing for longer than the limit of one question.
+    let hwnd = rig.mock.window().unwrap();
+    let thread = unsafe {
+        let id = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+        OpenThread(THREAD_SUSPEND_RESUME, 0, id)
+    };
+    assert_eq!(unsafe { SuspendThread(thread) }, 0);
+    let quit = rig.mock.start(&["--quit-for-setup"]);
+    std::thread::sleep(Duration::from_millis(900));
+    unsafe { ResumeThread(thread) };
+    assert_eq!(quit.exit_code(LONG), Some(0));
+    assert_eq!(host.exit_code(LONG), Some(0));
+}
+
+fn repair_leaves_a_running_host_alone() {
+    let rig = Rig::new("");
+    let host = rig.mock.start_ready(&["--tray"]);
+    assert_eq!(rig.mock.start(&["--repair"]).exit_code(LONG), Some(0));
+    assert!(host.alive() && rig.mock.host_log_has("free=false"));
+    assert_eq!(rig.mock.value("pid"), Some(host.pid));
+    rig.mock.quit();
+}
+
 fn repair_opens_no_core() {
     let rig = Rig::new("");
     let host = rig.mock.start_ready(&["--tray"]);
@@ -896,13 +981,7 @@ fn repair_opens_no_core() {
 fn an_interrupted_update_goes_to_the_setup() {
     let rig = Rig::new("");
     let journal = rig.dir.join("update.state");
-    let phase = |name: &str| {
-        fs::write(
-            &journal,
-            format!("fasteam-journal 1\nphase {name}\nfrom -\n"),
-        )
-        .unwrap();
-    };
+    let phase = |name: &str| rig.write_journal(name);
     for (args, then) in [
         (&[][..], "window"),
         (&["--tray"], "tray"),
@@ -924,15 +1003,7 @@ fn an_interrupted_update_goes_to_the_setup() {
     assert!(!rig.wire("started").exists());
 
     // While the setup works.
-    let hold = || {
-        let lock = rig.dir.join("setup.lock");
-        wait_for("lock", LONG, || {
-            let mut options = OpenOptions::new();
-            let options = options.write(true).create(true).share_mode(0);
-            options.open(&lock).ok()
-        })
-    };
-    let lock: File = hold();
+    let lock = rig.hold_lock();
     for name in ["replacing", "back"] {
         phase(name);
         assert_eq!(rig.mock.start(&["--tray"]).exit_code(LONG), Some(0));
@@ -991,16 +1062,21 @@ fn nothing_of_steam_before_the_consent() {
         window.wait("this PC", |msg| matches!(msg, HostMsg::Pc(pc) if pc.steam));
 
         window.send(&UiMsg::Resume);
+        window.send(&UiMsg::Web {
+            page: Page::News,
+            id: 0,
+        });
         rig.mock.menu(MENU_RESUME);
         assert_eq!(rig.mock.start(&[]).exit_code(LONG), Some(0));
         // Another text than ours, and no choice about updates.
         window.send(&UiMsg::Accept { text: WELCOME + 1 });
         window.send(&UiMsg::Accept { text: WELCOME });
         wait_for("denials", LONG, || {
-            (window.denials(Denial::NotNow) == 4).then_some(())
+            (window.denials(Denial::NotNow) == 5).then_some(())
         });
         std::thread::sleep(SECOND / 2);
         assert!(opened_nothing(&rig) && host.alive());
+        assert!(!rig.mock.host_log_has("web.started"));
         window.send(&UiMsg::FindSteam);
         window.send(&UiMsg::Open(Link::GetSteam));
         wait_for("page", LONG, || {
@@ -1029,6 +1105,22 @@ fn nothing_of_steam_before_the_consent() {
         rig.mock.start_ready(&["--tray", "--parked=welcome"]);
         rig.mock.quit();
     }
+}
+
+/// The setup would start us again as a normal fasteam, which shows the user to his friends.
+fn a_live_test_does_not_become_a_normal_start() {
+    let rig = Rig::new("");
+    let refused = |n: usize| {
+        let test = rig.mock.start(&["--tray", "--no-announce"]);
+        assert_eq!(test.exit_code(LONG), Some(4));
+        assert_eq!(count(&rig.mock, "host.stopped why=update"), n);
+    };
+    rig.write_journal("trying");
+    refused(1);
+    rig.write_journal("replacing");
+    let _lock = rig.hold_lock();
+    refused(2);
+    assert!(!rig.wire("started").exists() && opened_nothing(&rig));
 }
 
 fn a_live_test_does_not_pass_the_first_page() {
@@ -1176,6 +1268,8 @@ fn main() {
         an_interrupted_update_goes_to_the_setup,
         a_core_that_does_not_answer,
         no_request_without_a_choice,
+        off_ends_a_look_that_came_by_itself,
+        a_dead_setup_does_not_stop_the_looks,
         a_build_without_keys_never_looks,
         a_parked_host_looks_only_after_a_click,
         what_is_not_ours_is_not_offered,
@@ -1191,7 +1285,10 @@ fn main() {
         the_result_is_shown_once,
         quit_for_setup_says_what_happened,
         quit_for_setup_waits_for_a_game,
+        quit_for_setup_knows_an_old_no,
+        repair_leaves_a_running_host_alone,
         repair_opens_no_core,
+        a_live_test_does_not_become_a_normal_start,
         a_live_test_does_not_pass_the_first_page,
         start_with_windows,
     ];

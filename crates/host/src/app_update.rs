@@ -139,6 +139,9 @@ impl App {
 
     pub fn set_updates(&mut self, choice: UpdateChoice) {
         self.shared.change_settings(|s| s.updates = choice);
+        if choice != UpdateChoice::Daily {
+            self.updates.cancel_own_look();
+        }
         self.set_clock();
         self.show_update();
     }
@@ -352,16 +355,17 @@ impl App {
 
     /// What has to wait until no setup runs: it works from inside the folder that is deleted here.
     pub fn tidy(&mut self) {
-        let folder = spawn::own_folder();
-        let waits = |folder: &std::path::Path| {
-            journal::setup_runs(folder) || journal::path(folder).exists()
-        };
-        if folder.is_ok_and(|folder| waits(&folder)) {
+        let folder = spawn::own_folder().ok();
+        if folder.as_deref().is_some_and(journal::setup_runs) {
             return;
         }
-        self.shared.catch_up_settings();
         self.tidy_left = self.tidy_left.saturating_sub(1);
-        if self.updates.tidy() || self.tidy_left == 0 {
+        // A setup that died leaves its journal, and only the next start repairs that.
+        let interrupted = folder.is_some_and(|folder| journal::path(&folder).exists());
+        if !interrupted {
+            self.shared.catch_up_settings();
+        }
+        if (!interrupted && self.updates.tidy()) || self.tidy_left == 0 {
             self.shared.clock.set_tidy(false);
         }
     }

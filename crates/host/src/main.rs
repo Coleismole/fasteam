@@ -51,7 +51,8 @@ pub const PRODUCT: &str = brand::PRODUCT;
 const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
-/// Another fasteam runs, or the first page was not accepted yet, so the live test was not begun.
+/// The live test was not begun: another fasteam runs, the first page was not accepted yet, or an
+/// update is not finished.
 const EXIT_NOT_TESTED: u8 = 4;
 
 /// Longer than the slowest end of an old host: its watchdog of 10 s plus its window process.
@@ -78,8 +79,17 @@ fn main() -> ExitCode {
     fasteam_log::init(Proc::Host, instance.as_deref());
     unsafe { SetThreadDescription(GetCurrentThread(), wide("fs-main").as_ptr()) };
     if args.repair {
-        let repaired = Site::new(&args.mode()).is_ok_and(|site| site.repair_stale());
-        log!(Info, "host.repair", repaired = repaired);
+        // A host that runs needs its entry.
+        let mutex = host_mutex(instance.as_deref()).filter(|mutex| takes(mutex, 0));
+        let free = mutex.map(HostMutex);
+        let repaired =
+            free.is_some() && Site::new(&args.mode()).is_ok_and(|site| site.repair_stale());
+        log!(
+            Info,
+            "host.repair",
+            repaired = repaired,
+            free = free.is_some()
+        );
         return ExitCode::SUCCESS;
     }
     let folder = spawn::own_folder().ok();
@@ -88,6 +98,11 @@ fn main() -> ExitCode {
         // Before the mutex: the setup holds it while it needs our file.
         match journal::look(folder) {
             Next::Start => {}
+            // The setup would start us without the arguments of the test.
+            _ if args.is_live_test() => {
+                log!(Warn, "host.stopped", why = fasteam_log::Code("update"));
+                return EXIT_NOT_TESTED.into();
+            }
             Next::Leave => {
                 log!(Info, "host.setup_works");
                 return ExitCode::SUCCESS;
@@ -193,13 +208,23 @@ impl Drop for HostMutex {
     }
 }
 
+fn host_mutex(instance: Option<&str>) -> Option<OwnedHandle> {
+    unsafe {
+        let handle = CreateMutexW(null(), 0, wide(control::host_mutex(instance)).as_ptr());
+        (!handle.is_null()).then(|| OwnedHandle::from_raw_handle(handle))
+    }
+}
+
+/// Whether the mutex is ours now.
+fn takes(mutex: &OwnedHandle, wait_ms: u32) -> bool {
+    let wait = unsafe { WaitForSingleObject(mutex.as_raw_handle(), wait_ms) };
+    // Abandoned means that the last host was killed. The mutex is ours then, too.
+    wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED
+}
+
 /// Takes the host mutex, or passes the request on to the running host and returns the exit code.
 fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
-    let handle = unsafe { CreateMutexW(null(), 0, wide(control::host_mutex(instance)).as_ptr()) };
-    if handle.is_null() {
-        return Err(EXIT_FAILED);
-    }
-    let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
+    let handle = host_mutex(instance).ok_or(EXIT_FAILED)?;
     let quits = args.quit || args.quit_for_setup;
     let (limit, timeout_code) = match quits {
         true if args.quit_for_setup => (SETUP_QUIT_LIMIT, EXIT_STILL_RUNNING),
@@ -210,9 +235,7 @@ fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
     let start = Instant::now();
     let mut wait_ms = 0;
     loop {
-        let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), wait_ms) };
-        // Abandoned means that the last host was killed. The mutex is ours then, too.
-        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+        if takes(&handle, wait_ms) {
             if !(quits && SuccessorMark::exists(instance)) {
                 return Ok(HostMutex(handle));
             }
@@ -296,7 +319,11 @@ fn ask_to_quit(hwnd: HWND, instance: Option<&str>, for_setup: bool, limit: Durat
         return None;
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
-    let before = for_setup.then(|| query(hwnd, control::QUERY_SETUP_QUIT));
+    // Without this answer an earlier no would look like one to our request. So we do not ask yet.
+    let before = match for_setup {
+        true => query(hwnd, control::QUERY_SETUP_QUIT)?,
+        false => 0,
+    };
     let name = match for_setup {
         true => control::MSG_QUIT_FOR_SETUP,
         false => control::MSG_QUIT,
@@ -319,7 +346,7 @@ fn ask_to_quit(hwnd: HWND, instance: Option<&str>, for_setup: bool, limit: Durat
         // A no to this request, not to an earlier one.
         let denied = |answer: &u64| answer & 1 != 0;
         let now = query(hwnd, control::QUERY_SETUP_QUIT);
-        if now.is_some_and(|now| denied(&now) && Some(Some(now)) != before) {
+        if now.is_some_and(|now| denied(&now) && now != before) {
             return Some(EXIT_STILL_RUNNING);
         }
     };
