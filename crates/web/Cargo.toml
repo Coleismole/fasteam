@@ -1,0 +1,19 @@
+[package]
+name = "fasteam-web"
+description = "fasteam web view process"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fasteam-ipc.workspace = true
+fasteam-log.workspace = true
+fasteam-net.workspace = true # only to keep the heap out of crash reports
+webview2-com = "=0.39.1"
+windows = "0.62.2"
+
+[build-dependencies]
+embed-resource.workspace = true

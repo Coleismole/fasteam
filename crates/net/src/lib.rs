@@ -1,4 +1,4 @@
-//! HTTPS requests to Valve's sign-in service and to its picture server, and to nothing else.
+//! HTTPS requests to Valve's sign-in service and to its two picture servers, and to nothing else.
 //!
 //! This crate does no logging, and no error or type here can return a path: one of the paths
 //! carries the account name.
@@ -24,8 +24,10 @@ const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
 pub enum Site {
     /// Sign-in requests.
     Api,
-    /// Pictures.
+    /// Pictures of games.
     Covers,
+    /// Pictures of friends.
+    Avatars,
 }
 
 impl Site {
@@ -33,6 +35,7 @@ impl Site {
         match self {
             Site::Api => "api.steampowered.com",
             Site::Covers => "shared.steamstatic.com",
+            Site::Avatars => "avatars.steamstatic.com",
         }
     }
 }
@@ -67,7 +70,7 @@ impl Client {
     pub fn new(site: Site) -> Result<Client, NetError> {
         // WinHTTP may silently send a request again if a kept connection turns out to be dead.
         // A password must be sent once, so every sign-in request gets its own connection.
-        let keep_alive = matches!(site, Site::Covers);
+        let keep_alive = matches!(site, Site::Covers | Site::Avatars);
         let connection = Connection::new(site.host(), keep_alive)?;
         Ok(Client { connection })
     }

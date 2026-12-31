@@ -1,6 +1,9 @@
 //! The few protobuf messages of the sign-in service, and the base64 that carries them.
 
+use fasteam_ipc::pb::{self, put_fixed64, Value};
 use fasteam_ipc::Secret;
+
+pub use fasteam_ipc::pb::{put_bytes, put_int, varint};
 
 /// What we call ourselves. The account owner sees it in the list of devices.
 const DEVICE_NAME: &[u8] = b"fasteam";
@@ -14,30 +17,6 @@ const REVOKE_PERMANENTLY: u64 = 1;
 const MAX_FIELDS: usize = 64;
 
 // ---- writing ----
-
-pub fn varint(out: &mut Secret, mut v: u64) {
-    while v >= 0x80 {
-        out.push(&[v as u8 | 0x80]);
-        v >>= 7;
-    }
-    out.push(&[v as u8]);
-}
-
-pub fn put_int(out: &mut Secret, field: u32, v: u64) {
-    varint(out, u64::from(field) << 3);
-    varint(out, v);
-}
-
-fn put_fixed64(out: &mut Secret, field: u32, v: u64) {
-    varint(out, u64::from(field) << 3 | 1);
-    out.push(&v.to_le_bytes());
-}
-
-pub fn put_bytes(out: &mut Secret, field: u32, v: &[u8]) {
-    varint(out, u64::from(field) << 3 | 2);
-    varint(out, v.len() as u64);
-    out.push(v);
-}
 
 fn put_device(out: &mut Secret, field: u32) {
     let mut device = Secret::with_capacity(16);
@@ -100,93 +79,9 @@ pub fn revoke(token: &[u8]) -> Secret {
 
 // ---- reading ----
 
-/// No `Debug`: answers hold tokens.
-#[derive(Clone, Copy)]
-pub enum Value<'a> {
-    Int(u64),
-    Fixed64(u64),
-    Bytes(&'a [u8]),
-    Fixed32(u32),
-}
-
-impl<'a> Value<'a> {
-    pub fn int(self) -> Option<u64> {
-        match self {
-            Value::Int(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn fixed64(self) -> Option<u64> {
-        match self {
-            Value::Fixed64(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    pub fn bytes(self) -> Option<&'a [u8]> {
-        match self {
-            Value::Bytes(v) => Some(v),
-            _ => None,
-        }
-    }
-
-    fn float(self) -> Option<f32> {
-        match self {
-            Value::Fixed32(v) => Some(f32::from_bits(v)),
-            _ => None,
-        }
-    }
-}
-
-fn take<'a>(rest: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
-    let (head, tail) = rest.split_at_checked(n)?;
-    *rest = tail;
-    Some(head)
-}
-
-fn take_varint(rest: &mut &[u8]) -> Option<u64> {
-    let mut v = 0u64;
-    for shift in (0..64).step_by(7) {
-        let byte = take(rest, 1)?[0];
-        // The tenth byte has room for one bit only.
-        if shift == 63 && byte > 1 {
-            return None;
-        }
-        v |= u64::from(byte & 0x7F) << shift;
-        if byte & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-    None
-}
-
 /// Hands every field to `on`. `None` if the message is malformed or `on` returns `None`.
-pub fn read<'a>(
-    mut rest: &'a [u8],
-    mut on: impl FnMut(u32, Value<'a>) -> Option<()>,
-) -> Option<()> {
-    let mut fields = 0;
-    while !rest.is_empty() {
-        fields += 1;
-        if fields > MAX_FIELDS {
-            return None;
-        }
-        let key = take_varint(&mut rest)?;
-        let field = u32::try_from(key >> 3).ok().filter(|&n| n != 0)?;
-        let value = match key & 7 {
-            0 => Value::Int(take_varint(&mut rest)?),
-            1 => Value::Fixed64(u64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?)),
-            2 => {
-                let len = usize::try_from(take_varint(&mut rest)?).ok()?;
-                Value::Bytes(take(&mut rest, len)?)
-            }
-            5 => Value::Fixed32(u32::from_le_bytes(take(&mut rest, 4)?.try_into().ok()?)),
-            _ => return None,
-        };
-        on(field, value)?;
-    }
-    Some(())
+pub fn read<'a>(body: &'a [u8], on: impl FnMut(u32, Value<'a>) -> Option<()>) -> Option<()> {
+    pb::read(body, MAX_FIELDS, on)
 }
 
 // A missing field stays 0 or empty in all answers, as protobuf defines it.

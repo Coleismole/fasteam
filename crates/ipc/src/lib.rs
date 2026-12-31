@@ -1,11 +1,15 @@
-//! Messages between `fasteam.exe` and `fasteam-ui.exe`, and names shared with the bench.
+//! Messages between `fasteam.exe` and its two other programs, `fasteam-ui.exe` and
+//! `fasteam-web.exe`, and names shared with the bench.
 #![forbid(unsafe_code)]
 
 mod content;
 pub mod control;
 mod library;
+pub mod pb;
 mod secret;
+mod social;
 mod types;
+mod web;
 mod wire;
 
 pub use content::{
@@ -17,15 +21,25 @@ pub use library::{
     MINUTES_KNOWN, PARTLY, PLAYED_KNOWN, UPDATE_NEEDED,
 };
 pub use secret::Secret;
+pub use social::{
+    chat_load, friend_rows, pack_friend, FriendList, FriendRow, Line, LineKind, LinkState, Look,
+    Mood, Notify, Own, Presence, Relation, SayWhy, Show, Shown, Social, SocialLoad, SocialReach,
+    CHAT_COMPLETE, CHAT_FAILED, CHAT_OLDER, CHAT_RESET, MAY_ANNOUNCE, MAY_SAY, ROWS_FIRST,
+    ROWS_LAST, ROWS_NO_LIST,
+};
 pub use types::{
     AuthView, ByeReason, CodeKind, CoreState, Denial, HostMsg, Kind, LibGap, Logon, Note,
     ParkReason, Snapshot, Stage, Trust, UiMsg, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
     WAY_PHONE,
 };
+pub use web::{
+    read_from_web, read_to_web, write_from_web, write_to_web, FromWeb, Page, ToWeb, WebState,
+    WebWhy,
+};
 pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
 
 /// Version of the wire format.
-pub const PROTO: u16 = 3;
+pub const PROTO: u16 = 4;
 
 /// Tells two builds apart, so a host never talks to a window from another build.
 pub const BUILD_ID: u64 = {

@@ -101,7 +101,7 @@ pub enum Answer {
     No(Why, u8),
 }
 
-/// A method of IClientAppManager and how to recognise its form.
+/// A method of an interface and how to recognise its form.
 pub(crate) struct Method {
     pub name: &'static str,
     /// The numbers that its wrapper writes before and after the arguments.
@@ -110,7 +110,7 @@ pub(crate) struct Method {
     pub size: Option<u32>,
 }
 
-const fn of(name: &'static str, before: u32, after: u32) -> Method {
+pub(crate) const fn of(name: &'static str, before: u32, after: u32) -> Method {
     Method {
         name,
         marks: [before, after],
@@ -212,7 +212,7 @@ impl Method {
     ///
     /// # Safety
     /// `methods` must come from `image`.
-    unsafe fn find(&self, image: &Image, methods: &HashMap<String, usize>) -> Option<usize> {
+    pub unsafe fn find(&self, image: &Image, methods: &HashMap<String, usize>) -> Option<usize> {
         let start = *methods.get(self.name)?;
         let has = |bytes: &[u8]| image.code_contains(start, SEARCHED, bytes);
         let marked = self.marks.iter().all(|mark| has(&mark.to_le_bytes()));

@@ -11,12 +11,15 @@ use crate::pe::Image;
 #[cfg(feature = "attended")]
 use crate::probe::{self, Probe};
 use crate::signature::{Held, Modules};
+use crate::social::Social;
+#[cfg(feature = "attended")]
+use crate::social::SocialTest;
 use crate::stock::Stock;
 use crate::{
     builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
     OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Act, Folder, Logon, Reach, Row, Trust};
+use fasteam_ipc::{Act, Folder, Logon, Reach, Row, SocialReach, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
@@ -45,7 +48,7 @@ type ReleaseUser = unsafe extern "system" fn(Obj, Pipe, User);
 const GET_USER_IFACE: usize = 8;
 const GET_APPS_IFACE: usize = 17;
 const GET_MANAGER_IFACE: usize = 43;
-/// The form of all three.
+/// The form of these three and of the ones in social.rs.
 type GetIface = unsafe extern "system" fn(Obj, User, Pipe) -> Obj;
 const RUN_FRAME: usize = 19;
 type RunFrame = unsafe extern "system" fn(Obj);
@@ -291,6 +294,7 @@ unsafe fn start(
     let manager = interface(GET_MANAGER_IFACE);
     let manager_methods = image.methods_of(manager, MANAGER_CLASS);
     let trust = builds::trust(image.build());
+    let social = Social::new(image, trust, &interface);
     #[cfg(feature = "attended")]
     let attended = Attended::new(&methods, manager, &manager_methods);
     Ok(SteamCore {
@@ -302,6 +306,7 @@ unsafe fn start(
         sign_in: sign_in.map(|(token, log_on)| (function(token), function(log_on))),
         library: Library::new(image, user, &methods, apps, manager, &manager_methods),
         content: Content::new(image, manager, &manager_methods, trust, modules.dir()),
+        social,
         modules,
         signature_ms: 0,
         #[cfg(feature = "attended")]
@@ -403,6 +408,7 @@ pub(crate) struct SteamCore {
     sign_in: Option<(SetLoginToken, LogOn)>,
     library: Library,
     content: Content,
+    social: Social,
     modules: Modules,
     signature_ms: u32,
     #[cfg(feature = "attended")]
@@ -464,10 +470,26 @@ const LIBRARY_CHANGED: [i32; 6] = [1020094, 1020046, 1020070, 1280003, 1280006, 
 const APP_STATE: i32 = 1270006;
 /// Downloads began or ended: the first byte.
 const TRANSFERS: i32 = 1270009;
+/// A friend has changed: the SteamID at the start.
+const FRIEND_CHANGED: i32 = 304;
+/// The friends list has changed. Its layout is not settled, so it is not read.
+const FRIENDS_CHANGED: i32 = 1010019;
+/// The shared connection has a message.
+const LINK_MESSAGE: i32 = 1160001;
+/// Other news: three counts.
+const NEWS_OF_THREE: i32 = 1020060;
+/// Other news: a number that is not our business, and one count.
+const NEWS_OF_ONE: i32 = 1020071;
+
+/// The account id, if this is the SteamID of a person.
+fn person(steam_id: u64) -> Option<u32> {
+    let id = steam_id as u32;
+    (steam_id >> 32 == 0x0110_0001 && id != 0).then_some(id)
+}
 
 impl CallbackMsg {
     /// The only parts of a payload that we ever read: the EResult at the start of 102 and 103,
-    /// the byte behind it in 102, and what the two constants above say.
+    /// the byte behind it in 102, and what the constants above say.
     ///
     /// # Safety
     /// If `data` is not null, it must point to `len` readable bytes.
@@ -506,6 +528,23 @@ impl CallbackMsg {
             }),
             APP_STATE | TRANSFERS => Some(CoreEvent::Transfers { on: true }),
             id if LIBRARY_CHANGED.contains(&id) => Some(CoreEvent::LibraryChanged),
+            FRIEND_CHANGED if !self.data.is_null() && self.len == 16 => {
+                // SAFETY: sixteen bytes, by the contract above.
+                person(unsafe { self.data.cast::<u64>().read_unaligned() })
+                    .map(CoreEvent::FriendChanged)
+            }
+            FRIEND_CHANGED | FRIENDS_CHANGED => Some(CoreEvent::FriendsChanged),
+            LINK_MESSAGE => Some(CoreEvent::LinkMessage),
+            NEWS_OF_THREE if !self.data.is_null() && self.len == 12 => {
+                // SAFETY: twelve bytes, by the contract above.
+                let counts = unsafe { self.data.cast::<[u32; 3]>().read_unaligned() };
+                (counts != [0; 3]).then_some(CoreEvent::News)
+            }
+            NEWS_OF_ONE if !self.data.is_null() && self.len == 8 => {
+                // SAFETY: eight bytes, by the contract above.
+                let [_, count] = unsafe { self.data.cast::<[u32; 2]>().read_unaligned() };
+                (count != 0).then_some(CoreEvent::News)
+            }
             _ => None,
         }
     }
@@ -684,6 +723,19 @@ impl Core for SteamCore {
         unsafe { self.content.order(order, self.now(), &self.library) }
     }
 
+    fn social_reach(&self) -> SocialReach {
+        self.social.reach()
+    }
+
+    fn social_can(&self) -> u8 {
+        self.social.can()
+    }
+
+    #[cfg(feature = "attended")]
+    fn social_test(&mut self, test: SocialTest) {
+        self.social.open_for_test(test);
+    }
+
     #[cfg(feature = "attended")]
     fn content_test(&mut self, app: Option<u32>, ours: bool) -> Result<bool, CoreError> {
         self.content.test_only(None, false);
@@ -770,6 +822,7 @@ mod tests {
     use super::*;
     use crate::guard;
     use crate::pe::fake::{Class, FakeImage, TESTED_STAMP};
+    use crate::social;
     use crate::testing::{unique_id, FakeProcess, KeyCleanup, TempDir};
     use crate::wide;
     use fasteam_ipc::{
@@ -796,6 +849,8 @@ mod tests {
         wipe: Wipe,
         apps_iface: Obj,
         manager_iface: Obj,
+        /// Friends, shared connection, requests.
+        social_ifaces: [Obj; 3],
         login: Vec<(String, String)>,
         /// Ids that the core says are owned.
         owned: Vec<u32>,
@@ -946,6 +1001,25 @@ mod tests {
             is_engine(this) && (user, pipe) == (USER, PIPE),
         );
         world(|w| w.manager_iface)
+    }
+    /// Slot of the engine, class, and methods, in the order of `World::social_ifaces`.
+    const SOCIAL: [(usize, &str, &[content::Method]); 3] = [
+        (13, "IClientFriendsMap", &social::FRIENDS),
+        (69, "IClientSharedConnectionMap", &social::LINK),
+        (52, "IClientUnifiedMessagesMap", &social::REQUESTS),
+    ];
+    fn social_iface(call: &'static str, which: usize, this: Obj, user: User, pipe: Pipe) -> Obj {
+        note(call, is_engine(this) && (user, pipe) == (USER, PIPE));
+        world(|w| w.social_ifaces[which])
+    }
+    extern "system" fn get_friends_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        social_iface("get friends", 0, this, user, pipe)
+    }
+    extern "system" fn get_link_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        social_iface("get link", 1, this, user, pipe)
+    }
+    extern "system" fn get_requests_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        social_iface("get requests", 2, this, user, pipe)
     }
     extern "system" fn set_login_token(this: Obj, token: *const c_char, account: *const c_char) {
         note("set token", is_user(this));
@@ -1210,6 +1284,9 @@ mod tests {
         });
     }
 
+    /// Name and marks of a method.
+    type Marked = (&'static str, [u32; 2]);
+
     /// The parts of a test that can be made wrong on purpose.
     struct Setup {
         engine_class: &'static str,
@@ -1222,6 +1299,8 @@ mod tests {
         manager: Vec<(&'static str, usize)>,
         /// Bytes in the code of methods of the manager.
         marks: Vec<(&'static str, Vec<u8>)>,
+        /// Class and methods of the three interfaces of `SOCIAL`, each method with its marks.
+        social: [(&'static str, Vec<Marked>); 3],
         tested: bool,
         ids: (User, Pipe),
         missing_export: Option<&'static CStr>,
@@ -1244,6 +1323,9 @@ mod tests {
                 (17, get_apps_iface as *const ()),
                 (19, run_frame as *const ()),
                 (43, get_manager_iface as *const ()),
+                (13, get_friends_iface as *const ()),
+                (52, get_requests_iface as *const ()),
+                (69, get_link_iface as *const ()),
                 (49, shutdown as *const ()),
             ] {
                 engine[slot].1 = function as usize;
@@ -1336,6 +1418,9 @@ mod tests {
                 manager_class: "IClientAppManagerMap",
                 manager,
                 marks,
+                social: SOCIAL.map(|(_, class, methods)| {
+                    (class, methods.iter().map(|m| (m.name, m.marks)).collect())
+                }),
                 tested: false,
                 ids: (USER, PIPE),
                 missing_export: None,
@@ -1373,6 +1458,20 @@ mod tests {
                     fake.put(code + 0x40 + i * 8, bytes);
                 }
             }
+            let social_ifaces = self.social.map(|(class, wanted)| {
+                // None of them is called yet.
+                let trap = wrong_method as *const () as usize;
+                let names = wanted.iter().map(|m| m.0).chain(NEVER_RESOLVED);
+                let methods: Vec<_> = names.map(|name| (name, trap)).collect();
+                let class = fake.add_class(class, &methods);
+                for (slot, (_, marks)) in wanted.iter().enumerate() {
+                    // SAFETY: a slot of the class that was just added.
+                    let code = unsafe { *((class.vtable + slot * 8) as *const usize) };
+                    fake.put(code + 0x40, &marks[0].to_le_bytes());
+                    fake.put(code + 0x80, &marks[1].to_le_bytes());
+                }
+                class.obj
+            });
             (self.damage)(&fake, engine, user);
             WORLD.set(Some(World {
                 engine: engine.obj,
@@ -1386,6 +1485,7 @@ mod tests {
                 wipe: Wipe::OnRelease,
                 apps_iface: apps.obj,
                 manager_iface: manager.obj,
+                social_ifaces,
                 login: Vec::new(),
                 owned: Vec::new(),
                 owned_count: None,
@@ -1463,7 +1563,8 @@ mod tests {
                 "create user",
                 "get user",
                 "get apps",
-                "get manager"
+                "get manager",
+                "get friends"
             ]
         );
         assert_eq!(core.trust(), Trust::Compatible, "not a listed build");
@@ -1491,6 +1592,10 @@ mod tests {
                 CoreEvent::Logon(l) => ("logon", l as i32),
                 CoreEvent::LibraryChanged => ("library", 0),
                 CoreEvent::AppState { .. } | CoreEvent::Transfers { .. } => ("content", 0),
+                CoreEvent::FriendChanged(_)
+                | CoreEvent::FriendsChanged
+                | CoreEvent::LinkMessage
+                | CoreEvent::News => ("social", 0),
             });
         })
         .unwrap();
@@ -1700,8 +1805,8 @@ mod tests {
         assert_eq!(offset_of!(CallbackMsg, len), 16);
     }
 
-    /// Must not appear in `USER`, `APPS` or `MANAGER` lists of this crate.
-    const NEVER_RESOLVED: [&str; 28] = [
+    /// Must not appear in any list of methods of this crate.
+    const NEVER_RESOLVED: [&str; 72] = [
         "LaunchApp",
         "MoveApp",
         "VerifyApp",
@@ -1730,9 +1835,54 @@ mod tests {
         "SetDlcEnabled",
         "SetLocalAppConfig",
         "BGetLibraryFolderInfo",
+        "InitiateConnection",
+        "SendMessageAndAwaitResponse",
+        "RegisterEMsgHandler",
+        "SetPersonaName",
+        "SetPersonaNameSDK",
+        "SetPersonaState",
+        "GetPersonaState",
+        "SendMsgToFriend",
+        "ReplyToFriendMessage",
+        "SetListenForFriendsMessages",
+        "RequestFriendMessageHistory",
+        "ClearChatHistory",
+        "SetIgnoreFriend",
+        "HideFriend",
+        "SetPlayerNickname",
+        "CreateFriendsGroup",
+        "DeleteFriendsGroup",
+        "RenameFriendsGroup",
+        "AddFriendToGroup",
+        "RemoveFriendFromGroup",
+        "InviteUserToGame",
+        "InviteFriendToClan",
+        "InviteUserToChatRoom",
+        "RequestTrade",
+        "TradeResponse",
+        "CancelTradeRequest",
+        "JoinChatRoom",
+        "JoinClanChatRoom",
+        "JoinChatRoomGroup",
+        "SendChatMsg",
+        "SendClanChatMessage",
+        "SetRichPresence",
+        "SetPlayedWith",
+        "SetCommunityPreference",
+        "VoiceCall",
+        "VoiceCallNew",
+        "ActivateGameOverlay",
+        "GetSmallFriendAvatar",
+        "GetMediumFriendAvatar",
+        "GetLargeFriendAvatar",
+        "RequestUserInformation",
+        "RequestWebAuthToken",
+        "GetCurrentWebAuthToken",
+        "SetClientCommandLine",
     ];
 
-    /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs, 4.1 of Phase 3.
+    /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs, 4.1 of Phase 3 and
+    /// 5.1 of Phase 4.
     #[test]
     fn only_the_listed_methods_are_resolved() {
         use crate::library;
@@ -1788,8 +1938,57 @@ mod tests {
             ("BIsLibraryFolderMounted", [0xE13F518F, 0xE396DF82], None),
         ];
         assert_eq!(content, want);
+        let social = SOCIAL.map(|(slot, class, methods)| {
+            let methods: Vec<_> = methods.iter().map(|m| (m.name, m.marks, m.size)).collect();
+            (slot, class, methods)
+        });
+        #[rustfmt::skip]
+        let want = [
+            (13, "IClientFriendsMap", vec![
+                ("GetFriendArray", [0x80FD04D8, 0x82232000], None),
+                ("GetFriendRelationship", [0xC7509DDB, 0xC867F4C7], None),
+                ("GetFriendPersonaState", [0xBB9A6E86, 0xBCB20473], None),
+                ("GetFriendPersonaName", [0x3063E884, 0x317BBD72], None),
+                ("GetPlayerNickname", [0xE169AE35, 0xE28C184E], None),
+                ("GetFriendGamePlayed", [0xE0CE1828, 0xE1FF467D], None),
+                ("GetFriendGamePlayedExtraInfo", [0xA6127B95, 0xA77F38DC], None),
+                ("GetFriendAvatarHash", [0x857CD7BA, 0x869959BB], None),
+            ]),
+            (69, "IClientSharedConnectionMap", vec![
+                ("AllocateSharedConnection", [0x309E423E, 0x357151AC], None),
+                ("ReleaseSharedConnection", [0x6BCDC51D, 0x70A1138C], None),
+                ("RegisterServiceMethodHandler", [0xCD563E36, 0xD22E39B8], None),
+                ("SendMessage", [0x8AD70A51, 0x8FAC11C7], None),
+                ("BPopReceivedMessage", [0xC37B2BD8, 0xC854A160], None),
+            ]),
+            (52, "IClientUnifiedMessagesMap", vec![
+                ("SendMethod", [0x3A827C55, 0x3E68FF95], None),
+                ("GetMethodResponseInfo", [0x2E0D5B7E, 0x31F597C5], None),
+                ("GetMethodResponseData", [0x10A0688D, 0x148B1ADE], None),
+                ("ReleaseMethod", [0xA62F2683, 0xAA1AD4D8], None),
+                ("SendNotification", [0x044E3DA5, 0x083B6600], None),
+            ]),
+        ];
+        assert_eq!(social, want);
+        assert_eq!(
+            [
+                social::GET_FRIENDS_IFACE,
+                social::GET_LINK_IFACE,
+                social::GET_REQUESTS_IFACE
+            ],
+            [13, 69, 52]
+        );
+        assert_eq!(
+            [
+                social::FRIENDS_CLASS,
+                social::LINK_CLASS,
+                social::REQUESTS_CLASS
+            ],
+            want.map(|w| w.1)
+        );
         let mut resolved = [&user[..], &library::APPS_METHODS, &library::MANAGER_METHODS].concat();
         resolved.extend(content.iter().map(|m| m.0));
+        resolved.extend(SOCIAL.iter().flat_map(|s| s.2).map(|m| m.name));
         assert!(NEVER_RESOLVED.iter().all(|name| !resolved.contains(name)));
         #[cfg(feature = "attended")]
         {
@@ -2173,6 +2372,157 @@ mod tests {
         let (on, off) = ([1, 0, 0, 0], [0; 4]);
         let want = [[10, 6, 0x506, 12], off, on, on, on, on, on, on, on];
         assert_eq!(seen, want);
+    }
+
+    #[test]
+    fn events_about_friends_and_messages() {
+        const FRIEND: u64 = 0x0110_0001_0000_0008;
+        let friend = |id: u64| [id.to_le_bytes(), [9; 8]].concat();
+        let numbers = |n: &[u32]| n.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let nothing = [""; 0];
+        for (id, data, want) in [
+            (304, friend(FRIEND), &["friend 8"][..]),
+            (304, friend(0x0110_0001_0000_0000), &nothing),
+            // A group, and an account of another kind.
+            (304, friend(0x0170_0000_0000_0008), &nothing),
+            (304, friend(0x0110_0002_0000_0008), &nothing),
+            (304, friend(FRIEND)[..15].to_vec(), &["friends"]),
+            (304, [friend(FRIEND), vec![0]].concat(), &["friends"]),
+            (304, vec![], &["friends"]),
+            (1010019, vec![9; 16], &["friends"]),
+            (1010019, vec![], &["friends"]),
+            (1160001, vec![9; 4], &["link"]),
+            (1160001, vec![], &["link"]),
+            (1020071, numbers(&[5, 1]), &["news"]),
+            (1020071, numbers(&[5, 0]), &nothing),
+            (1020071, numbers(&[1, 1, 1]), &nothing),
+            (1020071, vec![1; 7], &nothing),
+            (1020071, vec![], &nothing),
+            (1020060, numbers(&[1, 0, 0]), &["news"]),
+            (1020060, numbers(&[0, 1, 0]), &["news"]),
+            (1020060, numbers(&[0, 0, 1]), &["news"]),
+            (1020060, numbers(&[0, 0, 0]), &nothing),
+            (1020060, numbers(&[1, 1]), &nothing),
+            (1020060, vec![1; 13], &nothing),
+            (1020060, vec![], &nothing),
+            // Would carry a token for web pages.
+            (1020042, vec![1; 1025], &nothing),
+        ] {
+            let (_test, mut core) = running(Setup::good());
+            let len = data.len();
+            world(|w| w.callbacks = [(id, data)].into());
+            let mut seen = Vec::new();
+            core.step(&mut |e| {
+                seen.push(match e {
+                    CoreEvent::FriendChanged(id) => format!("friend {id}"),
+                    CoreEvent::FriendsChanged => "friends".to_owned(),
+                    CoreEvent::LinkMessage => "link".to_owned(),
+                    CoreEvent::News => "news".to_owned(),
+                    _ => panic!("another event"),
+                });
+            })
+            .unwrap();
+            assert_eq!(seen, want, "{id} with {len} bytes");
+        }
+    }
+
+    #[test]
+    fn a_payload_without_data_is_not_read() {
+        for (id, len, some) in [(304, 16, true), (1020060, 12, false), (1020071, 8, false)] {
+            let msg = CallbackMsg {
+                user: USER,
+                id,
+                data: std::ptr::null(),
+                len,
+            };
+            // SAFETY: no data.
+            assert_eq!(unsafe { msg.event() }.is_some(), some, "{id}");
+        }
+    }
+
+    #[test]
+    fn social_reach_needs_every_method_in_the_known_form() {
+        // Also with the gate for the link open, which only a live test can do.
+        let check = |setup: Setup, want: SocialReach, what: &str| {
+            let (_test, mut core) = running(setup);
+            let shut = match want {
+                SocialReach::Full => SocialReach::Read,
+                want => want,
+            };
+            assert_eq!(core.social_reach().code(), shut.code(), "{what}");
+            assert_eq!(core.social_can(), 0);
+            core.social.open_link();
+            assert_eq!(core.social_reach().code(), want.code(), "{what}");
+            assert_eq!(core.social_can(), 0);
+            // Not a reason to refuse anything else.
+            assert!(core.can_sign_in() && core.reach() != Reach::None);
+            calls();
+            assert!(core.friends(&mut Vec::new()).is_err() && core.link_open().is_err());
+            assert_eq!(calls(), [""; 0], "{what}");
+        };
+        let tested = || Setup {
+            tested: true,
+            ..Setup::good()
+        };
+        check(tested(), SocialReach::Full, "a listed build");
+        check(Setup::good(), SocialReach::Read, "another build");
+        for which in 0..3 {
+            let less = match which {
+                0 => SocialReach::None,
+                _ => SocialReach::Read,
+            };
+            let mut setup = tested();
+            setup.social[which].0 = "IClientOtherMap";
+            check(setup, less, "another class");
+            for i in 0..tested().social[which].1.len() {
+                let mut setup = tested();
+                let method = &mut setup.social[which].1[i];
+                let name = std::mem::replace(&mut method.0, "Renamed");
+                check(setup, less, name);
+                for mark in 0..2 {
+                    let mut setup = tested();
+                    setup.social[which].1[i].1[mark] ^= 1;
+                    check(setup, less, name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_listed_build_is_asked_for_the_connection() {
+        for (tested, want) in [
+            (false, &["get friends"][..]),
+            (true, &["get friends", "get link", "get requests"]),
+        ] {
+            let (core, _test) = Setup {
+                tested,
+                ..Setup::good()
+            }
+            .start();
+            assert_eq!(calls()[5..], *want);
+            // Before the image goes.
+            assert!(core.is_ok());
+            drop(core);
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    #[test]
+    fn a_live_test_opens_only_its_own_gates() {
+        use fasteam_ipc::{MAY_ANNOUNCE, MAY_SAY};
+        let (_test, mut core) = running(Setup {
+            tested: true,
+            ..Setup::good()
+        });
+        for (test, can) in [
+            (SocialTest::Link, 0),
+            (SocialTest::State, MAY_ANNOUNCE),
+            (SocialTest::Chat, MAY_ANNOUNCE | MAY_SAY),
+        ] {
+            core.social_test(test);
+            assert!(core.social_reach() == SocialReach::Full);
+            assert_eq!(core.social_can(), can);
+        }
     }
 
     #[test]

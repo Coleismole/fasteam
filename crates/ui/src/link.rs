@@ -190,6 +190,13 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
             }
             Event::Library(Box::new(table.finish(unknown, utc_offset_min)))
         }
+        HostMsg::Social(_)
+        | HostMsg::FriendRows { .. }
+        | HostMsg::Friend(_)
+        | HostMsg::Unread(_)
+        | HostMsg::Chat { .. }
+        | HostMsg::Said { .. }
+        | HostMsg::Show(_) => return Some(Taken::Part),
     }))
 }
 

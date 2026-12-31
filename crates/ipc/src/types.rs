@@ -1,6 +1,9 @@
 use std::fmt;
 
-use crate::{Act, AppInfo, Downloads, Folder, Secret, Watch, Why};
+use crate::{
+    Act, AppInfo, Downloads, Folder, Line, Look, Own, Page, SayWhy, Secret, Show, Social, Watch,
+    Why,
+};
 
 /// A byte-sized enum with a fixed log code per variant.
 macro_rules! wire_enum {
@@ -72,6 +75,8 @@ wire_enum!(
         NotNow = 1 => "not-now",
         // A game is being uninstalled.
         Busy = 2 => "busy",
+        // A payment page is open.
+        Payment = 3 => "payment",
     }
 );
 
@@ -249,7 +254,7 @@ impl fmt::Debug for AuthView {
 }
 
 /// Host to window.
-#[derive(Clone, PartialEq)]
+#[derive(PartialEq)]
 pub enum HostMsg {
     Hello {
         proto: u16,
@@ -287,6 +292,34 @@ pub enum HostMsg {
         why: Why,
         code: u8,
     },
+    /// This and `Unread` are complete pictures.
+    Social(Social),
+    /// Packed rows, see `friend_rows`. The host normally sends them as part of a `FriendList`.
+    FriendRows {
+        /// The `ROWS_` bits.
+        flags: u8,
+        rows: Secret,
+    },
+    /// One row, made by `pack_friend`. It takes the place of the row with the same id.
+    Friend(Secret),
+    /// Friends, and how many messages of each are unread.
+    Unread(Vec<(u32, u16)>),
+    /// Lines of one chat. `chat_load` makes them from lines of any length.
+    Chat {
+        friend: u32,
+        /// The `CHAT_` bits.
+        flags: u8,
+        lines: Vec<Line>,
+    },
+    /// The answer to one `Say`.
+    Said {
+        request: u32,
+        friend: u32,
+        why: SayWhy,
+        /// EResult, 0 if none.
+        code: i32,
+    },
+    Show(Show),
 }
 
 /// Window to host.
@@ -322,9 +355,32 @@ pub enum UiMsg {
         /// The folder index for `Install`, kbit/s for `Limit`, otherwise 0.
         arg: u32,
     },
+    Look(Look),
+    Own(Own),
+    /// Only after a click or a key of the user, once for each.
+    Say {
+        request: u32,
+        friend: u32,
+        /// 1 to 2,000 bytes.
+        text: Secret,
+    },
+    /// The user has seen the newest line of this chat.
+    Seen {
+        friend: u32,
+    },
+    /// Asks for lines before the oldest one.
+    Older {
+        friend: u32,
+    },
+    Web {
+        page: Page,
+        /// An app or a friend, 0 for a page that needs neither.
+        id: u32,
+    },
 }
 
-/// The variant name only: messages carry sign-in data and the list of games.
+/// The variant name only: messages carry sign-in data, the list of games and private
+/// texts.
 impl fmt::Debug for HostMsg {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -343,6 +399,13 @@ impl fmt::Debug for HostMsg {
             HostMsg::App(_) => "App",
             HostMsg::RowState { .. } => "RowState",
             HostMsg::Done { .. } => "Done",
+            HostMsg::Social(_) => "Social",
+            HostMsg::FriendRows { .. } => "FriendRows",
+            HostMsg::Friend(_) => "Friend",
+            HostMsg::Unread(_) => "Unread",
+            HostMsg::Chat { .. } => "Chat",
+            HostMsg::Said { .. } => "Said",
+            HostMsg::Show(_) => "Show",
         })
     }
 }
@@ -362,6 +425,12 @@ impl fmt::Debug for UiMsg {
             UiMsg::UseSaved => "UseSaved",
             UiMsg::Watch(_) => "Watch",
             UiMsg::Change { .. } => "Change",
+            UiMsg::Look(_) => "Look",
+            UiMsg::Own(_) => "Own",
+            UiMsg::Say { .. } => "Say",
+            UiMsg::Seen { .. } => "Seen",
+            UiMsg::Older { .. } => "Older",
+            UiMsg::Web { .. } => "Web",
         })
     }
 }

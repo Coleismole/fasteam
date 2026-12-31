@@ -3,7 +3,7 @@ use std::io::{self, Cursor, ErrorKind, Read, Write};
 use fasteam_ipc::*;
 
 const HELLO_GOLDEN: [u8; 15] = [
-    0x0B, 0x00, 0x01, 0x00, 0x03, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
+    0x0B, 0x00, 0x01, 0x00, 0x04, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
 ];
 const STATE_GOLDEN: [u8; 12] = [
     0x08, 0x00, 0x02, 0x00, 0x03, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00,
@@ -57,7 +57,7 @@ fn host_messages() -> Vec<HostMsg> {
             ..start
         })
     }));
-    all.extend((0..3).map(|v| HostMsg::Denied(Denial::from_u8(v).unwrap())));
+    all.extend((0..4).map(|v| HostMsg::Denied(Denial::from_u8(v).unwrap())));
     all.extend((0..3).map(|v| HostMsg::Bye(ByeReason::from_u8(v).unwrap())));
     all.extend((0..9).map(|v| {
         HostMsg::Auth(AuthView {
@@ -86,7 +86,65 @@ fn host_messages() -> Vec<HostMsg> {
     });
     all.extend((0..3).map(|v| HostMsg::LibNone(LibGap::from_u8(v).unwrap())));
     all.extend(content_messages());
+    all.extend(social_messages());
     all
+}
+
+/// The enums are run through value by value in `social.rs`.
+fn social_messages() -> Vec<HostMsg> {
+    let text = "\u{20ac}".repeat(128);
+    let row = |id, name| {
+        pack_friend(&FriendRow {
+            id,
+            relation: Relation::Friend,
+            mood: Mood::Online,
+            app: 0,
+            avatar: [7; 20],
+            name,
+            nick: name,
+            game: name,
+        })
+    };
+    let two = [row(10, "Ab").as_bytes(), row(u32::MAX, &text).as_bytes()].concat();
+    let rows = |flags, rows| HostMsg::FriendRows {
+        flags,
+        rows: Secret::from_vec(rows),
+    };
+    let line = |text: &str| Line {
+        time: 256,
+        ordinal: 1,
+        from_me: true,
+        kind: LineKind::Text,
+        goes_on: false,
+        text: Secret::from_vec(text.into()),
+    };
+    let chat = |lines| HostMsg::Chat {
+        friend: 10,
+        flags: CHAT_RESET | CHAT_COMPLETE,
+        lines,
+    };
+    vec![
+        HostMsg::Social(Social::START),
+        rows(ROWS_FIRST, two),
+        rows(ROWS_FIRST | ROWS_LAST, vec![]),
+        rows(ROWS_FIRST | ROWS_LAST | ROWS_NO_LIST, vec![]),
+        HostMsg::Friend(row(10, "")),
+        HostMsg::Friend(row(10, &text)),
+        HostMsg::Unread(vec![]),
+        HostMsg::Unread(vec![(u32::MAX, 999); 255]),
+        chat(vec![]),
+        chat(vec![line("Hi"), line("")]),
+        chat(vec![line(&"x".repeat(4077))]),
+        HostMsg::Said {
+            request: u32::MAX,
+            friend: 10,
+            why: SayWhy::Failed,
+            code: -2,
+        },
+        HostMsg::Show(Show::Friends),
+        HostMsg::Show(Show::Chat(10)),
+        HostMsg::Show(Show::Game(u32::MAX)),
+    ]
 }
 
 fn content_messages() -> Vec<HostMsg> {
@@ -283,7 +341,31 @@ fn ui_messages() -> Vec<UiMsg> {
         change(Act::Limit, 0, 0),
         change(Act::Limit, 0, 100_000_000),
         change(Act::Limit, 0, LIMIT_OF_STEAM),
+        UiMsg::Look(Look::Nothing),
+        UiMsg::Look(Look::Friends),
+        UiMsg::Look(Look::Chat(u32::MAX)),
+        UiMsg::Own(Own::State(Presence::Offline)),
+        UiMsg::Own(Own::Notices(Notify::Off)),
+        UiMsg::Own(Own::KeepWeb(true)),
+        say("\u{e9}"),
+        say(&"x".repeat(2000)),
+        UiMsg::Seen { friend: 10 },
+        UiMsg::Older { friend: 10 },
+        web_page(Page::Store, 0),
+        web_page(Page::Profile, u32::MAX),
     ]
+}
+
+fn say(text: &str) -> UiMsg {
+    UiMsg::Say {
+        request: 7,
+        friend: 10,
+        text: Secret::from_vec(text.into()),
+    }
+}
+
+fn web_page(page: Page, id: u32) -> UiMsg {
+    UiMsg::Web { page, id }
 }
 
 fn host_bytes(m: &HostMsg) -> Vec<u8> {
@@ -372,7 +454,7 @@ fn every_message_round_trips() {
 #[test]
 fn golden_vectors() {
     let hello = HostMsg::Hello {
-        proto: 3,
+        proto: 4,
         build: 0x1122_3344_5566_7788,
         mock: true,
     };
@@ -753,13 +835,52 @@ fn debug_shows_no_content() {
     let mut row = ROWS_GOLDEN[4..].to_vec();
     row[18] = 4; // length of the name
     row.splice(20..22, *b"GAME");
+    let friend = pack_friend(&FriendRow {
+        id: 98765,
+        relation: Relation::Friend,
+        mood: Mood::Online,
+        app: 0,
+        avatar: [0; 20],
+        name: marks[0],
+        nick: marks[1],
+        game: marks[5],
+    });
+    let line = Line {
+        time: 0,
+        ordinal: 0,
+        from_me: true,
+        kind: LineKind::Text,
+        goes_on: false,
+        text: Secret::from_vec(marks[1].into()),
+    };
     let texts = [
+        format!("{:?}", say(marks[1])),
+        format!("{:?}", HostMsg::Friend(friend)),
+        format!(
+            "{:?}",
+            HostMsg::Chat {
+                friend: 98765,
+                flags: 0,
+                lines: vec![line],
+            }
+        ),
         format!("{:?}", HostMsg::Auth(view)),
         format!("{:?}", HostMsg::Rows(row)),
         format!("{:?}", password(marks[0], marks[1])),
         format!("{:?}", code(CodeKind::App, marks[2])),
     ];
-    assert_eq!(texts, ["Auth", "Rows", "StartPassword", "GuardCode"]);
+    assert_eq!(
+        texts,
+        [
+            "Say",
+            "Friend",
+            "Chat",
+            "Auth",
+            "Rows",
+            "StartPassword",
+            "GuardCode"
+        ]
+    );
 
     for msg in host_messages() {
         let text = format!("{msg:?}");
@@ -810,10 +931,12 @@ fn random_buffers_never_panic() {
     };
     let kinds = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
-        0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B,
+        0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x10, 0x11, 0x11, 0x12,
+        0x13, 0x14, 0x14, 0x15, 0x16, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91,
     ];
     let lengths = [
-        11, 8, 0, 1, 1, 17, 0, 20, 10, 1, 12, 1, 24, 5, 10, 10, 0, 0, 0, 4, 7, 4, 0, 0, 5, 13,
+        11, 8, 0, 1, 1, 17, 0, 20, 10, 1, 12, 1, 24, 5, 10, 10, 0, 0, 0, 4, 7, 4, 0, 0, 5, 13, 10,
+        1, 34, 33, 7, 6, 19, 13, 5, 5, 2, 11, 4, 4, 5,
     ];
     let mut decoded = 0;
 
@@ -850,9 +973,11 @@ fn bad_lengths_are_rejected() {
             if usize::from(len) == good.len() - 4 {
                 continue;
             }
-            // Fewer or more rows are valid, too. `rows_cut_at_every_byte_are_malformed` covers
-            // the lengths in between.
-            if good[2] == 0x08 && (20..=4096).contains(&len) {
+            // Fewer or more rows are valid, too. Tests of their own cut the two kinds of rows at
+            // every byte.
+            if good[2] == 0x08 && (20..=4096).contains(&len)
+                || good[2] == 0x11 && (1..=4096).contains(&len)
+            {
                 continue;
             }
             // Enough bytes follow, so only the length itself can be the reason.
@@ -889,10 +1014,10 @@ fn unknown_kinds_and_the_wrong_direction_are_rejected() {
         for len in [0, 1, 4, 5, 7, 8, 10, 11, 12, 13, 17, 20, 24] {
             let mut frame = vec![len, 0, kind, 0];
             frame.resize(4 + usize::from(len), 0);
-            if !(0x01..=0x0F).contains(&kind) {
+            if !(0x01..=0x16).contains(&kind) {
                 assert!(host_rejects(&frame), "host kind {kind:#x}");
             }
-            if !(0x81..=0x8B).contains(&kind) {
+            if !(0x81..=0x91).contains(&kind) {
                 assert!(ui_rejects(&frame), "ui kind {kind:#x}");
             }
         }
@@ -923,7 +1048,7 @@ fn bad_enum_values_and_bools_are_rejected() {
         (&state, 8, 3),
         (&state, 9, 4),
         (&hello, 14, 2),
-        (&denied, 4, 3),
+        (&denied, 4, 4),
         (&bye, 4, 3),
         (&auth, 8, 9),   // stage
         (&auth, 9, 22),  // note

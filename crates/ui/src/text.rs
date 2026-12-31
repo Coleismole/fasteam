@@ -89,6 +89,7 @@ pub fn denied(denial: Denial) -> &'static str {
         Denial::GamesRunning => "A game is running. Close it first, then try again.",
         Denial::NotNow => "That is not possible right now.",
         Denial::Busy => "A game is being uninstalled. Wait until it has finished.",
+        Denial::Payment => "A payment page is open. Finish or close it first.",
     }
 }
 

@@ -27,6 +27,7 @@ static LOG: Mutex<Option<LogFile>> = Mutex::new(None);
 pub enum Proc {
     Host,
     Ui,
+    Web,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,7 @@ fn open_in(dir: &Path, proc: Proc) -> Option<LogFile> {
     let name = match proc {
         Proc::Host => "host.log",
         Proc::Ui => "ui.log",
+        Proc::Web => "web.log",
     };
     LogFile::open(dir.join(name), FILE_LIMIT)
 }

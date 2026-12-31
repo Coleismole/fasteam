@@ -1259,6 +1259,10 @@ impl CoreThread {
                 seen.downloads.begun |= begins(old, state);
             }
             CoreEvent::Transfers { on } => seen.downloads.begun |= on,
+            CoreEvent::FriendChanged(_)
+            | CoreEvent::FriendsChanged
+            | CoreEvent::LinkMessage
+            | CoreEvent::News => {}
         })?;
         #[cfg(feature = "attended")]
         self.content.stepped(start.elapsed(), &seen);

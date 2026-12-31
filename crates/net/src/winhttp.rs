@@ -328,7 +328,7 @@ mod tests {
 
     #[test]
     fn requests_go_to_the_fixed_host_over_https_with_the_path_unchanged() {
-        for site in [crate::Site::Api, crate::Site::Covers] {
+        for site in [crate::Site::Api, crate::Site::Covers, crate::Site::Avatars] {
             let connection = Connection::new(site.host(), true).unwrap();
             for path in ["/", "/a/B_c-d.jpg?t=1&x=%2B%2F%3D", "//example.com/x"] {
                 let request = connection.request("GET", path.as_bytes()).unwrap();

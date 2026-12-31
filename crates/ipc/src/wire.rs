@@ -7,9 +7,12 @@ use std::ops::RangeInclusive;
 
 use crate::content::{change_ok, cut_path, ALL_CAN};
 use crate::library::{rows, ROW_FIXED, STATE_FLAGS};
+use crate::social::{line_head, next_line, ALL_CHAT, CHAT_FIXED, FRIEND_FIXED, MAX_FRIEND};
+use crate::web::read_page;
 use crate::{
-    Act, AppInfo, AuthView, ByeReason, CodeKind, Denial, Downloads, Entry, Folder, HostMsg, LibGap,
-    Note, Part, Reach, Run, Secret, Snapshot, Stage, Step, UiMsg, Watch, Why, WAY_APP_CODE,
+    friend_rows, Act, AppInfo, AuthView, ByeReason, CodeKind, Denial, Downloads, Entry, Folder,
+    HostMsg, LibGap, Look, Note, Own, Part, Reach, Run, SayWhy, Secret, Show, Snapshot, Social,
+    Stage, Step, UiMsg, Watch, Why, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST, WAY_APP_CODE,
     WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
 };
 
@@ -32,6 +35,13 @@ const HOST_FOLDERS: u8 = 0x0C;
 const HOST_APP: u8 = 0x0D;
 const HOST_ROW_STATE: u8 = 0x0E;
 const HOST_DONE: u8 = 0x0F;
+const HOST_SOCIAL: u8 = 0x10;
+pub(crate) const HOST_FRIEND_ROWS: u8 = 0x11;
+const HOST_FRIEND: u8 = 0x12;
+const HOST_UNREAD: u8 = 0x13;
+pub(crate) const HOST_CHAT: u8 = 0x14;
+const HOST_SAID: u8 = 0x15;
+const HOST_SHOW: u8 = 0x16;
 const UI_HELLO: u8 = 0x81;
 const UI_RESUME: u8 = 0x82;
 const UI_QUIT: u8 = 0x83;
@@ -43,6 +53,12 @@ const UI_SIGN_OUT: u8 = 0x88;
 const UI_USE_SAVED: u8 = 0x89;
 const UI_WATCH: u8 = 0x8A;
 const UI_CHANGE: u8 = 0x8B;
+const UI_LOOK: u8 = 0x8C;
+const UI_OWN: u8 = 0x8D;
+const UI_SAY: u8 = 0x8E;
+const UI_SEEN: u8 = 0x8F;
+const UI_OLDER: u8 = 0x90;
+const UI_WEB: u8 = 0x91;
 
 // Longest texts in bytes.
 const MAX_URL: usize = 200;
@@ -58,6 +74,11 @@ const ENTRY: usize = 25;
 const MAX_FOLDERS: usize = 26;
 /// A folder without its path.
 const FOLDER_FIXED: usize = 20;
+
+const MAX_SAY: usize = 2000;
+/// Friends with unread messages, and messages of one of them.
+const MAX_UNREAD: usize = 255;
+const MAX_UNREAD_EACH: u16 = 999;
 
 const ALL_WAYS: u8 = WAY_EMAIL_CODE | WAY_APP_CODE | WAY_PHONE | WAY_EMAIL_LINK;
 
@@ -81,20 +102,12 @@ impl std::error::Error for ReadError {}
 
 /// `InvalidInput` for a message that breaks a limit of the format. Nothing is written then.
 pub fn write_host<W: Write>(w: &mut W, m: &HostMsg) -> io::Result<()> {
-    let mut frame = Frame::new();
-    encode_host(&mut frame, m)
-        .and_then(|()| frame.sendable(host_body_len, decode_host))
-        .ok_or(ErrorKind::InvalidInput)?;
-    frame.send(w)
+    write_message(w, |f| encode_host(f, m), host_body_len, decode_host)
 }
 
 /// `InvalidInput` for a message that breaks a limit of the format. Nothing is written then.
 pub fn write_ui<W: Write>(w: &mut W, m: &UiMsg) -> io::Result<()> {
-    let mut frame = Frame::new();
-    encode_ui(&mut frame, m)
-        .and_then(|()| frame.sendable(ui_body_len, decode_ui))
-        .ok_or(ErrorKind::InvalidInput)?;
-    frame.send(w)
+    write_message(w, |f| encode_ui(f, m), ui_body_len, decode_ui)
 }
 
 /// `Ok(None)` only on EOF at a frame boundary. EOF inside a frame is `Protocol`.
@@ -122,7 +135,13 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         HOST_DOWNLOADS => Some(12..=12 + MAX_ENTRIES * ENTRY),
         HOST_FOLDERS => Some(1..=1 + MAX_FOLDERS * (FOLDER_FIXED + MAX_FOLDER_PATH)),
         HOST_APP => Some(24..=24 + MAX_APP_PATH),
-        HOST_ROW_STATE => Some(5..=5),
+        HOST_ROW_STATE | HOST_SHOW => Some(5..=5),
+        HOST_SOCIAL => Some(10..=10),
+        HOST_FRIEND_ROWS => Some(1..=MAX_BODY),
+        HOST_FRIEND => Some(FRIEND_FIXED..=MAX_FRIEND),
+        HOST_UNREAD => Some(1..=1 + MAX_UNREAD * 6),
+        HOST_CHAT => Some(CHAT_FIXED..=MAX_BODY),
+        HOST_SAID => Some(13..=13),
         _ => None,
     }
 }
@@ -133,8 +152,10 @@ fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         UI_RESUME | UI_QUIT | UI_START_QR | UI_SIGN_OUT | UI_USE_SAVED => Some(0..=0),
         UI_START_PASSWORD => Some(4..=2 + MAX_ACCOUNT + MAX_PASSWORD),
         UI_GUARD_CODE => Some(7..=6 + MAX_CODE),
-        UI_CANCEL_SIGN_IN => Some(4..=4),
-        UI_WATCH => Some(5..=5),
+        UI_CANCEL_SIGN_IN | UI_SEEN | UI_OLDER => Some(4..=4),
+        UI_WATCH | UI_LOOK | UI_WEB => Some(5..=5),
+        UI_OWN => Some(2..=2),
+        UI_SAY => Some(11..=10 + MAX_SAY),
         UI_CHANGE => Some(13..=13),
         _ => None,
     }
@@ -244,6 +265,57 @@ fn encode_host(f: &mut Frame, m: &HostMsg) -> Option<()> {
             f.put(&app.to_le_bytes())?;
             f.put(&[*why as u8, *code])
         }
+        HostMsg::Social(social) => {
+            f.kind(HOST_SOCIAL);
+            f.put(&social.to_bytes())
+        }
+        HostMsg::FriendRows { flags, rows } => {
+            f.kind(HOST_FRIEND_ROWS);
+            f.put(&[*flags])?;
+            f.put(rows.as_bytes())
+        }
+        HostMsg::Friend(row) => {
+            f.kind(HOST_FRIEND);
+            f.put(row.as_bytes())
+        }
+        HostMsg::Unread(friends) => {
+            f.kind(HOST_UNREAD);
+            f.put(&[u8::try_from(friends.len()).ok()?])?;
+            friends.iter().try_for_each(|(friend, count)| {
+                f.put(&friend.to_le_bytes())?;
+                f.put(&count.to_le_bytes())
+            })
+        }
+        HostMsg::Chat {
+            friend,
+            flags,
+            lines,
+        } => {
+            f.kind(HOST_CHAT);
+            f.put(&friend.to_le_bytes())?;
+            f.put(&[*flags, u8::try_from(lines.len()).ok()?])?;
+            lines.iter().try_for_each(|line| {
+                let text = line.text.as_bytes();
+                f.put(&line_head(line, line.goes_on, text.len())?)?;
+                f.put(text)
+            })
+        }
+        HostMsg::Said {
+            request,
+            friend,
+            why,
+            code,
+        } => {
+            f.kind(HOST_SAID);
+            f.put(&request.to_le_bytes())?;
+            f.put(&friend.to_le_bytes())?;
+            f.put(&[*why as u8])?;
+            f.put(&code.to_le_bytes())
+        }
+        HostMsg::Show(show) => {
+            f.kind(HOST_SHOW);
+            f.put_pair(show.parts())
+        }
     }
 }
 
@@ -280,13 +352,11 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
         UiMsg::UseSaved => f.kind(UI_USE_SAVED),
         UiMsg::Watch(watch) => {
             f.kind(UI_WATCH);
-            let (what, app) = match *watch {
+            f.put_pair(match *watch {
                 Watch::Nothing => (0, 0),
                 Watch::Downloads => (1, 0),
                 Watch::App(app) => (2, app),
-            };
-            f.put(&[what])?;
-            f.put(&app.to_le_bytes())
+            })
         }
         UiMsg::Change {
             request,
@@ -299,6 +369,38 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
             f.put(&[*act as u8])?;
             f.put(&app.to_le_bytes())?;
             f.put(&arg.to_le_bytes())
+        }
+        UiMsg::Look(look) => {
+            f.kind(UI_LOOK);
+            f.put_pair(look.parts())
+        }
+        UiMsg::Own(own) => {
+            f.kind(UI_OWN);
+            f.put(&own.to_bytes())
+        }
+        UiMsg::Say {
+            request,
+            friend,
+            text,
+        } => {
+            f.kind(UI_SAY);
+            let text = text.as_bytes();
+            f.put(&request.to_le_bytes())?;
+            f.put(&friend.to_le_bytes())?;
+            f.put(&u16::try_from(text.len()).ok()?.to_le_bytes())?;
+            f.put(text)
+        }
+        UiMsg::Seen { friend } => {
+            f.kind(UI_SEEN);
+            f.put(&friend.to_le_bytes())
+        }
+        UiMsg::Older { friend } => {
+            f.kind(UI_OLDER);
+            f.put(&friend.to_le_bytes())
+        }
+        UiMsg::Web { page, id } => {
+            f.kind(UI_WEB);
+            f.put_pair((*page as u8, *id))
         }
     }
 }
@@ -386,6 +488,42 @@ fn decode_host(kind: u8, body: &[u8]) -> Option<HostMsg> {
             why: Why::from_u8(f.u8()?)?,
             code: f.u8()?,
         },
+        HOST_SOCIAL => HostMsg::Social(Social::read(&mut f)?),
+        HOST_FRIEND_ROWS => {
+            const NO_LIST: u8 = ROWS_FIRST | ROWS_LAST | ROWS_NO_LIST;
+            let flags = f.bits(NO_LIST)?;
+            let rows = f.0;
+            if flags & ROWS_NO_LIST != 0 && (flags != NO_LIST || !rows.is_empty()) {
+                return None;
+            }
+            // As for `Rows`: the window takes them apart itself.
+            let _ = friend_rows(rows)?;
+            let rows = Secret::from_vec(rows.to_vec());
+            return Some(HostMsg::FriendRows { flags, rows });
+        }
+        HOST_FRIEND => {
+            let one = friend_rows(body)?.count() == 1;
+            return one.then(|| HostMsg::Friend(Secret::from_vec(body.to_vec())));
+        }
+        HOST_UNREAD => HostMsg::Unread(f.list(MAX_UNREAD, |f| {
+            let friend = f.friend()?;
+            let count = f.u16()?;
+            (1..=MAX_UNREAD_EACH)
+                .contains(&count)
+                .then_some((friend, count))
+        })?),
+        HOST_CHAT => HostMsg::Chat {
+            friend: f.friend()?,
+            flags: f.bits(ALL_CHAT)?,
+            lines: f.list(u8::MAX.into(), next_line)?,
+        },
+        HOST_SAID => HostMsg::Said {
+            request: f.u32()?,
+            friend: f.friend()?,
+            why: SayWhy::from_u8(f.u8()?)?,
+            code: f.i32()?,
+        },
+        HOST_SHOW => HostMsg::Show(Show::read(&mut f)?),
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -430,6 +568,28 @@ fn decode_ui(kind: u8, body: &[u8]) -> Option<UiMsg> {
                 arg,
             })?
         }
+        UI_LOOK => UiMsg::Look(Look::read(&mut f)?),
+        UI_OWN => UiMsg::Own(Own::read(&mut f)?),
+        UI_SAY => UiMsg::Say {
+            request: f.u32()?,
+            friend: f.friend()?,
+            text: {
+                let len = usize::from(f.u16()?);
+                (1..=MAX_SAY)
+                    .contains(&len)
+                    .then(|| f.plain_text(len).map(secret))??
+            },
+        },
+        UI_SEEN => UiMsg::Seen {
+            friend: f.friend()?,
+        },
+        UI_OLDER => UiMsg::Older {
+            friend: f.friend()?,
+        },
+        UI_WEB => {
+            let (page, id) = read_page(&mut f)?;
+            UiMsg::Web { page, id }
+        }
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -448,7 +608,7 @@ fn is_code(code: &str) -> bool {
 pub(crate) struct Fields<'a>(pub &'a [u8]);
 
 impl<'a> Fields<'a> {
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+    pub fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
         let (first, rest) = self.0.split_first_chunk()?;
         self.0 = rest;
         Some(*first)
@@ -458,7 +618,7 @@ impl<'a> Fields<'a> {
         self.array().map(u8::from_le_bytes)
     }
 
-    fn u16(&mut self) -> Option<u16> {
+    pub fn u16(&mut self) -> Option<u16> {
         self.array().map(u16::from_le_bytes)
     }
 
@@ -474,11 +634,11 @@ impl<'a> Fields<'a> {
         self.array().map(i32::from_le_bytes)
     }
 
-    fn u64(&mut self) -> Option<u64> {
+    pub fn u64(&mut self) -> Option<u64> {
         self.array().map(u64::from_le_bytes)
     }
 
-    fn bool(&mut self) -> Option<bool> {
+    pub fn bool(&mut self) -> Option<bool> {
         match self.u8()? {
             0 => Some(false),
             1 => Some(true),
@@ -503,6 +663,16 @@ impl<'a> Fields<'a> {
         str::from_utf8(text).ok()
     }
 
+    /// As `text`, and without a NUL.
+    pub fn plain_text(&mut self, len: usize) -> Option<&'a str> {
+        self.text(len).filter(|text| !text.contains('\0'))
+    }
+
+    /// An account id. 0 is nobody.
+    pub fn friend(&mut self) -> Option<u32> {
+        self.u32().filter(|&id| id != 0)
+    }
+
     /// A length byte, then that many bytes of UTF-8.
     fn str8(&mut self, allowed: RangeInclusive<usize>) -> Option<&'a str> {
         let len = usize::from(self.u8()?);
@@ -516,8 +686,9 @@ pub(crate) fn header(kind: u8, len: usize) -> [u8; HEADER] {
     [lo, hi, kind, 0]
 }
 
-/// Buffer for one frame. Always overwritten afterwards, because it may hold a password or a code.
-struct Frame {
+/// Buffer for one frame. Always overwritten afterwards, because it may hold a password or a
+/// private text.
+pub(crate) struct Frame {
     bytes: [u8; HEADER + MAX_BODY],
     /// Header and body.
     len: usize,
@@ -532,16 +703,22 @@ impl Frame {
     }
 
     /// Always `Some`, so that it can end a match arm for a message without a body.
-    fn kind(&mut self, kind: u8) -> Option<()> {
+    pub fn kind(&mut self, kind: u8) -> Option<()> {
         self.bytes[2] = kind;
         Some(())
     }
 
-    fn put(&mut self, bytes: &[u8]) -> Option<()> {
+    pub fn put(&mut self, bytes: &[u8]) -> Option<()> {
         let end = self.len + bytes.len();
         self.bytes.get_mut(self.len..end)?.copy_from_slice(bytes);
         self.len = end;
         Some(())
+    }
+
+    /// What is meant, and the number that belongs to it.
+    pub fn put_pair(&mut self, (what, id): (u8, u32)) -> Option<()> {
+        self.put(&[what])?;
+        self.put(&id.to_le_bytes())
     }
 
     fn put_str8(&mut self, text: &[u8]) -> Option<()> {
@@ -573,7 +750,20 @@ impl Drop for Frame {
     }
 }
 
-fn read_message<R: Read, M>(
+pub(crate) fn write_message<W: Write, M>(
+    w: &mut W,
+    encode: impl FnOnce(&mut Frame) -> Option<()>,
+    body_len: BodyLen,
+    decode: Decode<M>,
+) -> io::Result<()> {
+    let mut frame = Frame::new();
+    encode(&mut frame)
+        .and_then(|()| frame.sendable(body_len, decode))
+        .ok_or(ErrorKind::InvalidInput)?;
+    frame.send(w)
+}
+
+pub(crate) fn read_message<R: Read, M>(
     r: &mut R,
     body_len: BodyLen,
     decode: Decode<M>,

@@ -44,6 +44,8 @@ fn child() {
             log!(Warn, "tray.failed", retry = true);
             assert!(init(Proc::Ui, Some("mock-a1")));
             log!(Error, "link.lost");
+            assert!(init(Proc::Web, Some("mock-a1")));
+            log!(Info, "web.end");
         }
         "unwritable" => {
             assert!(!init(Proc::Host, None));
@@ -121,6 +123,10 @@ fn writes_to_the_right_files() {
     let ui = fs::read_to_string(dir.join(r"fasteam\mock-a1\logs\ui.log")).unwrap();
     let lines: Vec<_> = ui.lines().map(without_time).collect();
     assert_eq!(lines, ["ERROR link.lost"]);
+
+    let web = fs::read_to_string(dir.join(r"fasteam\mock-a1\logs\web.log")).unwrap();
+    let lines: Vec<_> = web.lines().map(without_time).collect();
+    assert_eq!(lines, ["INFO web.end"]);
 }
 
 #[test]

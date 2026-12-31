@@ -926,6 +926,12 @@ impl App {
                 app,
                 arg,
             }),
+            UiMsg::Look(_)
+            | UiMsg::Own(_)
+            | UiMsg::Say { .. }
+            | UiMsg::Seen { .. }
+            | UiMsg::Older { .. }
+            | UiMsg::Web { .. } => {}
         }
     }
 

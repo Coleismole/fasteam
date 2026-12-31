@@ -5,12 +5,15 @@ use crate::active_process::{ActiveProcess, Saved, Witness};
 use crate::guard::{Ask, Now};
 use crate::mock_apps::{mock_app, mock_app_id, MAX_APPS};
 use crate::mock_content::{MockContent, MockFail};
+use crate::mock_social::{
+    MockChat, MockLink, MockSocial, MockSocialReach, MAX_FRIENDS, MAX_UNREAD,
+};
 use crate::stock::Stock;
 use crate::{
-    Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Facts, InstallLock, Login, OpenError,
-    Order, Progress, Refusal, Site,
+    social, Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Facts, InstallLock, Login,
+    OpenError, Order, Progress, Refusal, Site,
 };
-use fasteam_ipc::{Act, Folder, Logon, Reach, Row, Trust};
+use fasteam_ipc::{Act, Folder, FriendRow, Logon, Presence, Reach, Row, Shown, SocialReach, Trust};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +39,12 @@ pub enum MockHang {
     Library,
     /// The one call inside `order`, after all checks.
     Content,
+    /// Reading the friends list.
+    Friends,
+    /// Opening the connection for messages.
+    Link,
+    /// Sending a text. It counts as sent.
+    Say,
 }
 
 /// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
@@ -111,6 +120,21 @@ pub struct MockSpec {
     pub uninstall_ms: u32,
     /// The host queues an update of `mock_app_id(9)` after the sign-in.
     pub job: bool,
+    pub social: MockSocialReach,
+    /// The host starts the web program with `--selftest`.
+    pub web_selftest: bool,
+    /// Number of friends and open requests.
+    pub friends: u32,
+    /// How many of them change their state per second.
+    pub friend_churn: u32,
+    pub chat: MockChat,
+    /// Time between new messages of the first friend, or 0 for none.
+    pub chat_every_ms: u32,
+    /// Unread messages of the first friend at the sign-in.
+    pub offline_msgs: u32,
+    pub link: MockLink,
+    /// The stored choice of the user, instead of the one in the file.
+    pub presence: Option<Presence>,
 }
 
 impl MockSpec {
@@ -148,6 +172,15 @@ impl MockSpec {
             dl_fail: MockFail::None,
             uninstall_ms: 200,
             job: false,
+            social: MockSocialReach::Full,
+            web_selftest: false,
+            friends: 0,
+            friend_churn: 0,
+            chat: MockChat::Ok,
+            chat_every_ms: 0,
+            offline_msgs: 0,
+            link: MockLink::Ok,
+            presence: None,
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -182,6 +215,9 @@ impl MockSpec {
                         "log-off" => MockHang::LogOff,
                         "library" => MockHang::Library,
                         "content" => MockHang::Content,
+                        "friends" => MockHang::Friends,
+                        "link" => MockHang::Link,
+                        "say" => MockHang::Say,
                         _ => return Err(()),
                     }
                 }
@@ -221,6 +257,54 @@ impl MockSpec {
                 }
                 "uninstall_ms" => spec.uninstall_ms = number(0, u32::MAX)?,
                 "job" => spec.job = number(0, 1)? == 1,
+                "social" => {
+                    spec.social = match value {
+                        "none" => MockSocialReach::None,
+                        "read" => MockSocialReach::Read,
+                        "link" => MockSocialReach::Link,
+                        "full" => MockSocialReach::Full,
+                        _ => return Err(()),
+                    }
+                }
+                "web" => {
+                    spec.web_selftest = match value {
+                        "window" => false,
+                        "selftest" => true,
+                        _ => return Err(()),
+                    }
+                }
+                "friends" => spec.friends = number(0, MAX_FRIENDS)?,
+                "friend_churn" => spec.friend_churn = number(0, 100_000)?,
+                "chat" => {
+                    spec.chat = match value {
+                        "ok" => MockChat::Ok,
+                        "limited" => MockChat::Limited,
+                        "not-friend" => MockChat::NotFriend,
+                        "fail" => MockChat::Fail,
+                        "silent" => MockChat::Silent,
+                        "changed" => MockChat::Changed,
+                        _ => return Err(()),
+                    }
+                }
+                "chat_every_ms" => spec.chat_every_ms = number(0, u32::MAX)?,
+                "offline_msgs" => spec.offline_msgs = number(0, MAX_UNREAD)?,
+                "link" => {
+                    spec.link = match value {
+                        "ok" => MockLink::Ok,
+                        "fail" => MockLink::Fail,
+                        "gap" => MockLink::Gap,
+                        _ => return Err(()),
+                    }
+                }
+                "presence" => {
+                    spec.presence = Some(match value {
+                        "unset" => Presence::Unset,
+                        "online" => Presence::Online,
+                        "invisible" => Presence::Invisible,
+                        "offline" => Presence::Offline,
+                        _ => return Err(()),
+                    })
+                }
                 _ => return Err(()),
             }
         }
@@ -234,6 +318,12 @@ impl MockSpec {
         } else {
             Err(())
         }
+    }
+
+    /// The folder of this instance, as the host uses it.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+        Some(base.join(format!("fasteam/mock-{}", self.id)))
     }
 }
 
@@ -322,6 +412,7 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
         logon: Logon::Out,
         logging_off: false,
         content: MockContent::new(spec),
+        social: MockSocial::new(spec),
         // Not zero, so that every page is really written.
         _ballast: std::hint::black_box(vec![1; spec.ballast_mb as usize * 1024 * 1024]),
         _spinner: (spec.spin_pct > 0).then(|| Spinner::start(spec.spin_pct)),
@@ -367,6 +458,7 @@ struct MockCore {
     logon: Logon,
     logging_off: bool,
     content: MockContent,
+    social: MockSocial,
     _ballast: Vec<u8>,
     _spinner: Option<Spinner>,
     _lock: InstallLock,
@@ -376,9 +468,9 @@ struct MockCore {
 
 impl MockCore {
     fn games(&self) -> u32 {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|base| PathBuf::from(base).join(format!("fasteam/mock-{}/games", self.spec.id)))
-            .and_then(|path| std::fs::read_to_string(path).ok())
+        self.spec
+            .folder()
+            .and_then(|folder| std::fs::read_to_string(folder.join("games")).ok())
             .and_then(|text| text.trim().parse().ok())
             .unwrap_or(self.spec.games)
     }
@@ -468,6 +560,7 @@ impl Core for MockCore {
             on(CoreEvent::Logon(logon));
         }
         self.content.step(logon, on);
+        self.social.step(logon == Logon::In, on);
         Ok(())
     }
 
@@ -479,6 +572,7 @@ impl Core for MockCore {
         if self.spec.hang == MockHang::LogOff {
             hang();
         }
+        self.social.signed_out();
         self.witness.look(&self.site.key);
         if !matches!(self.session, Session::Out) {
             self.session = Session::Leaving;
@@ -582,6 +676,57 @@ impl Core for MockCore {
         })
     }
 
+    fn social_reach(&self) -> SocialReach {
+        self.social.reach()
+    }
+
+    fn social_can(&self) -> u8 {
+        self.social.can()
+    }
+
+    fn friends(&mut self, out: &mut Vec<u32>) -> Result<Option<()>, CoreError> {
+        hang_if(self.spec.hang == MockHang::Friends);
+        self.social.friends(out)
+    }
+
+    fn friend(&mut self, id: u32, with: &mut dyn FnMut(&FriendRow)) -> Result<(), CoreError> {
+        self.social.friend(id, with)
+    }
+
+    fn link_open(&mut self) -> Result<bool, CoreError> {
+        let hang = self.spec.hang;
+        self.social.link_open(&|| hang_if(hang == MockHang::Link))
+    }
+
+    fn link_close(&mut self) {
+        self.social.link_close();
+    }
+
+    fn announce(&mut self, state: Shown, _first: bool) -> Result<bool, CoreError> {
+        self.social.announce(state)
+    }
+
+    fn ask(&mut self, ask: social::Ask) -> Result<Option<social::Ticket>, CoreError> {
+        let hang = self.spec.hang;
+        self.social.ask(ask, &|| hang_if(hang == MockHang::Say))
+    }
+
+    fn answer(&mut self, ticket: &social::Ticket) -> Result<Option<social::Reply>, CoreError> {
+        self.social.answer(ticket)
+    }
+
+    fn forget(&mut self, ticket: social::Ticket) {
+        self.social.forget(&ticket);
+    }
+
+    fn mark_read(&mut self, friend: u32, time: u32) -> Result<(), CoreError> {
+        self.social.mark_read(friend, time)
+    }
+
+    fn pushes(&mut self, on: &mut dyn FnMut(social::Push)) -> Result<(), CoreError> {
+        self.social.pushes(on)
+    }
+
     #[cfg(feature = "attended")]
     fn content_test(&mut self, app: Option<u32>, ours: bool) -> Result<bool, CoreError> {
         Ok(self.content.content_test(app, ours))
@@ -626,6 +771,12 @@ impl Core for MockCore {
             shut_down: true,
             user_restored,
         }
+    }
+}
+
+fn hang_if(yes: bool) {
+    if yes {
+        hang();
     }
 }
 
@@ -696,6 +847,10 @@ mod tests {
             (100, 800, MockFail::None)
         );
         assert_eq!((s.uninstall_ms, s.job), (200, false));
+        assert_eq!((s.social, s.link), (MockSocialReach::Full, MockLink::Ok));
+        assert_eq!((s.friends, s.friend_churn, s.offline_msgs), (0, 0, 0));
+        assert_eq!((s.chat, s.chat_every_ms), (MockChat::Ok, 0));
+        assert!(!s.web_selftest && s.presence.is_none());
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -707,7 +862,9 @@ mod tests {
              spin_pct=6,tick_ms=50,stock=Fake-2.exe,id=0z,signed_in=1,signin=wrong-once,\
              logon=84,logon_ms=7,kick=6,wipe_user=0,apps=20000,lib=slow,churn=1,\
              log_off_ms=8,hang=log-on,reach=hold,foreign=9,stop_ms=5,size_mb=1000000,\
-             dl_mbps=7,dl_fail=disk,uninstall_ms=6,job=1",
+             dl_mbps=7,dl_fail=disk,uninstall_ms=6,job=1,social=read,web=selftest,\
+             friends=2500,friend_churn=2000,chat=silent,chat_every_ms=5000,offline_msgs=999,\
+             link=gap,presence=online",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -724,6 +881,39 @@ mod tests {
         assert_eq!((s.size_mb, s.dl_mbps), (1_000_000, 7));
         assert_eq!((s.uninstall_ms, s.job), (6, true));
         assert_eq!(s.dl_fail, MockFail::Disk);
+        assert_eq!((s.social, s.link), (MockSocialReach::Read, MockLink::Gap));
+        assert_eq!((s.friends, s.friend_churn), (2500, 2000));
+        assert_eq!((s.chat_every_ms, s.offline_msgs), (5000, 999));
+        assert!(s.web_selftest && s.presence == Some(Presence::Online));
+        for (name, chat) in [
+            ("ok", MockChat::Ok),
+            ("limited", MockChat::Limited),
+            ("not-friend", MockChat::NotFriend),
+            ("fail", MockChat::Fail),
+            ("silent", MockChat::Silent),
+            ("changed", MockChat::Changed),
+        ] {
+            let s = MockSpec::parse(&format!("id=a,chat={name}")).unwrap();
+            assert_eq!(s.chat, chat);
+        }
+        for (name, social) in [
+            ("none", MockSocialReach::None),
+            ("link", MockSocialReach::Link),
+            ("full", MockSocialReach::Full),
+        ] {
+            let s = MockSpec::parse(&format!("id=a,social={name}")).unwrap();
+            assert_eq!(s.social, social);
+        }
+        for (name, presence) in [
+            ("unset", Presence::Unset),
+            ("invisible", Presence::Invisible),
+            ("offline", Presence::Offline),
+        ] {
+            let s = MockSpec::parse(&format!("id=a,presence={name}")).unwrap();
+            assert!(s.presence == Some(presence));
+        }
+        let s = MockSpec::parse("id=a,link=fail,web=window").unwrap();
+        assert_eq!((s.link, s.web_selftest), (MockLink::Fail, false));
         for (name, fail) in [
             ("none", MockFail::None),
             ("disk", MockFail::Disk),
@@ -749,6 +939,9 @@ mod tests {
             ("log-off", MockHang::LogOff),
             ("library", MockHang::Library),
             ("content", MockHang::Content),
+            ("friends", MockHang::Friends),
+            ("link", MockHang::Link),
+            ("say", MockHang::Say),
         ] {
             let s = MockSpec::parse(&format!("id=a,hang=log-on,hang={name}")).unwrap();
             assert_eq!(s.hang, hang, "the last one counts");
@@ -799,6 +992,15 @@ mod tests {
             "id=a,dl_fail=Disk",
             "id=a,uninstall_ms=-1",
             "id=a,job=2",
+            "id=a,social=all",
+            "id=a,web=1",
+            "id=a,friends=2501",
+            "id=a,friend_churn=100001",
+            "id=a,chat=",
+            "id=a,chat_every_ms=-1",
+            "id=a,offline_msgs=1000",
+            "id=a,link=no",
+            "id=a,presence=away",
             "id=a,log_off_ms=x",
             "id=a,hang=1",
             "id=a,close_hang=2",
@@ -923,6 +1125,10 @@ mod tests {
                     CoreEvent::LibraryChanged => "library".to_owned(),
                     CoreEvent::AppState { old, state, .. } => format!("state {old:x} {state:x}"),
                     CoreEvent::Transfers { on } => format!("transfers {on}"),
+                    CoreEvent::FriendChanged(id) => format!("friend {id}"),
+                    CoreEvent::FriendsChanged => "friends".to_owned(),
+                    CoreEvent::LinkMessage => "link".to_owned(),
+                    CoreEvent::News => "news".to_owned(),
                 });
             })
             .unwrap();
@@ -944,7 +1150,10 @@ mod tests {
 
         log_on(core.as_mut());
         let seen = step_until(core.as_mut(), Logon::In);
-        assert_eq!(seen, ["connected", "connecting", "connected", "in"]);
+        assert_eq!(
+            seen,
+            ["connected", "connecting", "connected", "in", "friends"]
+        );
         assert!(site.key.read().unwrap().user == ACCOUNT);
 
         core.owned(&mut ids).unwrap();
@@ -1470,6 +1679,53 @@ mod tests {
             assert!(core.close().user_restored);
             let after = site.key.read().unwrap();
             assert!(after.pid == steam.pid() && after.user == 42);
+        }
+    }
+
+    #[test]
+    fn a_log_off_ends_link_and_requests() {
+        use social::{Ask, Reply};
+        let (mut core, _site, _cleanup) = content_core(",friends=3");
+        assert!(core.social_reach() == SocialReach::Full);
+        assert_eq!(core.social_can(), 3);
+        assert_eq!(core.link_open(), Ok(true));
+        assert_eq!(core.announce(Shown::Online, true), Ok(true));
+        let ticket = core.ask(Ask::Sessions).ok().flatten().unwrap();
+        core.begin_log_off().unwrap();
+        assert!(matches!(core.answer(&ticket), Ok(Some(Reply::Lost))));
+        assert_eq!(core.link_open(), Ok(false));
+        assert_eq!(core.announce(Shown::Online, false), Ok(false));
+        assert!(matches!(core.ask(Ask::Sessions), Ok(None)));
+        assert_eq!(core.friends(&mut Vec::new()), Ok(None));
+        step_until(core.as_mut(), Logon::Out);
+        log_on(core.as_mut());
+        step_until(core.as_mut(), Logon::In);
+        assert_eq!(core.friends(&mut Vec::new()), Ok(Some(())));
+        assert_eq!(core.link_open(), Ok(true));
+    }
+
+    #[test]
+    fn hanging_calls_for_friends_and_chat() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        for name in ["friends", "link", "say"] {
+            let (tx, rx) = channel();
+            // Left hanging on purpose; it ends with the test process.
+            std::thread::spawn(move || {
+                let (mut core, _site, _cleanup) = content_core(&format!(",friends=3,hang={name}"));
+                tx.send(()).unwrap();
+                match name {
+                    "friends" => drop(core.friends(&mut Vec::new())),
+                    "link" => drop(core.link_open()),
+                    _ => drop(core.ask(social::Ask::Say {
+                        friend: crate::mock_friend_id(1),
+                        text: fasteam_ipc::Secret::from_vec(b"Hi".to_vec()),
+                    })),
+                }
+                drop(tx);
+            });
+            rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let next = rx.recv_timeout(Duration::from_millis(300));
+            assert_eq!(next, Err(RecvTimeoutError::Timeout), "{name}");
         }
     }
 

@@ -42,9 +42,9 @@ if ($files.Count -eq 0) { throw 'git listed no files.' }
 $privateNames = 'session.bin', 'session.tmp', 'risk.bin'
 $labelPattern = '(?i)"\s*(Play|Launch|Start game)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
-# two manifests of our own programs only share the ending.
+# three manifests of our own programs only share the ending.
 $gameFiles = '^(appmanifest_.*\.acf|.*\.manifest|libraryfolders\.vdf)$'
-$madeUp = '^crates/core/tests/data/|^crates/(host|ui)/app\.manifest$'
+$madeUp = '^crates/core/tests/data/|^crates/(host|ui|web)/app\.manifest$'
 # "Script" means anything that runs during a build or by hand.
 $scriptPattern = '\.(ya?ml|ps1|psm1|sh|py|bat|cmd)$|(^|/)build\.rs$'
 $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cdn[a-z0-9-]*)|valvesoftware)\.(com|net|org|akamaihd|cloudflare)'
@@ -134,12 +134,13 @@ foreach ($line in $packages) {
 
 # ---- crate borders ----
 
-# The window never touches the core or the sign-in, the core never touches the network, and the host
-# draws nothing. With all features, so that the builds for attended tests keep to it as well.
+# The window and the web view never touch the core or the sign-in, the core never touches the network,
+# the host draws nothing, and only the web view has a browser. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
-    @('fasteam-ui', '^fasteam-(core|auth) '),
-    @('fasteam-core', '^fasteam-(net|auth) '),
-    @('fasteam', '^(i-)?slint[a-z-]* ')
+    @('fasteam-ui', '^(fasteam-(core|auth)|webview2-com[a-z-]*) '),
+    @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
+    @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
+    @('fasteam-web', '^(fasteam-(core|auth) |(i-)?slint[a-z-]* )')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

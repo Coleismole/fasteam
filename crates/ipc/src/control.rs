@@ -39,6 +39,20 @@ pub const QUERY_SNAPSHOT: usize = 1;
 pub const QUERY_LIBRARY: usize = 2;
 /// Result: 0 no download job, 1 paused or waiting, 2 running.
 pub const QUERY_DOWNLOADS: usize = 3;
+/// Result: the `SOCIAL_` bits.
+pub const QUERY_SOCIAL: usize = 4;
+
+/// The friends list was sent to the current window.
+pub const SOCIAL_LIST: usize = 1;
+/// A chat is open.
+pub const SOCIAL_CHAT: usize = 2;
+/// The web program runs, or its folder still exists. A folder that the user keeps does not count.
+pub const SOCIAL_WEB: usize = 4;
+pub const SOCIAL_LINK_READY: usize = 8;
+/// A request to Steam has no answer yet.
+pub const SOCIAL_REQUEST: usize = 16;
+/// A state is announced.
+pub const SOCIAL_ANNOUNCED: usize = 32;
 
 #[cfg(test)]
 mod tests {

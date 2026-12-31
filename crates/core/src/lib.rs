@@ -11,17 +11,21 @@ mod library;
 mod mock;
 mod mock_apps;
 mod mock_content;
+mod mock_social;
 mod pe;
 #[cfg(feature = "attended")]
 mod probe;
 mod real;
 mod signature;
+mod social;
 mod stock;
 #[cfg(test)]
 mod testing;
 
 use active_process::ActiveProcess;
-use fasteam_ipc::{Act, Folder, Logon, ParkReason, Reach, Row, Trust, Why};
+use fasteam_ipc::{
+    Act, Folder, FriendRow, Logon, ParkReason, Reach, Row, Shown, SocialReach, Trust, Why,
+};
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -39,10 +43,14 @@ pub use content::{row_flags, Answer, Facts, Order, Progress};
 pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
 pub use mock_content::MockFail;
+pub use mock_social::{mock_friend_id, MockChat, MockLink, MockSocialReach};
 #[cfg(feature = "attended")]
 pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
 #[cfg(feature = "attended")]
 pub use signature::suspect;
+#[cfg(feature = "attended")]
+pub use social::SocialTest;
+pub use social::{Ask, Push, Reply, Session, Ticket};
 pub use stock::ProcessWatch;
 
 pub enum Mode {
@@ -139,6 +147,14 @@ pub enum CoreEvent {
     Transfers {
         on: bool,
     },
+    /// Something about this friend may have changed.
+    FriendChanged(u32),
+    /// The friends list, or somebody on it, may have changed.
+    FriendsChanged,
+    /// Messages wait for `Core::pushes`.
+    LinkMessage,
+    /// Steam has other news, such as a comment or a gift.
+    News,
 }
 
 /// A sign-in for the core. No `Debug`.
@@ -224,6 +240,56 @@ pub trait Core {
     fn order(&mut self, _order: &Order) -> Result<Answer, CoreError> {
         Ok(Answer::No(Why::Unsupported, 0))
     }
+    // Friends and chat. A core that cannot do them on this build answers with an error, and
+    // `social_reach` says so before. A shut gate is no error: then nothing is sent.
+    fn social_reach(&self) -> SocialReach {
+        SocialReach::None
+    }
+    /// `MAY_ANNOUNCE` and `MAY_SAY`.
+    fn social_can(&self) -> u8 {
+        0
+    }
+    /// Replaces `out` with the account ids of all friends and open requests, at most 2,500.
+    /// `None`: the core has no list yet.
+    fn friends(&mut self, _out: &mut Vec<u32>) -> Result<Option<()>, CoreError> {
+        Err(social::unsupported())
+    }
+    /// Calls `with` once. `Relation::None` if this is no friend and has no open request.
+    fn friend(&mut self, _id: u32, _with: &mut dyn FnMut(&FriendRow)) -> Result<(), CoreError> {
+        Err(social::unsupported())
+    }
+    /// Opens the connection on which messages arrive. True once it is ready. `link_close` releases
+    /// it.
+    fn link_open(&mut self) -> Result<bool, CoreError> {
+        Err(social::unsupported())
+    }
+    fn link_close(&mut self) {}
+    /// Tells Valve a state of the user. `first`: the first one after a sign-in. False if nothing
+    /// was sent.
+    fn announce(&mut self, _state: Shown, _first: bool) -> Result<bool, CoreError> {
+        Err(social::unsupported())
+    }
+    /// `None`: not accepted, nothing was sent. At most 4 requests are open at a time.
+    fn ask(&mut self, _ask: Ask) -> Result<Option<Ticket>, CoreError> {
+        Err(social::unsupported())
+    }
+    /// `None` as long as there is no answer. The ticket ends with the answer.
+    fn answer(&mut self, _ticket: &Ticket) -> Result<Option<Reply>, CoreError> {
+        Err(social::unsupported())
+    }
+    /// The answer is not wanted any more.
+    fn forget(&mut self, _ticket: Ticket) {}
+    /// Marks the messages of a friend up to this time as read, on all devices of the user.
+    fn mark_read(&mut self, _friend: u32, _time: u32) -> Result<(), CoreError> {
+        Err(social::unsupported())
+    }
+    /// Everything that was pushed since the last call.
+    fn pushes(&mut self, _on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
+        Err(social::unsupported())
+    }
+    /// Opens gates for the rest of this run. Only for `--social-test`.
+    #[cfg(feature = "attended")]
+    fn social_test(&mut self, _test: SocialTest) {}
     /// Makes this a run that tests orders for real: from now on `order` refuses every app but
     /// this one, and with `None` every app. The gates of this build do not count for it, all other
     /// checks do. False, and then every app is refused, if `find_test_app` could not have found it.
