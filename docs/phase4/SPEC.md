@@ -449,7 +449,8 @@ All of them, after the steps of Phase 3, 7.6 and before the log-off: drop and wi
 | Nothing, another choice | "Not announced yet." |
 | Online / Away / Snooze | "fasteam shows you as online / away / away for a long time." |
 | Invisible | "Invisible. fasteam shows you as offline." |
-| any, without `MAY_ANNOUNCE` | "fasteam shows nothing about you. Choosing a state is still switched off, or does not work with this Steam version." No choice is offered |
+| Any other, without `MAY_ANNOUNCE`, because a call failed (7.1) | The text of that state, and "Friends and chat have stopped. Sign out or quit fasteam to be shown as offline." No choice is offered |
+| Nothing, without `MAY_ANNOUNCE` | "fasteam shows nothing about you. Choosing a state is still switched off, or does not work with this Steam version." No choice is offered |
 
 The texts say what fasteam announces, not what others see: that we do not know.
 
@@ -501,7 +502,7 @@ The worker of `covers.rs` gets size, limits and address as parameters. Pictures 
 | Crashed | The web window has stopped. |
 | Disk | Files of the last web window could not be deleted. Close other programs, then try again. |
 
-- `Denied(Payment)`, for Quit and Sign out: "A payment page is open. Finish or close it first."
+- `Denied(Payment)`, for Quit and Sign out, and after a click on a door while a payment page is open: "A payment page is open. Finish or close it first."
 
 ### 8.6 Accessibility
 Roles and labels as before. A row is one label: "Name, online, playing X, 2 unread". New lines in an open chat are a polite live message. A change of a friend's state is not.
