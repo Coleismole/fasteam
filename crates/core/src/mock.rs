@@ -133,6 +133,15 @@ pub struct MockSpec {
     /// Unread messages of the first friend at the sign-in.
     pub offline_msgs: u32,
     pub link: MockLink,
+    /// New messages are of low priority.
+    pub quiet: bool,
+    // The next three happen once, this long after the first sign-in. 0: never.
+    /// Steam has other news.
+    pub news_ms: u32,
+    /// Another device of the user marks the chat with the first friend as read.
+    pub read_ms: u32,
+    /// Somebody asks to be a friend.
+    pub request_ms: u32,
     /// The stored choice of the user, instead of the one in the file.
     pub presence: Option<Presence>,
 }
@@ -180,6 +189,10 @@ impl MockSpec {
             chat_every_ms: 0,
             offline_msgs: 0,
             link: MockLink::Ok,
+            quiet: false,
+            news_ms: 0,
+            read_ms: 0,
+            request_ms: 0,
             presence: None,
         };
         for pair in s.split(',') {
@@ -296,6 +309,10 @@ impl MockSpec {
                         _ => return Err(()),
                     }
                 }
+                "quiet" => spec.quiet = number(0, 1)? == 1,
+                "news_ms" => spec.news_ms = number(0, u32::MAX)?,
+                "read_ms" => spec.read_ms = number(0, u32::MAX)?,
+                "request_ms" => spec.request_ms = number(0, u32::MAX)?,
                 "presence" => {
                     spec.presence = Some(match value {
                         "unset" => Presence::Unset,
@@ -313,7 +330,9 @@ impl MockSpec {
                 .id
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-        if id_ok {
+        // There must be room for one more.
+        let request_ok = spec.request_ms == 0 || spec.friends < MAX_FRIENDS;
+        if id_ok && request_ok {
             Ok(spec)
         } else {
             Err(())
@@ -728,6 +747,11 @@ impl Core for MockCore {
     }
 
     #[cfg(feature = "attended")]
+    fn social_probe(&mut self) -> crate::SocialProbe {
+        self.social.probe()
+    }
+
+    #[cfg(feature = "attended")]
     fn content_test(&mut self, app: Option<u32>, ours: bool) -> Result<bool, CoreError> {
         Ok(self.content.content_test(app, ours))
     }
@@ -851,6 +875,8 @@ mod tests {
         assert_eq!((s.friends, s.friend_churn, s.offline_msgs), (0, 0, 0));
         assert_eq!((s.chat, s.chat_every_ms), (MockChat::Ok, 0));
         assert!(!s.web_selftest && s.presence.is_none());
+        assert_eq!((s.quiet, s.news_ms), (false, 0));
+        assert_eq!((s.read_ms, s.request_ms), (0, 0));
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -864,7 +890,7 @@ mod tests {
              log_off_ms=8,hang=log-on,reach=hold,foreign=9,stop_ms=5,size_mb=1000000,\
              dl_mbps=7,dl_fail=disk,uninstall_ms=6,job=1,social=read,web=selftest,\
              friends=2500,friend_churn=2000,chat=silent,chat_every_ms=5000,offline_msgs=999,\
-             link=gap,presence=online",
+             link=gap,presence=online,quiet=1,news_ms=1,read_ms=2",
         )
         .unwrap();
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("0z", 1, 5));
@@ -885,6 +911,9 @@ mod tests {
         assert_eq!((s.friends, s.friend_churn), (2500, 2000));
         assert_eq!((s.chat_every_ms, s.offline_msgs), (5000, 999));
         assert!(s.web_selftest && s.presence == Some(Presence::Online));
+        assert_eq!((s.quiet, s.news_ms, s.read_ms), (true, 1, 2));
+        let s = MockSpec::parse("id=a,friends=2499,request_ms=3").unwrap();
+        assert_eq!(s.request_ms, 3);
         for (name, chat) in [
             ("ok", MockChat::Ok),
             ("limited", MockChat::Limited),
@@ -995,6 +1024,9 @@ mod tests {
             "id=a,social=all",
             "id=a,web=1",
             "id=a,friends=2501",
+            "id=a,friends=2500,request_ms=1",
+            "id=a,quiet=2",
+            "id=a,news_ms=-1",
             "id=a,friend_churn=100001",
             "id=a,chat=",
             "id=a,chat_every_ms=-1",

@@ -90,6 +90,13 @@ fn copy(text: &Secret) -> Secret {
     Secret::from_vec(text.as_bytes().to_vec())
 }
 
+#[derive(Clone, Copy)]
+enum Event {
+    News,
+    ReadElsewhere,
+    Request,
+}
+
 struct Open {
     ticket: u64,
     due: Instant,
@@ -104,6 +111,12 @@ pub(crate) struct MockSocial {
     /// Changes of state per second.
     churn: u32,
     chat_every: Option<Duration>,
+    quiet: bool,
+    /// What still has to happen, and how long after the first sign-in.
+    events: Vec<(Duration, Event)>,
+    first_sign_in: Option<Instant>,
+    /// Number of the friend whose request came while we were running.
+    asks_us: Option<u32>,
     /// Counts of announced states and sent texts, for the tests.
     sent: Option<PathBuf>,
     started: u32,
@@ -126,10 +139,21 @@ pub(crate) struct MockSocial {
     read_until: HashMap<u32, u32>,
     open: Vec<Open>,
     last_ticket: u64,
+    /// The last try to open the link.
+    #[cfg(feature = "attended")]
+    allocated: Option<bool>,
+    #[cfg(feature = "attended")]
+    asked_sessions: bool,
 }
 
 impl MockSocial {
     pub fn new(spec: &MockSpec) -> Self {
+        let events = [
+            (spec.news_ms, Event::News),
+            (spec.read_ms, Event::ReadElsewhere),
+            (spec.request_ms, Event::Request),
+        ];
+        let events = events.into_iter().filter(|(ms, _)| *ms != 0);
         let mut social = Self {
             reach: spec.social,
             friends: spec.friends,
@@ -140,6 +164,12 @@ impl MockSocial {
                 0 => None,
                 ms => Some(Duration::from_millis(ms.into())),
             },
+            quiet: spec.quiet,
+            events: events
+                .map(|(ms, event)| (Duration::from_millis(ms.into()), event))
+                .collect(),
+            first_sign_in: None,
+            asks_us: None,
             sent: spec.folder().map(|folder| folder.join("sent")),
             started: unix_now(),
             signed_in: false,
@@ -155,6 +185,10 @@ impl MockSocial {
             read_until: HashMap::new(),
             open: Vec::new(),
             last_ticket: 0,
+            #[cfg(feature = "attended")]
+            allocated: None,
+            #[cfg(feature = "attended")]
+            asked_sessions: false,
         };
         if social.friends > 0 {
             let unread = spec.offline_msgs;
@@ -223,7 +257,12 @@ impl MockSocial {
         } else if !signed_in && self.signed_in {
             self.signed_out();
         }
-        if !self.signed_in || self.friends == 0 {
+        if !self.signed_in {
+            return;
+        }
+        self.happen(now, on);
+        if self.friends == 0 {
+            self.hint(on);
             return;
         }
         if std::mem::take(&mut self.changes_all) {
@@ -239,8 +278,43 @@ impl MockSocial {
             self.changes = due.max(self.changes);
         }
         self.receive(now);
+        self.hint(on);
+    }
+
+    fn hint(&self, on: &mut dyn FnMut(CoreEvent)) {
         if !self.waiting.is_empty() {
             on(CoreEvent::LinkMessage);
+        }
+    }
+
+    /// The events that are due by now. As with Steam, what is pushed without a link is lost, but
+    /// the server still knows it.
+    fn happen(&mut self, now: Instant, on: &mut dyn FnMut(CoreEvent)) {
+        let since = now - *self.first_sign_in.get_or_insert(now);
+        let due: Vec<_> = self.events.extract_if(.., |e| e.0 <= since).collect();
+        for (_, event) in due {
+            let push = match event {
+                Event::News => {
+                    on(CoreEvent::News);
+                    Push::News
+                }
+                Event::ReadElsewhere if self.friends == 0 => continue,
+                Event::ReadElsewhere => {
+                    let time = self.chat_of(1).last().map_or(0, |message| message.time);
+                    self.read_until.insert(1, time);
+                    let friend = mock_friend_id(1);
+                    Push::Read { friend, time }
+                }
+                Event::Request => {
+                    self.friends += 1;
+                    self.asks_us = Some(self.friends);
+                    on(CoreEvent::FriendsChanged);
+                    continue;
+                }
+            };
+            if self.link_is_open {
+                self.waiting.push(push);
+            }
         }
     }
 
@@ -265,7 +339,7 @@ impl MockSocial {
                 false => Push::Message {
                     friend: mock_friend_id(1),
                     line,
-                    quiet: false,
+                    quiet: self.quiet,
                 },
             });
         }
@@ -315,6 +389,12 @@ impl MockSocial {
         self.needs(SocialReach::Read)?;
         let number = self.number(id).filter(|_| self.signed_in);
         match number {
+            Some(number) if self.asks_us == Some(number) => {
+                mock_friend(number, None, &mut |row| {
+                    let relation = Relation::Incoming;
+                    with(&FriendRow { relation, ..*row });
+                });
+            }
             Some(number) => {
                 let changes = self.moods.get(&number).copied().unwrap_or(0);
                 let shift = self.visible_since.map(|_| changes);
@@ -344,7 +424,24 @@ impl MockSocial {
             at_call();
         }
         self.link_is_open = self.link != MockLink::Fail;
+        #[cfg(feature = "attended")]
+        {
+            self.allocated = Some(self.link_is_open);
+        }
         Ok(self.link_is_open)
+    }
+
+    /// What a live test would see if all went well.
+    #[cfg(feature = "attended")]
+    pub fn probe(&self) -> crate::SocialProbe {
+        crate::SocialProbe {
+            allocated: self.allocated,
+            buffer_intact: self.allocated.filter(|&ok| ok),
+            sessions_result: self.asked_sessions.then_some(1),
+            sessions_read: self.asked_sessions.then_some(true),
+            own_state: Some(0),
+            ..Default::default()
+        }
     }
 
     pub fn link_close(&mut self) {
@@ -389,6 +486,10 @@ impl MockSocial {
         self.needs(SocialReach::Full)?;
         if !self.signed_in || self.open.len() >= MAX_OPEN {
             return Ok(None);
+        }
+        #[cfg(feature = "attended")]
+        {
+            self.asked_sessions |= matches!(ask, Ask::Sessions);
         }
         let reply = match ask {
             Ask::Sessions => Some(Reply::Sessions(self.sessions())),
@@ -906,6 +1007,76 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
         test.step();
         test.social.pushes(&mut |_| panic!("closed")).unwrap();
+    }
+
+    #[test]
+    fn a_quiet_message() {
+        for quiet in [false, true] {
+            let extra = format!(",friends=1,chat_every_ms=5,quiet={}", u8::from(quiet));
+            let mut test = Test::ready(&extra);
+            std::thread::sleep(Duration::from_millis(20));
+            test.step();
+            let mut seen = 0;
+            test.social
+                .pushes(&mut |push| match push {
+                    Push::Message { quiet: is, .. } => {
+                        assert_eq!(is, quiet);
+                        seen += 1;
+                    }
+                    _ => panic!("another push"),
+                })
+                .unwrap();
+            assert!(seen > 0);
+        }
+    }
+
+    #[test]
+    fn single_events_come_once_and_when_they_are_due() {
+        let mut test = Test::ready(",friends=3,offline_msgs=4,news_ms=30,read_ms=30,request_ms=30");
+        assert_eq!(test.unread(), [(mock_friend_id(1), 4)]);
+        std::thread::sleep(Duration::from_millis(40));
+        let (mut news, mut lists, mut hints) = (0, 0, 0);
+        for _ in 0..2 {
+            test.social.step(true, &mut |event| match event {
+                CoreEvent::News => news += 1,
+                CoreEvent::FriendsChanged => lists += 1,
+                CoreEvent::LinkMessage => hints += 1,
+                _ => {}
+            });
+        }
+        assert_eq!((news, lists, hints), (1, 1, 2));
+        let (mut read, mut news) = (None, 0);
+        test.social
+            .pushes(&mut |push| match push {
+                Push::Read { friend, time } => read = Some((friend, time)),
+                Push::News => news += 1,
+                _ => panic!("another push"),
+            })
+            .unwrap();
+        let newest = test.page(1, None).0.last().unwrap().time;
+        assert_eq!((read, news), (Some((mock_friend_id(1), newest)), 1));
+        assert_eq!(test.unread(), []);
+
+        let mut ids = Vec::new();
+        test.social.friends(&mut ids).unwrap();
+        assert_eq!(ids.len(), 4);
+        test.social.announce(Shown::Online).unwrap();
+        test.social
+            .friend(ids[3], &mut |row| {
+                assert!(row.relation == Relation::Incoming && row.mood == Mood::Offline);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn events_do_not_need_friends_or_a_link() {
+        let mut test = Test::new(",news_ms=1,read_ms=1,request_ms=1");
+        test.step();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(test.step(), [0]);
+        assert_eq!(test.social.link_open(&|| {}), Ok(true));
+        test.social.pushes(&mut |_| panic!("no link")).unwrap();
+        assert!(test.step().is_empty());
     }
 
     #[test]
