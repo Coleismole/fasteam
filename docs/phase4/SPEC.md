@@ -271,7 +271,7 @@ Field numbers and types come from the descriptions inside the DLL [B] and from V
 - History asks for text without BBCode, by leaving field 6 out. If a pushed message lacks field 8, field 4 is shown as it is.
 - Message types [S]: 1 text; 3 is an `Invite`, without its content; 2, 6 and other notices without text are dropped; anything else with text is `Other`.
 - A message of a person who is no friend is dropped and not counted.
-- **Answers:** `GetMethodResponseInfo` in each step while a request is open. Result first, then the data, with release = 1. An answer above 1 MiB is released and counts as failed. After 30 s without one: `Lost`, and release. At most 4 open requests. All buffers for text are `Secret`.
+- **Answers:** `GetMethodResponseInfo` in each step while a request is open. Result first, then the data, with release = 1. An answer above 1 MiB is released and counts as failed. After 30 s without one: `Lost`, and release. **For a `Say` the results 2, 3 and 16 are `Lost` too**: the core itself gives up after 20 s and then says 2, whether the text went out or not [B]. At most 4 open requests. All buffers for text are `Secret`.
 - `Said` returns field 4, else field 1, else nothing. The window then shows what the friend really got.
 
 **Golden messages** (own SteamID 0x0110000100000007, friend 0x0110000100000008, time 256, id `0123456789abcdef`)
@@ -376,7 +376,7 @@ The choice is kept in `settings.bin`. At `Unset` nothing is sent, ever.
 | 15 | `NotFriend` |
 | 84 | `Limited`; no `Say` for 60 s |
 | another result | `Failed` with the code |
-| `Lost`, or the sign-in is lost while it is open | `Unknown` |
+| `Lost`, or the sign-in is lost while it is open, or a call failed with `Err` while it is open | `Unknown` |
 | `ask` gives `None` | `SignedOut` |
 
 - **Never repeated by us**, in no case.
@@ -592,7 +592,7 @@ Reach is `Full` although the trust is `Unknown`. Everything is in memory. Friend
 | `web` | `window` | `window`, `selftest`: the host starts the web program with `--selftest`. Mock only |
 | `friends` | 0 | 0 to 2,500. Names by formula: every script group of Phase 2, emoji at the cutting point, direction marks, 128 bytes, empty; requests in both directions; a non-Steam game |
 | `friend_churn` | 0 | changes of state per second |
-| `chat` | `ok` | `ok`, `limited` (84), `not-friend` (15), `fail` (2), `silent` (no answer), `changed` (the server returns another text) |
+| `chat` | `ok` | `ok`, `limited` (84), `not-friend` (15), `fail` (10), `silent` (no answer), `changed` (the server returns another text) |
 | `chat_every_ms` | 0 | a new message from friend 1 every so often |
 | `offline_msgs` | 0 | unread messages at sign-in |
 | `link` | `ok` | `ok`, `fail`, `gap` (every third push is too long) |
