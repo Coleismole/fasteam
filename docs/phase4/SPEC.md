@@ -124,7 +124,7 @@ No type here derives `Debug`. Messages print their variant name only. `Denial` g
 | 0x11 S | `FriendRows` | flags u8 (1 first, 2 last, 4 the core has no list; 4 only together with 1 and 2 and without rows), then packed rows. A row never spans two frames |
 | 0x12 S | `Friend` | one packed row. Replaces the row with this id |
 | 0x13 | `Unread` | count u8 (max 255), then per friend: id u32, count u16 (1 to 999). A complete picture |
-| 0x14 S | `Chat` | friend u32, flags u8 (1 reset, 2 older ones exist, 4 load complete, 8 load failed), count u8, then lines |
+| 0x14 S | `Chat` | friend u32, flags u8 (1 reset, 2 older ones exist, 4 load complete, 8 load failed, which ends the load, too, and comes without 4), count u8, then lines |
 | 0x15 | `Said` | request u32, friend u32, why u8, code i32 |
 | 0x16 | `Show` | what u8 (1 friends list, 2 chat, 3 game page), id u32 (0 for 1) |
 | 0x8C | `Look` | what u8 (0 nothing, 1 friends list, 2 chat), friend u32 (0 unless 2) |
