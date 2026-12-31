@@ -1393,7 +1393,11 @@ fn the_real_browser() {
     if state == (WebState::Failed, WebWhy::NoRuntime) {
         println!("the_real_browser: not measured, there is no runtime on this machine");
     } else {
-        assert!(state == (WebState::Open, WebWhy::None));
+        let (web, why) = (state.0 as u8, state.1 as u8);
+        assert!(
+            state == (WebState::Open, WebWhy::None),
+            "state {web}, why {why}"
+        );
         assert!(web_folder(&mock).exists());
     }
     window.send(&UiMsg::Quit);
