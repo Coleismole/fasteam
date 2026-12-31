@@ -56,8 +56,7 @@ pub const PAUSE_ALL: &str = "Pause all";
 pub const RESUME: &str = "Resume";
 pub const LIMIT_OF_STEAM: &str = "As set in Steam";
 pub const HELD: &str = "Steam wanted to update something by itself. fasteam stopped it.";
-pub const NO_CHANGE: &str =
-    "Installing is still switched off in fasteam, or does not work with this Steam version.";
+pub const NO_CHANGE: &str = "Installing does not work with this Steam version yet.";
 pub const NO_BRAKE: &str = "Steam's core may update games by itself.";
 pub const UNFINISHED: &str = "Updates and unfinished installs";
 pub const NOTHING_UNFINISHED: &str = "Nothing to update.";
@@ -195,9 +194,7 @@ pub fn why(why: Why, code: u8) -> String {
         Why::Busy => "This game is already in the list, or something else has to finish first.",
         Why::GameRuns => "Close the running game first.",
         Why::SignedOut => "Not connected to Steam. Sign in, or wait until the connection is back.",
-        Why::Unsupported => {
-            "This is still switched off in fasteam, or does not work with this Steam version."
-        }
+        Why::Unsupported => "This does not work with this Steam version yet.",
         Why::State => "Steam does not allow this at the moment.",
         Why::Folder => "The folder of this game or library cannot be used.",
         Why::Space => "Not enough free space on this drive.",
