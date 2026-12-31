@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use fasteam_ipc::brand;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath};
+use windows_sys::Win32::UI::Shell::{
+    FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath,
+};
 
 use crate::hook;
 use crate::list::{HOST, SETUP};
@@ -143,7 +145,7 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     let mut text = std::ptr::null_mut();
     let path = unsafe {
         let ok = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut text) >= 0;
-        let path = (ok && !text.is_null()).then(|| crate::shell::from_wide_ptr(text));
+        let path = (ok && !text.is_null()).then(|| crate::wide::from_wide_ptr(text));
         CoTaskMemFree(text.cast());
         path
     };
@@ -221,6 +223,9 @@ mod tests {
         let temp = std::env::temp_dir();
         assert!(same_folder(&temp, &temp.join(".")));
         assert!(!same_folder(&temp, Path::new(r"C:\")));
-        assert!(same_folder(Path::new(r"Q:\No\Such"), Path::new(r"q:\no\such")));
+        assert!(same_folder(
+            Path::new(r"Q:\No\Such"),
+            Path::new(r"q:\no\such")
+        ));
     }
 }

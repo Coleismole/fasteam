@@ -42,6 +42,9 @@ impl Payload {
     }
 
     pub fn size(&self) -> u64 {
-        self.files.iter().map(|(_, bytes, _)| bytes.len() as u64).sum()
+        self.files
+            .iter()
+            .map(|(_, bytes, _)| bytes.len() as u64)
+            .sum()
     }
 }

@@ -25,15 +25,15 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::ACCESS_ALLOWED_ACE_TYPE;
 
 use crate::hook;
 use crate::sha::{sha256, Hash};
-use crate::shell::wide;
+use crate::wide::wide;
 
 /// Longer than the 15 s that a second start of fasteam waits.
 const LOCKED_LIMIT: Duration = Duration::from_secs(20);
@@ -97,6 +97,14 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+/// Moves a file to a new name on the same drive. That also works for a program that runs.
+pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
@@ -173,11 +181,16 @@ fn set_information<T>(handle: HANDLE, class: i32, info: &T) -> io::Result<()> {
 
 /// Deletes a file or a link itself, if it is there. A folder is an error.
 pub fn remove(path: &Path) -> io::Result<()> {
-    patiently(|| match Doomed::open(path)? {
+    patiently(|| remove_now(path))
+}
+
+/// The same without waiting for somebody who still uses it.
+pub fn remove_now(path: &Path) -> io::Result<()> {
+    match Doomed::open(path)? {
         Some(entry) if entry.is_folder()? => Err(ErrorKind::IsADirectory.into()),
         Some(entry) => entry.delete(),
         None => Ok(()),
-    })
+    }
 }
 
 /// Deletes a folder if it is empty. A link in its place stays.

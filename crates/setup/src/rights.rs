@@ -27,7 +27,8 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject, INFINITE, PROCESS_INFORMATION, STARTUPINFOW,
 };
 
-use crate::shell::{from_wide_ptr, wide};
+use crate::hook;
+use crate::wide::{from_wide_ptr, wide};
 
 const GENERIC_ALL: u32 = windows_sys::Win32::Foundation::GENERIC_ALL;
 const HIGH: u32 = 0x3000;
@@ -44,6 +45,13 @@ pub enum Rights {
 }
 
 pub fn look() -> Rights {
+    // The machines of GitHub run everything with admin rights, also the tests.
+    match hook::var("RIGHTS").as_deref() {
+        Some("normal") => return Rights::Normal,
+        Some("only-these") => return Rights::OnlyThese,
+        Some("other-user") => return Rights::OtherUser,
+        _ => {}
+    }
     let Ok(token) = own_token() else {
         return Rights::Normal;
     };
@@ -92,10 +100,11 @@ fn small<T>(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Option<T> {
     }
 }
 
-/// Information that ends with a SID. u64, because it begins with a pointer.
-fn with_sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Option<[u64; 16]> {
-    let mut out = [0u64; 16];
-    let mut size = size_of_val(&out) as u32;
+/// Information that ends with a SID. u64, because it begins with a pointer. In a box, because that
+/// pointer leads into the same memory, which must not move.
+fn with_sid(token: &OwnedHandle, class: TOKEN_INFORMATION_CLASS) -> Option<Box<[u64; 16]>> {
+    let mut out = Box::new([0u64; 16]);
+    let mut size = size_of_val(&*out) as u32;
     let into = out.as_mut_ptr().cast();
     let ok = unsafe { GetTokenInformation(token.as_raw_handle(), class, into, size, &mut size) };
     (ok != 0).then_some(out)
@@ -163,9 +172,7 @@ fn session(class: i32) -> Option<std::ffi::OsString> {
 /// Runs this program again without admin rights and returns its exit code.
 pub fn again_without() -> Option<u32> {
     let program = std::env::current_exe().ok()?;
-    let line = unsafe {
-        from_wide_ptr(windows_sys::Win32::System::Environment::GetCommandLineW())
-    };
+    let line = unsafe { from_wide_ptr(windows_sys::Win32::System::Environment::GetCommandLineW()) };
     match run_lowered(&program, &wide(line)) {
         Ok(code) => Some(code),
         Err(e) => {
@@ -176,7 +183,8 @@ pub fn again_without() -> Option<u32> {
     }
 }
 
-fn run_lowered(program: &Path, line: &[u16]) -> io::Result<u32> {
+/// Runs a program without admin rights. `line`: its command line with a zero at the end.
+pub fn run_lowered(program: &Path, line: &[u16]) -> io::Result<u32> {
     let token = lowered(&own_token()?)?;
     let mut line = line.to_vec();
     unsafe {
@@ -246,7 +254,11 @@ fn lowered(token: &OwnedHandle) -> io::Result<OwnedHandle> {
         let system = system.as_ptr().cast_mut().cast();
         check(AddAccessAllowedAce(list, ACL_REVISION, GENERIC_ALL, system))?;
     }
-    set(&new, TokenDefaultDacl, &TOKEN_DEFAULT_DACL { DefaultDacl: list })?;
+    set(
+        &new,
+        TokenDefaultDacl,
+        &TOKEN_DEFAULT_DACL { DefaultDacl: list },
+    )?;
     Ok(new)
 }
 

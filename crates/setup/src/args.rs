@@ -65,7 +65,7 @@ impl Args {
             && !(self.update && !install)
             && (self.update == self.then.is_some() || (self.recover && !self.update))
             && (!self.autostart || (self.quiet && install && !self.update))
-            && (!self.delete_data || (self.uninstall && self.quiet))
+            && (!self.delete_data || self.uninstall)
     }
 }
 
@@ -96,6 +96,7 @@ mod tests {
         let without = [
             "--uninstall",
             "--uninstall --quiet",
+            "--uninstall --delete-data",
             "--uninstall --quiet --delete-data",
             "--recover",
             "--recover --then=tray",
@@ -124,7 +125,6 @@ mod tests {
             "--uninstall --recover",
             "--uninstall --then=tray",
             "--uninstall --update --then=tray",
-            "--uninstall --delete-data",
             "--quiet --delete-data",
             "--recover --autostart --quiet",
             "--mock",

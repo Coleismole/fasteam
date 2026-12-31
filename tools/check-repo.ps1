@@ -73,6 +73,7 @@ foreach ($file in $files) {
     if ($text -cmatch 'ey[AJ][A-Za-z0-9_-]{17,}') { $problems.Add("${file}: looks like a sign-in token") }
     if ($file -match '\.slint$|(^|/)text\.rs$' -and $text -match $labelPattern) { $problems.Add("${file}: a label that offers $($Matches[0])") }
     if ($file -match $scriptPattern -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
+    if ($file -match '^crates/setup/' -and $text -match '(?i)Software\\{1,2}Valve') { $problems.Add("${file}: names a registry key of Steam") }
     if ($file -match '\.rs$' -and $file -notmatch $mayNameHosts -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
 }
 
@@ -141,12 +142,13 @@ foreach ($line in $packages) {
 # ---- crate borders ----
 
 # The window and the web view never touch the core or the sign-in, the core never touches the network,
-# the host draws nothing, and only the web view has a browser. With all features, so that the builds for attended tests keep to it as well.
+# the host draws nothing, only the web view has a browser, and the setup knows nothing but names. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
     @('fasteam-ui', '^(fasteam-(core|auth)|webview2-com[a-z-]*) '),
     @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
     @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
-    @('fasteam-web', '^(fasteam-(core|auth) |(i-)?slint[a-z-]* )')
+    @('fasteam-web', '^(fasteam-(core|auth) |(i-)?slint[a-z-]* )'),
+    @('fasteam-setup', '^(fasteam-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

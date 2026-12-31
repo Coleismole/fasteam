@@ -2,6 +2,7 @@
 //! `fasteam-web.exe`, and names shared with the bench.
 #![forbid(unsafe_code)]
 
+pub mod brand;
 mod content;
 pub mod control;
 mod library;

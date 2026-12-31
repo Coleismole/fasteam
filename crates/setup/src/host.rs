@@ -4,7 +4,7 @@ use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use std::time::{Duration, Instant};
 
 use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
@@ -17,8 +17,8 @@ use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateProcessW, GetExitCodeProcess, OpenEventW, OpenMutexW, OpenProcess,
     QueryFullProcessImageNameW, ReleaseMutex, TerminateProcess, WaitForSingleObject,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, RegisterWindowMessageW, SendMessageTimeoutW, SMTO_NORMAL,
@@ -27,14 +27,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::args::Then;
 use crate::hook;
 use crate::place::Place;
-use crate::shell::wide;
+use crate::wide::wide;
 use crate::End;
 
 const VERSION_LIMIT: Duration = Duration::from_secs(20);
 /// fasteam itself gives up after 15 s.
 const QUIT_LIMIT: Duration = Duration::from_secs(60);
 const REPAIR_LIMIT: Duration = Duration::from_secs(20);
-const MUTEX_LIMIT: Duration = Duration::from_secs(15);
+pub const MUTEX_LIMIT: Duration = Duration::from_secs(15);
 const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 
 pub struct Process(OwnedHandle);
@@ -275,6 +275,7 @@ pub fn start_and_wait(place: &Place, args: &[String]) -> bool {
             if !good && !successor_starts(place) && look(place).is_none() {
                 break;
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
     if !good {
@@ -319,7 +320,7 @@ fn end_successors(place: &Place) {
         if ok == 0 {
             continue;
         }
-        let path = unsafe { crate::shell::from_wide_ptr(path.as_ptr()) };
+        let path = unsafe { crate::wide::from_wide_ptr(path.as_ptr()) };
         let inside = Path::new(&path).canonicalize();
         if inside.is_ok_and(|path| path.parent() == Some(&folder)) {
             process.end();
@@ -333,7 +334,7 @@ fn processes() -> Vec<u32> {
     let mut pids = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE || snapshot == null_mut() {
+        if snapshot == INVALID_HANDLE_VALUE || snapshot.is_null() {
             return pids;
         }
         let snapshot = OwnedHandle::from_raw_handle(snapshot);
@@ -367,9 +368,17 @@ mod tests {
             (None, Some(None), "--tray --mock=id=x"),
             (None, steam, "--tray --parked=stock-steam:0 --mock=id=x"),
             (Some(Then::Window), None, "--mock=id=x"),
-            (Some(Then::Window), steam, "--parked=stock-steam:0 --mock=id=x"),
+            (
+                Some(Then::Window),
+                steam,
+                "--parked=stock-steam:0 --mock=id=x",
+            ),
             (Some(Then::Tray), None, "--tray --mock=id=x"),
-            (Some(Then::Parked), steam, "--tray --parked=stock-steam:0 --mock=id=x"),
+            (
+                Some(Then::Parked),
+                steam,
+                "--tray --parked=stock-steam:0 --mock=id=x",
+            ),
             (Some(Then::Parked), None, "--tray --parked=busy --mock=id=x"),
         ] {
             assert_eq!(args(then, was).as_deref(), Some(expected));

@@ -24,34 +24,33 @@ use windows_sys::Win32::System::Registry::{
     RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER,
     REG_DWORD, REG_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
 };
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemDirectoryW, GetVersionExW, OSVERSIONINFOW,
+};
 use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 
 use crate::journal::Version;
 use crate::place::{same_folder, Place};
-
-/// Zero-terminated UTF-16.
-pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
-    text.as_ref().encode_wide().chain(Some(0)).collect()
-}
-
-fn from_wide(text: &[u16]) -> OsString {
-    let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
-    OsString::from_wide(&text[..end])
-}
-
-/// # Safety
-/// `text` must be a zero-terminated string.
-pub unsafe fn from_wide_ptr(text: *const u16) -> OsString {
-    let mut len = 0;
-    while *text.add(len) != 0 {
-        len += 1;
-    }
-    OsString::from_wide(std::slice::from_raw_parts(text, len))
-}
+use crate::wide::{from_wide, wide};
 
 pub fn set_app_id() {
     // Without it our windows only get a taskbar button of their own.
     unsafe { SetCurrentProcessExplicitAppUserModelID(wide(brand::APP_ID).as_ptr()) };
+}
+
+pub fn system_folder() -> Option<PathBuf> {
+    let mut path = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) };
+    (len > 0 && (len as usize) < path.len()).then(|| from_wide(&path).into())
+}
+
+/// 10 or later. It is 64-bit, as this program is. Windows only says so because `app.manifest` names it.
+pub fn windows_is_new_enough() -> bool {
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    unsafe { GetVersionExW(&mut info) != 0 && info.dwMajorVersion >= 10 }
 }
 
 /// The first three numbers of the file version. `None` if the file is missing or has none.
@@ -61,17 +60,27 @@ pub fn version_of(path: &Path) -> Option<Version> {
         let size = GetFileVersionInfoSizeW(path.as_ptr(), null_mut());
         // u32, because the content is aligned like that.
         let mut data = vec![0u32; (size as usize).div_ceil(4)];
-        let got = size > 0 && GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) != 0;
+        let got =
+            size > 0 && GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) != 0;
         let (mut info, mut len) = (null_mut(), 0);
         let found = got
-            && VerQueryValueW(data.as_ptr().cast(), wide(r"\").as_ptr(), &mut info, &mut len) != 0
+            && VerQueryValueW(
+                data.as_ptr().cast(),
+                wide(r"\").as_ptr(),
+                &mut info,
+                &mut len,
+            ) != 0
             && len as usize >= size_of::<VS_FIXEDFILEINFO>();
         if !found {
             return None;
         }
         let info = info.cast::<VS_FIXEDFILEINFO>().read_unaligned();
         let (high, low) = (info.dwFileVersionMS, info.dwFileVersionLS);
-        Some(Version((high >> 16) as u16, high as u16, (low >> 16) as u16))
+        Some(Version(
+            (high >> 16) as u16,
+            high as u16,
+            (low >> 16) as u16,
+        ))
     }
 }
 
@@ -153,7 +162,7 @@ pub fn write_entry(place: &Place, version: Version, bytes: u64) -> io::Result<()
     let mock = place.mock_arg().map(|id| format!(" --mock={id}"));
     let uninstall = format!("--uninstall{}", mock.unwrap_or_default());
     let quiet = format!("{uninstall} --quiet");
-    for (name, text) in [
+    let texts: [(&str, OsString); 8] = [
         ("DisplayName", brand::PRODUCT.into()),
         ("DisplayVersion", version.to_string().into()),
         ("Publisher", brand::PUBLISHER.into()),
@@ -162,7 +171,8 @@ pub fn write_entry(place: &Place, version: Version, bytes: u64) -> io::Result<()
         ("URLInfoAbout", brand::PROJECT.into()),
         ("UninstallString", command(&place.setup(), &uninstall)),
         ("QuietUninstallString", command(&place.setup(), &quiet)),
-    ] {
+    ];
+    for (name, text) in texts {
         write_text(key, name, &text)?;
     }
     write_number(key, "EstimatedSize", (bytes / 1024) as u32)?;
@@ -276,7 +286,11 @@ fn read_link(path: &Path) -> Result<(PathBuf, String)> {
         let path = wide(path);
         file.Load(PCWSTR(path.as_ptr()), STGM_READ)?;
         let mut target = [0u16; 1024];
-        link.GetPath(&mut target, null::<()>().cast_mut().cast(), SLGP_RAWPATH.0 as u32)?;
+        link.GetPath(
+            &mut target,
+            null::<()>().cast_mut().cast(),
+            SLGP_RAWPATH.0 as u32,
+        )?;
         let store: IPropertyStore = link.cast()?;
         let id = store.GetValue(&PKEY_AppUserModel_ID)?;
         Ok((from_wide(&target).into(), id.to_string()))

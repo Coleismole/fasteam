@@ -140,7 +140,7 @@ fn unhex(text: &str) -> Option<Hash> {
         return None;
     }
     let mut out = [0; 32];
-    for (i, pair) in bytes.chunks_exact(2).enumerate() {
+    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
         out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
     }
     Some(out)
@@ -240,10 +240,8 @@ mod tests {
     }
 
     fn whole(journal: &Journal, seen: &[Seen], new: bool) -> bool {
-        let pairs = journal.files.iter().zip(seen);
-        pairs
-            .map(|(f, s)| s.now == if new { Some(f.new) } else { f.old })
-            .all(|ok| ok)
+        let mut pairs = journal.files.iter().zip(seen);
+        pairs.all(|(f, s)| s.now == if new { Some(f.new) } else { f.old })
     }
 
     /// A stop after every single move, in both directions, and a stop during each repair.
@@ -269,7 +267,12 @@ mod tests {
                             assert!(first || seen.last().unwrap().now.is_some());
                         }
                     }
-                    while step(&journal, &mut seen, &plan(&journal, &seen)) {}
+                    loop {
+                        let plan = plan(&journal, &seen);
+                        if !step(&journal, &mut seen, &plan) {
+                            break;
+                        }
+                    }
                     assert!(whole(&journal, &seen, undone == 0));
                 }
             }
@@ -357,7 +360,15 @@ mod tests {
             assert_eq!(Version::parse(good).unwrap().to_string(), good);
         }
         for bad in [
-            "", "1", "1.2", "1.2.3.4", "01.2.3", "1.2.65536", "1.2.+3", "1..3", " 1.2.3",
+            "",
+            "1",
+            "1.2",
+            "1.2.3.4",
+            "01.2.3",
+            "1.2.65536",
+            "1.2.+3",
+            "1..3",
+            " 1.2.3",
         ] {
             assert_eq!(Version::parse(bad), None, "{bad}");
         }
