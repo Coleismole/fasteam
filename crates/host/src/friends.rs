@@ -648,11 +648,11 @@ impl CoreThread {
                 let before = None;
                 match core.ask(Ask::History { friend, before })? {
                     Some(ticket) => self.add_request(ticket, What::History { older: false }),
-                    None => self.send_lines(Vec::new(), CHAT_RESET | CHAT_FAILED),
+                    None => self.history_failed(),
                 }
             } else if !waits {
                 self.friends.history_due = None;
-                self.send_lines(Vec::new(), CHAT_RESET | CHAT_FAILED);
+                self.history_failed();
             }
         }
         if std::mem::take(&mut self.friends.older_due) {
@@ -751,10 +751,8 @@ impl CoreThread {
                 let older = if chat.has_older() { CHAT_OLDER } else { 0 };
                 self.send_lines(lines, reset | CHAT_COMPLETE | older);
             }
-            (What::History { older }, _) => {
-                let reset = if older { 0 } else { CHAT_RESET };
-                self.send_lines(Vec::new(), reset | CHAT_FAILED);
-            }
+            (What::History { older: true }, _) => self.send_lines(Vec::new(), CHAT_FAILED),
+            (What::History { older: false }, _) => self.history_failed(),
             (
                 What::Say {
                     window,
@@ -817,6 +815,14 @@ impl CoreThread {
     fn send_new_lines(&mut self, lines: Vec<Line>) {
         if !lines.is_empty() {
             self.send_lines(lines, 0);
+        }
+    }
+
+    fn history_failed(&mut self) {
+        self.send_lines(Vec::new(), CHAT_RESET | CHAT_FAILED);
+        if let Some(chat) = &mut self.friends.chat {
+            let lines = chat.first_page_failed();
+            self.send_new_lines(lines);
         }
     }
 
@@ -1014,7 +1020,10 @@ impl CoreThread {
         if waits || self.friends.older_due {
             self.friends.history_due = None;
             self.friends.older_due = false;
-            self.send_lines(Vec::new(), CHAT_FAILED | if waits { CHAT_RESET } else { 0 });
+            match waits {
+                true => self.history_failed(),
+                false => self.send_lines(Vec::new(), CHAT_FAILED),
+            }
         }
         core.link_close();
         self.friends.link = LinkState::Off;
@@ -1414,6 +1423,27 @@ mod tests {
         rig.tick(vec![]);
         let chat = rig.thread.friends.chat.as_ref().unwrap();
         assert!(chat.friend == 6 && !chat.loaded);
+    }
+
+    #[test]
+    fn a_failed_history_holds_no_lines_back() {
+        let mut rig = rig("failed-history", Presence::Invisible);
+        rig.core.gives_tickets = true;
+        put(&mut rig, Order::Look(Look::Chat(5)));
+        rig.tick(vec![]);
+        let newest = |rig: &Rig| rig.thread.friends.chat.as_ref().unwrap().newest();
+        rig.core.pushed.push(Push::Message {
+            friend: 5,
+            line: line(Secret::from_vec(b"x".to_vec())),
+            quiet: false,
+        });
+        rig.tick(vec![]);
+        assert_eq!(newest(&rig), None, "it waits for the history");
+        let history = open(&rig, is_history)[0];
+        let failed = Reply::Failed { code: 2 };
+        rig.core.replies.push((history, failed));
+        rig.tick(vec![]);
+        assert!(newest(&rig).is_some());
     }
 
     #[test]

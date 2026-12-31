@@ -360,13 +360,13 @@ The choice is kept in `settings.bin`. At `Unset` nothing is sent, ever.
 
 ### 7.3 Friends list
 - The host keeps no friends table. It reads the list in slices of 8 ms when `Look(Friends)` or `Look(Chat)` comes, sends it as one item and forgets it. If the core has no list yet: again each tick for 30 s, then `FriendRows` with the flag 4. Never an empty list: that would say that he has no friends. At the first `FriendsChanged` after that, the list is read again.
-- While a window looks: `FriendChanged` ids are collected without duplicates, and after the step each row is read once. Above 32, or at `FriendsChanged`: the whole list, at most once per 2 s.
+- While a window looks: `FriendChanged` ids are collected without duplicates, and after the step each row is read once, the first ones at once and then at most once per 2 s: each hand-over wakes the main thread, too. Above 32, or at `FriendsChanged`: the whole list, at most once per 2 s.
 - Without a window that looks, the ids are dropped without a call. Exception: `FriendsChanged` counts the received requests if a notice for them is allowed (7.6), at most once per 10 s.
 - **At the end of a sign-in** (Sign out, `Held`, `Out`) the host drops counts, ids, the target of a balloon and the news flag, and sends `Unread` with 0. A lost connection drops nothing.
 
 ### 7.4 Chat
 - **Counts:** `Sessions` once after each sign-in or reconnect with the link ready, and after a `Gap`. Then pushes add, and `Read` clears if its time is not older than the last message. At most 255 friends, 999 each.
-- **A chat opens** (`Look(Chat)`): `History` without `before`, sent with the flags reset and complete. Pushes for this friend follow as lines. `Older` asks for the 50 before the oldest one, at most 500 lines in all.
+- **A chat opens** (`Look(Chat)`): `History` without `before`, sent with the flags reset and complete. Pushes for this friend follow as lines, and if the history failed, without waiting for it. `Older` asks for the 50 before the oldest one, at most 500 lines in all.
 - **A push without that chat open:** the count grows, the text is wiped at once. The server has it, and `History` brings it back. `quiet` (low priority) gives no notice. A line sent from another device is shown but not counted.
 - Lines are ordered by time and ordinal, and the same pair is shown once. More than 200 waiting lines: drop them, load the history again.
 - **`Say`:** checked again in the host: reach, gates, the choice is Online or Invisible and `Shown` is not `Nothing` (else `Off`), `In`, link ready, friend (`GetFriendRelationship` is 3), 1 to 2,000 bytes, valid text. Then the limits: one per second, 10 per minute and friend, 20 per minute in all, one open `Say`. Then exactly one `ask`. The limits are ours; the core has none on this path [B].

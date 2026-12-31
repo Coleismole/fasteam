@@ -554,6 +554,8 @@ pub struct Chat {
     pub loaded: bool,
     /// Came before that.
     early: Vec<Line>,
+    /// The newest lines could not be loaded, so nothing waits for them.
+    failed: bool,
     /// Time and ordinal of what the window has.
     shown: HashSet<(u32, u32)>,
     /// Of the oldest and the newest line.
@@ -575,6 +577,7 @@ impl Chat {
             window,
             loaded: false,
             early: Vec::new(),
+            failed: false,
             shown: HashSet::new(),
             ends: None,
             more: false,
@@ -600,8 +603,17 @@ impl Chat {
     pub fn first_page(&mut self, mut lines: Vec<Line>, more: bool) -> Vec<Line> {
         lines.append(&mut self.early);
         self.loaded = true;
+        self.failed = false;
         self.more = more;
         self.take_in(lines)
+    }
+
+    /// There is no newest page. Returns what has waited for it: a text that was sent must not
+    /// vanish.
+    pub fn first_page_failed(&mut self) -> Vec<Line> {
+        self.failed = true;
+        let early = std::mem::take(&mut self.early);
+        self.take_in(early)
     }
 
     pub fn older_page(&mut self, lines: Vec<Line>, more: bool) -> Vec<Line> {
@@ -627,7 +639,7 @@ impl Chat {
 
     /// What of these the window may get now.
     pub fn new_lines(&mut self, lines: Vec<Line>) -> Vec<Line> {
-        if !self.loaded {
+        if !self.loaded && !self.failed {
             self.early.extend(lines);
             return Vec::new();
         }
@@ -1258,6 +1270,15 @@ mod tests {
         assert!(!chat.has_older(), "nothing new, so no end");
         chat.reload();
         assert!(!chat.loaded && chat.friend == 5 && chat.newest().is_none());
+
+        // Without a history nothing waits for it, and "Try again" brings everything once.
+        assert!(chat.new_lines(vec![line(11, 0)]).is_empty());
+        assert_eq!(times(&chat.first_page_failed()), [(11, 0)]);
+        assert_eq!(times(&chat.new_lines(vec![line(12, 0)])), [(12, 0)]);
+        assert!(!chat.has_older() && chat.newest() == Some(12));
+        chat.reload();
+        let page = chat.first_page(vec![line(11, 0), line(12, 0)], false);
+        assert_eq!(times(&page), [(11, 0), (12, 0)]);
 
         let mut chat = Chat::new(5, 1);
         chat.first_page((1_000..1_499).map(|t| line(t, 0)).collect(), true);
