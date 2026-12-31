@@ -336,7 +336,7 @@ handlers: extern "system" fn(*mut Buffer, i32) -> u8, both return 0
 - `fs-core` makes all calls. Command bit `SOCIAL = 1024`. `Shared` gains a FIFO of 8 orders from the window with its number, and one slot for output. Texts in it are `Secret`.
 - **What the window gets by itself:** after every greeting `Social` and `Unread`; both again at each change, and `Unread` also after each new sign-in, even if it is empty and unchanged: the window drops its counts at the end of a sign-in. A `Show` for a window that has to be opened first waits for its greeting. `Social` for a change of the web view comes from `fs-main`, everything else in it from `fs-core`: one struct behind one mutex, always sent complete.
 - Order per tick: ..., content, then at most **one** order, one slice of the list, the open requests, the pushes.
-- Tick **250 ms** while a chat is open in a greeted window or a request is open, else 1100 ms. No new timer and no new thread. A message in the tray is noticed at most about 1.1 s late.
+- Tick **300 ms** while a chat is open in a greeted window or a request is open, else 1100 ms. No new timer and no new thread. A message in the tray is noticed at most about 1.1 s late.
 - `Risk::Social` is written before the first use of each group in a process (list, link, each kind of request, announcing) and cleared 10 s later or at a normal stop. A second use inside that time only extends it. The mark of another group of calls (`SignIn`, `Library`, `SignOut`, `Content`) is never overwritten; the call waits. A `Say` that has waited 10 s is answered with `TooFast` and not sent: a text must not go out long after the key. Found at start: reach is `None` for this run.
 - An `Err` from any social call: reach `None` for this run, link closed, everything open answered with `Failed`. Nothing else stops. One log line.
 
@@ -583,7 +583,7 @@ Subscribing in the Workshop is a matter of the page. Whether our core then loads
 ## 10. Logging (all owners)
 **Never:** SteamID or account id, name, nickname, number of a picture, text, length of a text, number of friends, requests, messages or unread ones, the chosen or shown state, page or its id, address, host, title, the setting for notices.
 
-Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`, `web.start_failed code`, `settings.failed op code` (codes of Windows). `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
+Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`, `web.start_failed code`, `web.create_failed code`, `settings.failed op code` (codes of Windows). `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
 
 ## 11. Mock (owner 2)
 Reach is `Full` although the trust is `Unknown`. Everything is in memory. Friend ids are built from a number at run time.
@@ -617,7 +617,7 @@ Reach is `Full` although the trust is `Unknown`. Everything is in memory. Friend
 - The limits of `fr-open` and `chat-open` are assumptions. If the first honest measurement misses one, change it once, with the numbers in the report. Idle limits do not change.
 - **A web view has no limit.** Expect about 240 MB private and 390 MB committed for a store page [M]; more when signed in. It is reported, and the window of fasteam does not hide it. The tray budget holds whenever no web view is open.
 - An idle run ends with exit 2 if bit 1, 2 or 4 of `QUERY_SOCIAL` is set. `fr-tray`, and a signed-in run with the real core once `PROVEN_LINK` is open, also end so if bit 3 is **not** set: otherwise a budget would be kept by a link that never opened. The bench posts `Look` and `Say` through the window's own keys, never by a side door.
-- Must-fail: `friend_churn=2000` with the list open breaks the CPU limit of `fr-open`.
+- Must-fail: `spin_pct=1` with friends breaks the CPU limit. `friend_churn=2000`, the first choice, no longer does on every PC, because the host hands on changes at most once per 2 s.
 - `web-after` once more with `web=selftest`, 10 times: after each close no process is left in the job after 5 s, and the folder is gone. If the machine of GitHub has no WebView2 runtime, the step says "not measured" in the summary, and the lead runs it on the owner's PC. It never passes in silence.
 - **Real core:** the bench starts the host with `--no-announce` (5.2) and ends with exit 2 if bit 5 is set. With `--announced` (O-5) it leaves the argument out and ends with exit 2 if bit 5 is not set within 60 s of `In`; it never makes a choice.
 - **CI:** the job `attended` builds only the window program beside the host today. Both it and `release` have to build `fasteam-web` as well, and `sign.ps1`, `pe` and the signing rehearsal get three files.

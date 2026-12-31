@@ -590,6 +590,7 @@ impl Drop for Mock {
         if std::thread::panicking() {
             eprintln!("--- host.log\n{}", self.log("host.log"));
             eprintln!("--- ui.log\n{}", self.log("ui.log"));
+            eprintln!("--- web.log\n{}", self.log("web.log"));
         }
         let _ = fs::remove_dir_all(self.data());
         let _ = fs::remove_file(folder().join(&self.stock));

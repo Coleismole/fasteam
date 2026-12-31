@@ -1522,6 +1522,44 @@ fn a_field_that_comes_back_does_not_take_the_focus() {
 }
 
 #[test]
+fn a_field_that_goes_away_leaves_the_tabs_alone() {
+    let test = chatting("field-tabs");
+    test.press_after(Key::Backtab, 4, Key::RightArrow);
+    test.social(Social { can: 0, ..ONLINE });
+    test.press(Key::Return);
+    assert_eq!(test.tab(), Tab::Downloads);
+}
+
+#[test]
+fn the_keys_work_after_a_reload_without_the_row_of_the_focus() {
+    each([0, 50], |from| {
+        let test = chatting(&format!("row-gone-{from}"));
+        let lines = |from: u32| (from..100).map(|n| line(60_000 + n, false, "some words"));
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines(0).collect());
+        (0..4).for_each(|_| test.press(Key::PageUp));
+        let rows = test.with_role(AccessibleRole::ListItem).into_iter();
+        let mut at = rows.map(|row| row.absolute_position());
+        let at = at.find(|at| at.y > 200.0).unwrap();
+        let at = |x| LogicalPosition::new(at.x + x, at.y + 18.0);
+        test.mouse(at(36.0), PointerEventButton::Left, true);
+        let moved = WindowEvent::PointerMoved { position: at(90.0) };
+        test.screen.dispatch_event(moved);
+        test.mouse(at(90.0), PointerEventButton::Left, false);
+        test.settle();
+        let copied = || {
+            *test.clipboard.borrow_mut() = None;
+            test.control("c");
+            test.clipboard.borrow().is_some()
+        };
+        assert!(copied());
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines(from).collect());
+        assert_eq!(copied(), from == 0, "a row that stays keeps its selection");
+        test.press(Key::Escape);
+        assert!(!test.chat_open(), "the keyboard is dead");
+    });
+}
+
+#[test]
 fn page_up_from_copy_keeps_the_keyboard() {
     each([1, 2, 3], |pages| {
         let test = chatting(&format!("copy-page-{pages}"));
@@ -1582,6 +1620,44 @@ fn a_failed_reload_keeps_the_messages() {
     assert_eq!(test.lines().last().unwrap(), "live");
     test.write("a");
     assert_eq!(test.seen(), 0, "something may be missing");
+}
+
+#[test]
+fn earlier_messages_after_a_failed_reload_do_not_load_for_ever() {
+    let test = chatting("older-reload-failed");
+    let start = CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE;
+    test.chat(2, start, vec![line(1_000, false, "x")]);
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    test.sent();
+    test.click(&test.button("Load earlier messages"));
+    assert!(test.sent().contains(&UiMsg::Older { friend: 2 }));
+    test.chat(2, CHAT_FAILED, Vec::new());
+    assert!(test.enabled_button("Load earlier messages"));
+    assert!(test.has_text(text::CHAT_FAILED));
+    test.click(&test.button("Try again"));
+    assert!(test.sent().contains(&UiMsg::Look(Look::Chat(2))));
+}
+
+#[test]
+fn a_refused_text_without_a_history_keeps_its_place() {
+    let test = start("refused-place");
+    test.people(&all_kinds());
+    test.event(Event::Show(Show::Chat(2)));
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    test.chat(2, 0, vec![line(1_000, false, "one")]);
+    std::thread::sleep(Duration::from_millis(600));
+    test.write("two");
+    test.press(Key::Return);
+    test.said(1, 2, SayWhy::Limited);
+    test.chat(2, 0, vec![line(1_010, true, "three")]);
+    test.chat(2, 0, vec![line(1_020, false, "four")]);
+    let two = format!("two | {}", text::said(SayWhy::Limited, 0));
+    let want = ["one", &two, "three", "four"];
+    assert_eq!(test.lines()[1..], want);
+    let history = [(1_000, "one"), (1_010, "three"), (1_020, "four")];
+    let history = history.map(|(time, text)| line(time, false, text));
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE, history.into());
+    assert_eq!(test.lines()[1..], want);
 }
 
 #[test]

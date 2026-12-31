@@ -47,7 +47,8 @@ struct Own {
     text: Secret,
     /// `None` while there is no answer.
     refused: Option<(SayWhy, i32)>,
-    /// The newest line at that time. `None` while the history is not there: it comes before the text.
+    /// The newest line at that time. `None` while the history is not there: it comes before the text,
+    /// and the first line that comes meanwhile after it.
     after: Option<Key>,
     /// The user has read the reason.
     read: bool,
@@ -174,10 +175,19 @@ impl Talk {
         }
     }
 
+    /// The place of the texts that were written without a history.
+    fn place_early(&mut self, after: Key) {
+        let friend = self.friend;
+        let early = |own: &&mut Own| Some(own.friend) == friend && own.after.is_none();
+        let early = self.own.iter_mut().filter(early);
+        early.for_each(|own| own.after = Some(after));
+    }
+
     /// Takes lines of the open chat. If the friend has just written something, returns the line
     /// before it.
     fn take(&mut self, flags: u8, lines: Vec<Line>) -> Option<Key> {
         let before = self.newest_of_friend();
+        let last = self.newest();
         let live = !self.loading;
         let opened = self.just_opened();
         if flags & CHAT_RESET != 0 {
@@ -188,6 +198,16 @@ impl Talk {
         let shown = self.incoming.take();
         let shown = shown.map(|new| std::mem::replace(&mut self.messages, new));
         lines.into_iter().for_each(|line| self.add(line));
+        if live && flags & CHAT_RESET == 0 {
+            let first = self.messages.iter().map(|m| m.key).find(|key| *key > last);
+            if let Some((time, ordinal)) = first {
+                // Right before this line.
+                self.place_early(match ordinal {
+                    0 => (time.saturating_sub(1), u32::MAX),
+                    _ => (time, ordinal - 1),
+                });
+            }
+        }
         let surplus = self.messages.len().saturating_sub(MAX_LINES);
         self.messages.drain(..surplus);
         let failed = flags & CHAT_FAILED != 0;
@@ -205,10 +225,7 @@ impl Talk {
                 }
             } else {
                 self.older = flags & CHAT_OLDER != 0;
-                let (friend, newest) = (self.friend, self.newest());
-                let early = |own: &&mut Own| Some(own.friend) == friend && own.after.is_none();
-                let early = self.own.iter_mut().filter(early);
-                early.for_each(|own| own.after = Some(newest));
+                self.place_early(self.newest());
             }
             self.loading = false;
             self.loading_older = false;
@@ -382,8 +399,9 @@ pub struct Lines {
 }
 
 impl Lines {
-    /// Changes only the rows that are different, so that the list keeps its place.
-    fn sync(&self) {
+    /// Changes only the rows that are different, so that the list keeps its place. Returns where
+    /// that was, how many rows have gone and how many have come.
+    fn sync(&self) -> (usize, usize, usize) {
         let new = self.talk.borrow().rows();
         let old = self.rows.replace(new);
         let (at, gone, come) = {
@@ -401,6 +419,7 @@ impl Lines {
         if come > 0 {
             self.notify.row_added(at, come);
         }
+        (at, gone, come)
     }
 
     fn redraw(&self, wanted: Row) {
@@ -635,7 +654,7 @@ impl App {
             let talk = self.lines.talk.borrow();
             loads && !talk.loading && talk.messages.first().map(|m| m.key) != oldest
         };
-        self.lines.sync();
+        self.sync_rows();
         // A message in parts, and the button above that waits.
         let last = self.lines.talk.borrow().newest();
         self.lines.redraw(Row::Message(last));
@@ -669,7 +688,7 @@ impl App {
                 }
             }
         }
-        self.lines.sync();
+        self.sync_rows();
         self.lines.redraw(Row::Own(request));
         if self.window.global::<Chat>().get_at_end() {
             self.jump_to_end();
@@ -823,12 +842,26 @@ impl App {
         self.link.send(&msg);
         chat.set_text("".into());
         chat.set_counter("".into());
-        self.lines.sync();
+        self.sync_rows();
         self.jump_to_end();
         self.show_chat();
     }
 
     // ---- what the window shows ----
+
+    /// Tells the page if the row that has the focus is gone.
+    fn sync_rows(&self) {
+        let (at, gone, come) = self.lines.sync();
+        let chat = self.window.global::<Chat>();
+        let Ok(inside) = usize::try_from(chat.get_inside()) else {
+            return;
+        };
+        if inside >= at + gone {
+            chat.set_inside((inside + come - gone) as i32);
+        } else if inside >= at {
+            chat.set_lost(chat.get_lost().wrapping_add(1));
+        }
+    }
 
     fn row_of(&self, wanted: Row) -> Option<usize> {
         self.lines

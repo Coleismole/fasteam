@@ -254,7 +254,8 @@ fn killed_during_logon() {
     assert_eq!(count(&mock, "core.log_on"), 0, "no automatic sign-in");
     window.send(&UiMsg::UseSaved);
     window.wait_stage(Stage::In);
-    assert!(!has_mark(&mock));
+    // The library can already have set a mark of its own.
+    assert_ne!(fs::read(risk_file(&mock)).unwrap_or_default(), [1]);
     mock.quit();
     assert_eq!(host.exit_code(LONG), Some(0));
 
