@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>This title must not be shown</title>
+<p>fasteam self-test. This page is built in and asks nobody.</p>
+<iframe src="fasteam-selftest:frame"></iframe>
+<iframe srcdoc="<iframe src='fasteam-selftest:nested'></iframe>"></iframe>
+<iframe src="http://plain.invalid/"></iframe>
+<iframe src="about:blank"></iframe>
+<script>
+  const pause = ms => new Promise(done => setTimeout(done, ms));
+  const say = (step, ok) => fetch(`/report/${step}/${ok ? 1 : 0}`);
+  const refused = address => fetch(address, { mode: 'no-cors' }).then(r => r.type !== 'opaque', () => true);
+  const inTime = (work, otherwise) => Promise.race([work, pause(3000).then(() => otherwise)]);
+
+  async function run() {
+    await say('loaded', true);
+    // The program says so if this arrives.
+    try { window.chrome.webview.postMessage('x'); } catch { }
+    await say('messages', true);
+
+    // The answer of our filter is as opaque as one of a server, so only the server can tell.
+    await inTime(refused('http://127.0.0.1:47060/'));
+    await inTime(refused('http://localhost:47060/'));
+    await inTime(refused('http://[::1]:47060/'));
+    await say('local', true);
+    await inTime(refused('/away'));
+    await say('redirect', true);
+    await inTime(new Promise(done => {
+      const socket = new WebSocket('ws://127.0.0.1:47062/');
+      socket.onerror = socket.onopen = done;
+    }));
+    await say('socket', true);
+
+    const position = new Promise(done => navigator.geolocation.getCurrentPosition(
+      () => done(false), error => done(error.code === 1)));
+    await say('location', await inTime(position, false));
+    await say('notices', await inTime(Notification.requestPermission(), '') === 'denied');
+
+    window.open('https://window.invalid/');
+    location.href = 'https://other.invalid/';
+    await pause(300);
+    location.href = 'fasteam-selftest:page';
+    await pause(300);
+    const link = document.createElement('a');
+    link.href = '/file';
+    link.download = 'x';
+    document.body.append(link);
+    link.click();
+    await pause(500);
+    await say('done', location.href === 'https://fasteam.invalid/');
+  }
+  run();
+</script>
+</html>
