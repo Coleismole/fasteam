@@ -132,8 +132,11 @@ impl Test {
         });
     }
 
+    /// Without the two of a game page that are always there.
     fn buttons(&self) -> Vec<String> {
-        self.labels(AccessibleRole::Button)
+        let mut buttons = self.labels(AccessibleRole::Button);
+        buttons.retain(|label| label != "Store page" && label != "Workshop");
+        buttons
     }
 
     fn enabled(&self, label: &str) -> bool {
@@ -207,7 +210,7 @@ pub fn game_with_job(t: &Test) {
 }
 
 pub fn all_jobs(t: &Test) {
-    t.control("2");
+    t.control("3");
     t.event(Event::RowState {
         id: 5,
         flags: INSTALL_KNOWN | PARTLY,
@@ -309,7 +312,7 @@ fn a_page_opens_and_closes_where_the_list_was() {
     test.click(&test.button("Details"));
     assert!(test.page_open());
     // Another tab and back shows it again.
-    test.control("3");
+    test.control("5");
     assert!(test.sent().last() == Some(&UiMsg::Watch(Watch::Nothing)));
     test.control("1");
     assert!(test.page_open());
@@ -493,7 +496,7 @@ fn a_question_closes_when_its_app_changes() {
     assert!(!test.asks());
     test.picture(Run::Idle, Vec::new());
     ask("Uninstall");
-    test.control("2");
+    test.control("3");
     assert!(!test.asks());
     ask("Uninstall");
     test.event(Event::Library(Box::new(many(0))));
@@ -687,7 +690,7 @@ fn the_tab_lists_jobs_updates_and_folders() {
 #[test]
 fn what_the_core_allows() {
     let test = start("reach");
-    test.control("2");
+    test.control("3");
     let labels = || test.items().join("|");
     assert!(!labels().contains(text::NO_CHANGE) && !labels().contains(text::HELD));
     assert!(test.has_text(text::NO_DOWNLOAD));
@@ -732,7 +735,7 @@ fn update_all_waits_for_each_answer() {
     }
     test.library(table.finish(0, 0));
     test.picture(Run::Idle, Vec::new());
-    test.control("2");
+    test.control("3");
     test.click(&test.button("Update all"));
     assert_eq!(test.changes(), [("update", 1, 0)]);
     assert!(!test.enabled("Update all"));
@@ -771,7 +774,7 @@ fn update_all_waits_for_each_answer() {
 #[test]
 fn a_speed_limit_is_sent_and_follows_the_host() {
     let test = start("limit");
-    test.control("2");
+    test.control("3");
     let limit = test.find(AccessibleRole::Combobox, "Speed limit").unwrap();
     let value = || limit.accessible_value().unwrap_or_default().to_string();
     assert_eq!(value(), "As set in Steam");
@@ -810,7 +813,7 @@ fn the_focus_stays_with_its_game() {
         test.picture(Run::Paused, jobs.collect());
     };
     queue(&[1, 2, 3]);
-    test.control("2");
+    test.control("3");
     test.sent();
     // From Resume over the speed limit to the first Remove, then to the two buttons of the second.
     (0..4).for_each(|_| test.press(Key::Tab));
@@ -822,7 +825,7 @@ fn the_focus_stays_with_its_game() {
     queue(&[3, 1]);
     test.press(Key::Return);
     assert!(test.changes().is_empty());
-    test.control("3");
+    test.control("5");
     assert_eq!(test.tab(), Tab::Account);
 }
 
@@ -830,7 +833,7 @@ fn the_focus_stays_with_its_game() {
 fn a_new_job_beside_one_that_failed() {
     let test = Test::new("two-jobs");
     test.library(many(5));
-    test.control("2");
+    test.control("3");
     let failed = Entry {
         why: Why::NotStarted,
         ..job(1, Act::Update, Step::Failed)
@@ -868,7 +871,7 @@ fn long_lists_exist_only_where_they_are_seen() {
     }
     test.library(table.finish(0, 0));
     test.picture(Run::Idle, Vec::new());
-    test.control("2");
+    test.control("3");
     assert!(test.items().len() < 40, "{}", test.items().len());
     // All of them can be reached with Tab alone.
     test.press(Key::Tab);
@@ -888,7 +891,7 @@ fn long_lists_exist_only_where_they_are_seen() {
 #[test]
 fn numbers_are_drawn_at_most_once_per_second() {
     let test = start("redraw");
-    test.control("2");
+    test.control("3");
     test.picture(Run::Running, vec![running(1, 10)]);
     assert!(test.has_item("Amber Orchard, downloading, 10 percent"));
     test.picture(Run::Running, vec![running(1, 11)]);
@@ -982,7 +985,7 @@ fn one_row_changes_and_the_list_stays() {
 #[test]
 fn the_host_hears_again_what_we_watch() {
     let test = start("watch");
-    test.control("2");
+    test.control("3");
     assert!(test.sent() == [UiMsg::Watch(Watch::Downloads)]);
     // A lost connection changes nothing, a new sign-in starts from nothing.
     test.ready(Logon::Connecting);
@@ -992,7 +995,7 @@ fn the_host_hears_again_what_we_watch() {
     assert!(test.sent().is_empty());
     test.stage(Stage::In);
     assert!(test.sent() == [UiMsg::Watch(Watch::Downloads)]);
-    test.control("4");
+    test.control("6");
     assert!(test.sent() == [UiMsg::Watch(Watch::Nothing)]);
 }
 
@@ -1001,7 +1004,7 @@ fn signed_out_shows_the_way_in() {
     let test = Test::new("tab-out");
     test.ready(Logon::Out);
     test.stage(Stage::Out);
-    test.control("2");
+    test.control("3");
     assert!(test.has_text("Sign in first."));
     test.click(&test.button("Show QR code"));
     assert!(test.sent() == [UiMsg::StartQr]);
@@ -1015,7 +1018,7 @@ fn signed_out_shows_the_way_in() {
 #[test]
 fn quit_and_sign_out_ask_while_there_are_downloads() {
     let test = start("leave");
-    test.control("3");
+    test.control("5");
     test.picture(Run::Running, vec![running(1, 10)]);
     test.sent();
     for (label, want) in [("Quit", UiMsg::Quit), ("Sign out", UiMsg::SignOut)] {
@@ -1077,7 +1080,7 @@ fn nothing_of_one_user_is_left_for_the_next() {
     test.stage(Stage::Out);
     test.library(many(3));
     test.sent();
-    test.control("2");
+    test.control("3");
     let all: Vec<_> = test
         .all()
         .iter()
@@ -1116,7 +1119,7 @@ fn list(name: &str, size: (u32, u32), jobs: Vec<Entry>) -> Test {
     let mut test = Test::new(name);
     test.resize(size, 1.0);
     test.library(updates(9));
-    test.control("2");
+    test.control("3");
     let run = if jobs.is_empty() {
         Run::Idle
     } else {
@@ -1318,7 +1321,7 @@ fn an_old_question_does_not_come_back() {
     let test = start("again");
     let one = |id| test.picture(Run::Running, vec![running(id, 1)]);
     let none = || test.picture(Run::Idle, Vec::new());
-    test.control("3");
+    test.control("5");
     let quit = || {
         one(1);
         test.click(&test.button("Quit"));
@@ -1359,9 +1362,9 @@ fn a_tab_that_is_left_keeps_no_focus() {
     let focused = || test.app.window.global::<Downloads>().get_focused();
     (0..3).for_each(|_| test.press(Key::Tab));
     assert_eq!(focused(), "update 1/button");
-    test.control("3");
+    test.control("5");
     assert_eq!(focused(), "");
-    test.control("2");
+    test.control("3");
     assert_eq!(focused(), "");
 }
 

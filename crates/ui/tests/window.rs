@@ -9,8 +9,10 @@ use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
     read_ui, write_host, Act, AppInfo, AuthView, ByeReason, CoreState, Downloads, Entry, Folder,
-    HostMsg, Kind, LoadBuilder, Logon, Note, Part, Reach, Row, Run, Snapshot, Stage, Step, Trust,
-    UiMsg, Why, BUILD_ID, LIMIT_OF_STEAM, PROTO,
+    FriendList, FriendRow, HostMsg, Kind, Line, LineKind, LoadBuilder, Logon, Mood, Note, Part,
+    Presence, Reach, Relation, Row, Run, Secret, Show, Shown, Snapshot, Social, SocialReach, Stage,
+    Step, Trust, UiMsg, Why, BUILD_ID, CHAT_COMPLETE, CHAT_RESET, LIMIT_OF_STEAM, MAY_ANNOUNCE,
+    MAY_SAY, PROTO,
 };
 
 struct Window {
@@ -180,14 +182,62 @@ fn a_session_leaves_nothing_private_in_the_log() {
     }));
     // Time to draw and to look for covers.
     std::thread::sleep(Duration::from_secs(1));
+
+    window.send(&HostMsg::Social(Social {
+        reach: SocialReach::Full,
+        can: MAY_ANNOUNCE | MAY_SAY,
+        own: Presence::Online,
+        shown: Shown::Online,
+        ..Social::START
+    }));
+    let friend = FriendRow {
+        id: 77_000_123,
+        relation: Relation::Friend,
+        mood: Mood::Online,
+        app: 0,
+        avatar: [0xab; 20],
+        name: "Marker Friend",
+        nick: "Marker Nick",
+        game: "Marker Play",
+    };
+    let mut list = FriendList::new();
+    assert!(list.push(&friend));
+    list.finish().write_to(window.to.as_mut().unwrap()).unwrap();
+    window.send(&HostMsg::Unread(vec![(friend.id, 321)]));
+    window.send(&HostMsg::Show(Show::Chat(friend.id)));
+    let line = Line {
+        time: 1_000,
+        ordinal: 0,
+        from_me: false,
+        kind: LineKind::Text,
+        goes_on: false,
+        text: Secret::from_vec(b"marker message".to_vec()),
+    };
+    window.send(&HostMsg::Chat {
+        friend: friend.id,
+        flags: CHAT_RESET | CHAT_COMPLETE,
+        lines: vec![line],
+    });
+    // The user has opened it, so it counts as seen.
+    while window.receive() != (UiMsg::Seen { friend: friend.id }) {}
+    // The same for the pictures of friends.
+    std::thread::sleep(Duration::from_secs(1));
     window.send(&HostMsg::Bye(ByeReason::Refresh));
     assert_eq!(window.exit_code(), Some(0));
+    // Only the log. Nothing about a friend gets to the disk.
+    let instance = fs::read_dir(window.folder.join("fasteam")).unwrap().next();
+    let instance = instance.unwrap().unwrap().path();
+    let names: Vec<_> = fs::read_dir(instance)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["logs"]);
 
     let log = window.log();
     assert!(log.contains("cover.stats loaded=0"), "{log}");
     assert!(log.contains("ui.end code=0"), "{log}");
     let lower = log.to_lowercase();
-    for private in ["marker", "77000", "499", "88123", ":\\"] {
+    for private in ["marker", "77000", "499", "88123", "abab", ":\\"] {
         assert!(!lower.contains(private), "{private} in {log}");
     }
 }

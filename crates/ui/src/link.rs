@@ -6,16 +6,20 @@ use std::io::{self, Read};
 use std::os::windows::io::AsHandle;
 
 use fasteam_ipc::{
-    read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg, LibGap,
-    ReadError, Snapshot, UiMsg, Why, BUILD_ID, PROTO,
+    friend_rows, read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg,
+    LibGap, Line, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Why, BUILD_ID, PROTO,
+    ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
 };
 use fasteam_log::{log, Code};
 
+use crate::friends::{sorted, Friend};
 use crate::library::{Table, TableBuilder};
 
 /// Limits of the host for one library.
 const MAX_ROWS: usize = 20_000;
 const MAX_LOAD: usize = 4 * 1024 * 1024;
+/// Limit of the host for one friends list.
+const MAX_FRIENDS: usize = 2_500;
 
 /// What the reader thread tells the UI thread.
 pub enum Event {
@@ -41,6 +45,24 @@ pub enum Event {
         why: Why,
         code: u8,
     },
+    Social(Social),
+    /// `None`: the core has no list.
+    Friends(Option<Vec<Friend>>),
+    Friend(Friend),
+    Unread(Vec<(u32, u16)>),
+    Chat {
+        friend: u32,
+        flags: u8,
+        lines: Vec<Line>,
+    },
+    /// The answer to one `Say`.
+    Said {
+        request: u32,
+        friend: u32,
+        why: SayWhy,
+        code: i32,
+    },
+    Show(Show),
     Denied(Denial),
     Focus,
     Bye,
@@ -82,7 +104,7 @@ impl Link {
 /// `Broken` and `Lost`, or a `Hello` from another build.
 pub fn read_loop(pipe: &mut impl Read, post: impl Fn(Event)) {
     let mut greeted = false;
-    let mut load: Option<Load> = None;
+    let mut load = Loads::default();
     loop {
         let event = match read_host(pipe) {
             Ok(Some(HostMsg::Hello { proto, build, mock })) if !greeted => {
@@ -122,6 +144,13 @@ pub fn read_loop(pipe: &mut impl Read, post: impl Fn(Event)) {
     }
 }
 
+/// What has begun and is not complete.
+#[derive(Default)]
+struct Loads {
+    library: Option<Load>,
+    friends: Option<Vec<Friend>>,
+}
+
 /// A library of which the end is still missing.
 #[derive(Default)]
 struct Load {
@@ -131,12 +160,12 @@ struct Load {
 
 enum Taken {
     Event(Event),
-    /// Part of a library. There is nothing to show yet.
+    /// Part of a library or a friends list. There is nothing to show yet.
     Part,
 }
 
 /// `None` if the message is not allowed at this point.
-fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
+fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
     Some(Taken::Event(match msg {
         HostMsg::Hello { .. } => return None,
         HostMsg::State(snapshot) => {
@@ -156,7 +185,7 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
         HostMsg::Denied(denial) => Event::Denied(denial),
         HostMsg::Bye(_) => Event::Bye,
         HostMsg::LibNone(gap) => {
-            *load = None;
+            loads.library = None;
             Event::Gap(gap)
         }
         HostMsg::Downloads(downloads) => Event::Downloads(downloads),
@@ -167,11 +196,11 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
             request, why, code, ..
         } => Event::Done { request, why, code },
         HostMsg::LibStart => {
-            *load = Some(Load::default());
+            loads.library = Some(Load::default());
             return Some(Taken::Part);
         }
         HostMsg::Rows(body) => {
-            let load = load.as_mut()?;
+            let load = loads.library.as_mut()?;
             load.bytes += body.len();
             rows(&body)?.for_each(|row| load.table.push(&row));
             if load.table.len() > MAX_ROWS || load.bytes > MAX_LOAD {
@@ -184,26 +213,67 @@ fn take(msg: HostMsg, load: &mut Option<Load>) -> Option<Taken> {
             unknown,
             utc_offset_min,
         } => {
-            let table = load.take()?.table;
+            let table = loads.library.take()?.table;
             if table.len() != count as usize {
                 return None;
             }
             Event::Library(Box::new(table.finish(unknown, utc_offset_min)))
         }
-        HostMsg::Social(_)
-        | HostMsg::FriendRows { .. }
-        | HostMsg::Friend(_)
-        | HostMsg::Unread(_)
-        | HostMsg::Chat { .. }
-        | HostMsg::Said { .. }
-        | HostMsg::Show(_) => return Some(Taken::Part),
+        HostMsg::Social(social) => Event::Social(social),
+        HostMsg::FriendRows { flags, rows } => {
+            if flags & ROWS_NO_LIST != 0 {
+                loads.friends = None;
+                return Some(Taken::Event(Event::Friends(None)));
+            }
+            if flags & ROWS_FIRST != 0 {
+                loads.friends = Some(Vec::new());
+            }
+            let friends = loads.friends.as_mut()?;
+            friends.extend(friend_rows(rows.as_bytes())?.map(|row| Friend::new(&row)));
+            if friends.len() > MAX_FRIENDS {
+                return None;
+            }
+            if flags & ROWS_LAST == 0 {
+                return Some(Taken::Part);
+            }
+            Event::Friends(loads.friends.take().map(sorted))
+        }
+        HostMsg::Friend(row) => {
+            let row = friend_rows(row.as_bytes())?.next()?;
+            Event::Friend(Friend::new(&row))
+        }
+        HostMsg::Unread(counts) => Event::Unread(counts),
+        HostMsg::Chat {
+            friend,
+            flags,
+            lines,
+        } => Event::Chat {
+            friend,
+            flags,
+            lines,
+        },
+        HostMsg::Said {
+            request,
+            friend,
+            why,
+            code,
+        } => Event::Said {
+            request,
+            friend,
+            why,
+            code,
+        },
+        HostMsg::Show(show) => Event::Show(show),
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_ipc::{write_host, ByeReason, Kind, LoadBuilder, Row};
+    use fasteam_ipc::{
+        pack_friend, write_host, ByeReason, FriendList, FriendRow, Kind, LoadBuilder, Mood,
+        Relation, Row,
+    };
 
     fn hello() -> HostMsg {
         HostMsg::Hello {
@@ -255,6 +325,14 @@ mod tests {
                 Event::App(_) => "app".to_owned(),
                 Event::RowState { flags, .. } => format!("row {flags}"),
                 Event::Done { request, why, .. } => format!("done {request} {}", why.code()),
+                Event::Social(_) => "social".to_owned(),
+                Event::Friends(None) => "no friends list".to_owned(),
+                Event::Friends(Some(friends)) => format!("friends {}", friends.len()),
+                Event::Friend(_) => "friend".to_owned(),
+                Event::Unread(counts) => format!("unread {}", counts.len()),
+                Event::Chat { lines, .. } => format!("chat {}", lines.len()),
+                Event::Said { request, .. } => format!("said {request}"),
+                Event::Show(_) => "show".to_owned(),
                 Event::Denied(_) => "denied".to_owned(),
                 Event::Focus => "focus".to_owned(),
                 Event::Bye => "bye".to_owned(),
@@ -313,6 +391,56 @@ mod tests {
             events(&bytes(&[other, HostMsg::Focus])),
             ["hello false false"]
         );
+    }
+
+    #[test]
+    fn a_friends_list_is_complete_or_not_there() {
+        let row = |id| FriendRow {
+            id,
+            relation: Relation::Friend,
+            mood: Mood::Online,
+            app: 0,
+            avatar: [1; 20],
+            name: "A made-up name that is rather long, so that some frames are needed",
+            nick: "",
+            game: "",
+        };
+        let mut list = FriendList::new();
+        (1..=900).for_each(|id| assert!(list.push(&row(id))));
+        let mut whole = bytes(&[hello()]);
+        let start = whole.len();
+        list.finish().write_to(&mut whole).unwrap();
+        assert_eq!(events(&whole)[1..], ["friends 900", "lost"]);
+
+        let frame = |flags| HostMsg::FriendRows {
+            flags,
+            rows: pack_friend(&row(1)),
+        };
+        // The end without a start, and a new start before the end.
+        assert_eq!(events(&bytes(&[hello(), frame(ROWS_LAST)]))[1], "broken");
+        let again = [hello(), frame(ROWS_FIRST), frame(ROWS_FIRST | ROWS_LAST)];
+        assert_eq!(events(&bytes(&again))[1..], ["friends 1", "lost"]);
+        // The core has none. That is something else than an empty one.
+        let mut none = whole[..start].to_vec();
+        FriendList::missing().write_to(&mut none).unwrap();
+        FriendList::new().finish().write_to(&mut none).unwrap();
+        assert_eq!(events(&none)[1..], ["no friends list", "friends 0", "lost"]);
+        // More than the host may send.
+        let mut many = whole[..start].to_vec();
+        for part in 0..3 {
+            let mut list = FriendList::new();
+            (1..=900).for_each(|id| assert!(list.push(&row(part * 900 + id))));
+            let from = many.len();
+            list.finish().write_to(&mut many).unwrap();
+            // Joined to one list: only the first frame starts it, and none ends it.
+            let mut at = from;
+            while at < many.len() {
+                let len = usize::from(u16::from_le_bytes([many[at], many[at + 1]]));
+                many[at + 4] = u8::from(part == 0 && at == from);
+                at += 4 + len;
+            }
+        }
+        assert_eq!(events(&many)[1..], ["broken"]);
     }
 
     #[test]

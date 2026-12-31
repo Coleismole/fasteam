@@ -180,8 +180,10 @@ fn hanging_close_is_cut_off() {
     assert_eq!(old.exit_code(Duration::from_secs(7)), Some(1));
     mock.wait_parked(&old, ParkReason::StockSteam, Duration::from_secs(5));
     assert!(!old_ui.alive());
-    // The successor cleared the pid that the old process could not clear.
-    assert_eq!(mock.value("pid"), Some(0));
+    // The successor clears the pid that the old process could not clear, on its core thread.
+    wait_for("pid to go", LONG, || {
+        (mock.value("pid") == Some(0)).then_some(())
+    });
     mock.wait_ui();
     mock.quit();
     mock.assert_logs_clean();

@@ -1,0 +1,425 @@
+import { Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Aim, FriendItem, Friends, Web } from "state.slint";
+import { AimedButton, Body, Heading, Hint, PickBox } from "parts.slint";
+
+export component Portrait inherits Rectangle {
+    in property <FriendItem> friend;
+
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    clip: true;
+    background: friend.has-picture ? transparent : Palette.alternate-background;
+    if friend.has-picture: Image {
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+        source: friend.picture;
+        accessible-role: none;
+    }
+    if !friend.has-picture: Text {
+        text: friend.letter;
+        font-family: friend.font;
+        font-size: 15px;
+        opacity: 0.6;
+        accessible-role: none;
+    }
+}
+
+// What fasteam announces, and the way to change it.
+component OwnState inherits VerticalLayout {
+    spacing: 8px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: Friends.own;
+            min-width: 0;
+            font-weight: 600;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if Friends.can-choose && Friends.state != 0: PickBox {
+            width: 128px;
+            title: "How your friends see you";
+            choices: ["Online", "Invisible", "Offline"];
+            current: Friends.state - 1;
+            chosen(index) => { Friends.choose-state(index + 1); }
+        }
+    }
+    if Friends.can-choose && Friends.state == 0: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AimedButton { text: "Online"; chosen => { Friends.choose-state(1); } }
+        AimedButton { text: "Invisible"; chosen => { Friends.choose-state(2); } }
+        AimedButton { text: "Offline"; chosen => { Friends.choose-state(3); } }
+    }
+}
+
+component FriendRow inherits Rectangle {
+    in property <FriendItem> friend;
+    in property <int> index;
+    in property <bool> selected;
+    in property <bool> focused;
+    callback clicked();
+    callback opened();
+    callback menu(x: length, y: length);
+
+    height: 48px;
+    clip: true;
+
+    accessible-role: list-item;
+    accessible-label: friend.label;
+    accessible-item-index: index;
+    accessible-item-selectable: true;
+    accessible-item-selected: selected;
+    accessible-action-default => {
+        Friends.select(index);
+        Friends.open();
+    }
+
+    Rectangle {
+        x: 2px;
+        y: 1px;
+        width: parent.width - 4px;
+        height: parent.height - 2px;
+        border-radius: 4px;
+        background: selected ? Palette.accent-background.with-alpha(0.2) : transparent;
+        border-width: focused ? 2px : 0px;
+        border-color: Palette.accent-background;
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Aim.pressed();
+                if event.button == PointerEventButton.right {
+                    root.menu(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+        clicked => { root.clicked(); }
+        double-clicked => { root.opened(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Portrait { friend: root.friend; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: friend.name;
+                font-family: friend.font;
+                font-weight: 600;
+                min-width: 0;
+                overflow: elide;
+                opacity: friend.here || friend.request ? 1 : 0.7;
+                accessible-role: none;
+            }
+            Text {
+                text: friend.state;
+                font-family: friend.state-font;
+                // The text about a request needs two lines beside its button.
+                font-size: friend.request ? 11px : 12px;
+                wrap: friend.request ? word-wrap : no-wrap;
+                min-width: 0;
+                overflow: elide;
+                opacity: 0.8;
+                accessible-role: none;
+            }
+        }
+        if friend.unread > 0: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 20px;
+                min-width: max(20px, count.preferred-width + 12px);
+                border-radius: 10px;
+                background: Palette.accent-background;
+                count := Text {
+                    text: friend.unread;
+                    color: Palette.accent-foreground;
+                    font-size: 12px;
+                    font-weight: 600;
+                    accessible-role: none;
+                }
+            }
+        }
+        if friend.request: VerticalLayout {
+            alignment: center;
+            AimedButton {
+                text: "Open in web view";
+                accessible-description: friend.label;
+                chosen => { Friends.open-requests(); }
+            }
+        }
+    }
+}
+
+component FriendRows inherits ListView {
+    callback clicked();
+    callback menu(at: Point);
+
+    accessible-label: "Friends";
+    accessible-item-count: Friends.rows.length;
+    accessible-delegate-focus: Friends.current;
+
+    property <int> last: Friends.rows.length - 1;
+    out property <int> page: max(1, floor(self.visible-height / 48px));
+
+    protected function go(row: int) {
+        if last >= 0 {
+            Friends.select(clamp(row, 0, last));
+            self.ensure-row-visible(Friends.current, ScrollBehavior.instant);
+        }
+    }
+
+    protected function go-last() {
+        go(last);
+    }
+
+    protected function menu-of-current() {
+        if Friends.current >= 0 {
+            self.ensure-row-visible(Friends.current, ScrollBehavior.instant);
+            root.menu({ x: 54px, y: Friends.current * 48px + self.content-y + 40px });
+        }
+    }
+
+    public function to-top() {
+        self.content-y = 0;
+    }
+
+    function tell() {
+        Friends.scrolled(floor(-self.content-y / 48px), ceil(self.visible-height / 48px) + 1);
+    }
+
+    init => {
+        // The height first: a place outside of the content would be scrolled back to the top.
+        self.content-height = Friends.rows.length * 48px;
+        self.content-y = Friends.scroll-y;
+        if Friends.current >= 0 {
+            // The order may have changed while a chat was open.
+            self.ensure-row-visible(Friends.current, ScrollBehavior.instant);
+        }
+    }
+    changed content-y => {
+        Friends.scroll-y = self.content-y;
+        tell();
+    }
+
+    for friend[index] in Friends.rows: FriendRow {
+        width: root.visible-width;
+        friend: friend;
+        index: index;
+        selected: index == Friends.current;
+        focused: index == Friends.current && root.has-focus;
+        clicked => {
+            root.clicked();
+            Friends.clicked(index);
+        }
+        menu(x, y) => {
+            root.clicked();
+            if Friends.clicked(index) {
+                root.menu({ x: x, y: self.absolute-position.y - root.absolute-position.y + y });
+            }
+        }
+        opened => {
+            if Friends.clicked(index) {
+                Friends.open();
+            }
+        }
+    }
+}
+
+// A list takes only its rows as children, so the keys are added here.
+component FriendList inherits FriendRows {
+    forward-focus: keys;
+    clicked => { keys.focus(); }
+
+    keys := FocusScope {
+        x: 0;
+        width: 0; // clicks belong to the rows
+        focus-changed-event => { root.has-focus = self.has-focus; }
+        key-pressed(event) => {
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.menu-of-current();
+                return accept;
+            }
+            if event.modifiers.control || event.modifiers.alt {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                root.go(Friends.current - 1);
+            } else if event.text == Key.DownArrow {
+                root.go(Friends.current + 1);
+            } else if event.text == Key.PageUp {
+                root.go(Friends.current - root.page);
+            } else if event.text == Key.PageDown {
+                root.go(Friends.current + root.page);
+            } else if event.text == Key.Home {
+                root.go(0);
+            } else if event.text == Key.End {
+                root.go-last();
+            } else if event.text == Key.Return && Friends.current >= 0 {
+                if !event.repeat {
+                    Friends.open();
+                }
+            } else {
+                return reject;
+            }
+            accept
+        }
+    }
+}
+
+component SidePanel inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, panel.preferred-height);
+
+    panel := VerticalLayout {
+        width: root.visible-width;
+        padding-left: 16px;
+        padding-right: 20px;
+        padding-top: 4px;
+        padding-bottom: 16px;
+        spacing: 8px;
+        alignment: start;
+
+        if Friends.reach != "": Body { text: Friends.reach; font-weight: 600; }
+        Text { text: "Notices"; font-weight: 600; }
+        PickBox {
+            title: "Notices";
+            choices: ["Off", "Without a name", "With the name of the friend"];
+            current: Friends.notices;
+            chosen(index) => { Friends.choose-notices(index); }
+        }
+        if Friends.notices == 2: Hint {
+            text: "Windows may keep the name in its notification list and show it on the lock screen.";
+        }
+        Text { text: "Group chats and voice"; font-weight: 600; }
+        AimedButton {
+            text: "Open Steam's web chat";
+            chosen => { Friends.open-web-chat(); }
+        }
+        Hint {
+            text: "It is a second chat of its own: you sign in there, messages arrive in both places, and voice ends when that window closes.";
+        }
+        if Web.status != "": Body {
+            text: Web.status;
+            accessible-live-region: polite;
+        }
+        if Friends.can-choose: Text { text: "Your state"; font-weight: 600; }
+        if Friends.can-choose: Hint {
+            text: "fasteam announces this each time it signs in, until you change it. Online turns to away after 5 minutes without keyboard or mouse. A phone or browser that is signed in can show another state.";
+        }
+    }
+}
+
+export component FriendsPage inherits VerticalLayout {
+    property <bool> find: Friends.find;
+
+    function take-focus() {
+        if Friends.find {
+            Friends.find = false;
+            search.focus();
+            search.select-all();
+        }
+    }
+
+    function filter() {
+        Friends.filter-edited();
+        list.to-top();
+    }
+
+    changed find => { take-focus(); }
+    init => {
+        if Friends.find {
+            take-focus();
+        } else {
+            list.focus();
+        }
+    }
+
+    padding-top: 12px;
+    spacing: 10px;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        OwnState { }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 8px;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                search := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Search";
+                    accessible-label: "Search";
+                    text <=> Friends.search;
+                    edited => { filter(); }
+                    accepted => { list.focus(); }
+                }
+                Button {
+                    text: "Chat";
+                    enabled: Friends.can-chat;
+                    clicked => { Friends.open(); }
+                }
+            }
+            VerticalLayout {
+                vertical-stretch: 1;
+                Rectangle {
+                    height: 1px;
+                    background: Palette.border;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    list := FriendList {
+                        width: 100%;
+                        height: 100%;
+                        menu(at) => { menu.show(at); }
+                    }
+                    if Friends.empty-text != "": Text {
+                        width: parent.width - 24px;
+                        text: Friends.empty-text;
+                        font-size: 15px;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    // It acts on the friend that is selected, wherever the row has gone.
+                    menu := ContextMenuArea {
+                        x: 0;
+                        y: 0;
+                        width: 0;
+                        height: 0;
+                        Menu {
+                            MenuItem {
+                                title: "Chat";
+                                enabled: Friends.can-chat;
+                                activated => { Friends.open(); }
+                            }
+                            MenuItem {
+                                title: "Profile page";
+                                activated => { Friends.open-profile(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            width: 1px;
+            background: Palette.border;
+        }
+        SidePanel { width: 236px; }
+    }
+}

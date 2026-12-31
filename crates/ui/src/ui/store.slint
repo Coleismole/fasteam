@@ -1,0 +1,105 @@
+import { Palette, ScrollView, Switch } from "std-widgets.slint";
+import { Web } from "state.slint";
+import { AimedButton, Body, Hint, QuestionBox } from "parts.slint";
+
+export component StorePage inherits Rectangle {
+    // Switching off deletes something, so it asks first.
+    property <bool> asking;
+    property <bool> keep: Web.keep;
+
+    changed keep => {
+        if !keep {
+            asking = false;
+        }
+    }
+
+    scroll := ScrollView {
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, page.preferred-height);
+
+        page := VerticalLayout {
+            width: scroll.visible-width;
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+
+            Body {
+                text: "These pages open in a window of their own, with the browser part of Windows. You sign in there with your phone.";
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                store := AimedButton { text: "Store"; primary: true; chosen => { Web.store(); } }
+                AimedButton { text: "Cart"; chosen => { Web.cart(); } }
+                AimedButton { text: "Community"; chosen => { Web.community(); } }
+                AimedButton { text: "Market"; chosen => { Web.market(); } }
+                AimedButton { text: "Workshop"; chosen => { Web.workshop(); } }
+                AimedButton { text: "Support"; chosen => { Web.support(); } }
+                Rectangle {
+                    min-width: news.min-width;
+                    min-height: news.min-height;
+                    news := AimedButton {
+                        width: 100%;
+                        height: 100%;
+                        text: "Steam news";
+                        accessible-description: Web.news ? "Something is new" : "";
+                        chosen => { Web.news-page(); }
+                    }
+                    if Web.news: Rectangle {
+                        x: parent.width - 10px;
+                        y: 2px;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Palette.accent-background;
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-top: 8px;
+                spacing: 4px;
+                switch := Switch {
+                    text: "Stay signed in on these pages";
+                    checked <=> Web.keep;
+                    toggled => {
+                        if self.checked {
+                            Web.set-keep(true);
+                        } else {
+                            // It is still on.
+                            self.checked = true;
+                            asking = true;
+                        }
+                    }
+                }
+                Hint {
+                    text: Web.keep ? "Cookies and pages stay on this PC until you switch this off or sign out of fasteam."
+                        : "fasteam deletes cookies and files when you close the window, so you sign in each time.";
+                }
+            }
+            if asking: QuestionBox {
+                text: "This deletes the sign-in for these pages from this PC.";
+                confirm: "Switch off";
+                yes => {
+                    asking = false;
+                    Web.set-keep(false);
+                    switch.focus();
+                }
+                no => {
+                    asking = false;
+                    switch.focus();
+                }
+            }
+            // Last, so that it moves nothing when it comes and goes.
+            if Web.status != "": Body {
+                text: Web.status;
+                font-weight: Web.failed ? 600 : 400;
+                accessible-live-region: polite;
+            }
+            if Web.can-front: HorizontalLayout {
+                alignment: start;
+                AimedButton { text: "Bring to front"; chosen => { Web.to-front(); } }
+            }
+        }
+    }
+
+    init => { store.focus(); }
+}

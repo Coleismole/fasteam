@@ -1,18 +1,24 @@
-//! The scenarios of SPEC 9.2 (Phase 1), 10.2 (Phase 2) and 11 (Phase 3). Each group is measured in
-//! one host lifetime.
+//! The scenarios of SPEC 9.2 (Phase 1), 10.2 (Phase 2), 11 (Phase 3) and 12 (Phase 4). Each group
+//! is measured in one host lifetime.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fasteam_ipc::control::{
+    SOCIAL_ANNOUNCED, SOCIAL_CHAT, SOCIAL_LINK_READY, SOCIAL_LIST, SOCIAL_REQUEST, SOCIAL_WEB,
+};
 use fasteam_ipc::{CoreState, Logon, ParkReason, Snapshot, Trust};
 use windows_sys::Win32::System::Registry::{
-    RegDeleteTreeW, RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ,
+    RegDeleteTreeW, RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6432KEY,
 };
 
 use crate::budgets::{judge, limits, CoreKind, Limits, Metric, Scenario, Totals, MB};
 use crate::covers::Covers;
-use crate::host::{describe, wait_for, Host, Setup, HOST_EXE};
+use crate::host::{
+    describe, wait_for, Host, Setup, Tab, DOWN, ENTER, FRIEND_ROW, GAME_ROW, HOME, HOST_EXE,
+};
 use crate::sample::{cross_check, is_ours, named_threads, report_name, usage, Process, Reading};
 
 const UI_CYCLES: usize = 10;
@@ -25,6 +31,18 @@ const DOWNLOAD_LIMIT: Duration = Duration::from_secs(50);
 const TAB_CHECK: Duration = Duration::from_secs(5);
 const TAB_MESSAGES: u32 = 3;
 
+/// The gate `PROVEN_LINK` of the core. Once it is open, a signed-in run without a link is not valid.
+const LINK_PROVEN: bool = false;
+/// Until the program has ended and the host has cleaned up behind it, with some time to spare.
+const WEB_END: Duration = Duration::from_secs(7);
+/// After the key, until the host has heard of the chat.
+const CHAT_CHECK: Duration = Duration::from_millis(1500);
+/// The window ignores what is pressed right after something has moved.
+const BUTTON_PAUSE: Duration = Duration::from_secs(1);
+/// Requests stand above the friends, and nobody can chat with them.
+const CHAT_TRIES: u32 = 40;
+const FRIENDS: u32 = 300;
+
 /// Answers of `Host::downloads`.
 pub const NO_JOB: u64 = 0;
 const RUNNING: u64 = 2;
@@ -34,6 +52,10 @@ pub struct Options {
     pub core: CoreKind,
     /// Only what is signed in. The real core runs either this or the rest.
     pub signed_in: bool,
+    /// Only friends, chat and web views.
+    pub friends: bool,
+    /// The host shows its user to others, as he has chosen. Real core only.
+    pub announced: bool,
     pub mock_extra: Option<String>,
     pub expect_fail: Option<Metric>,
 }
@@ -83,6 +105,8 @@ pub struct Outcome {
 pub struct Report {
     pub trust: Trust,
     pub outcomes: Vec<Outcome>,
+    /// Never in silence: these need a part of Windows that is missing here.
+    pub not_measured: Vec<Scenario>,
 }
 
 struct Plan {
@@ -112,6 +136,8 @@ pub struct Lifetime {
     signed_in: bool,
     /// The host downloads something by itself. Only a mock does that.
     job: bool,
+    /// The host announces a state and has a link for messages.
+    social: bool,
     mock: &'static str,
     scenarios: &'static [Scenario],
 }
@@ -121,6 +147,7 @@ impl Lifetime {
         letter: 'a',
         signed_in: false,
         job: false,
+        social: false,
         mock: "",
         scenarios: &Scenario::SIGNED_OUT,
     };
@@ -128,6 +155,7 @@ impl Lifetime {
         letter: 'b',
         signed_in: true,
         job: false,
+        social: false,
         mock: ",signed_in=1,apps=2000",
         scenarios: &Scenario::SIGNED_IN,
     };
@@ -135,6 +163,7 @@ impl Lifetime {
         letter: 'c',
         signed_in: true,
         job: true,
+        social: false,
         mock: ",signed_in=1,apps=2000,job=1,size_mb=1000000",
         scenarios: &Scenario::LOADING,
     };
@@ -142,8 +171,32 @@ impl Lifetime {
         letter: 'd',
         signed_in: true,
         job: true,
+        social: false,
         mock: ",signed_in=1,apps=2000,job=1,size_mb=2000",
         scenarios: &Scenario::LOADED,
+    };
+
+    const FRIENDS: Lifetime = Lifetime {
+        letter: 'e',
+        signed_in: true,
+        job: false,
+        social: true,
+        mock: ",signed_in=1,apps=2000,friends=300,friend_churn=5,presence=online",
+        scenarios: &Scenario::FRIENDS,
+    };
+    /// Friend 1 writes. The unread messages put him above all others.
+    const CHAT: Lifetime = Lifetime {
+        letter: 'f',
+        mock: ",signed_in=1,apps=2000,friends=300,friend_churn=5,presence=online,\
+               chat_every_ms=5000,offline_msgs=3",
+        scenarios: &Scenario::CHAT,
+        ..Lifetime::FRIENDS
+    };
+    const WEB: Lifetime = Lifetime {
+        letter: 'g',
+        mock: ",signed_in=1,apps=2000,friends=300,friend_churn=5,presence=online,web=selftest",
+        scenarios: &Scenario::WEB,
+        ..Lifetime::FRIENDS
     };
 
     fn only(self, scenarios: &'static [Scenario]) -> Lifetime {
@@ -153,12 +206,26 @@ impl Lifetime {
 
 fn lifetimes(options: &Options) -> Vec<Lifetime> {
     use Lifetime as L;
+    if options.friends {
+        return match options.expect_fail {
+            Some(_) => vec![L::FRIENDS.only(&[Scenario::FrOpen])],
+            None => vec![L::FRIENDS, L::CHAT, L::WEB],
+        };
+    }
     match (options.core, options.signed_in, options.expect_fail) {
         (_, false, Some(_)) => vec![L::SIGNED_OUT.only(&[Scenario::Tray])],
         // The tray has its own such runs. This one is about the open window.
         (_, true, Some(_)) => vec![L::SIGNED_IN.only(&[Scenario::LibOpen])],
         (CoreKind::Mock, true, None) => vec![L::SIGNED_IN, L::LOADING, L::LOADED],
-        (CoreKind::Mock, false, None) => vec![L::SIGNED_OUT, L::SIGNED_IN, L::LOADING, L::LOADED],
+        (CoreKind::Mock, false, None) => vec![
+            L::SIGNED_OUT,
+            L::SIGNED_IN,
+            L::LOADING,
+            L::LOADED,
+            L::FRIENDS,
+            L::CHAT,
+            L::WEB,
+        ],
         (CoreKind::Real, true, None) => vec![L::SIGNED_IN],
         // Signing in is the choice of the person who sits there.
         (CoreKind::Real, false, None) => vec![L::SIGNED_OUT],
@@ -184,9 +251,14 @@ pub fn run(options: &Options) -> Result<Report, String> {
     let mut report = Report {
         trust: Trust::Unknown,
         outcomes: Vec::new(),
+        not_measured: Vec::new(),
     };
     for lifetime in lifetimes(options) {
-        let bench = Bench::new(options.core, &lifetime, &start);
+        if lifetime.scenarios.contains(&Scenario::WebOpen) && !has_web_runtime() {
+            report.not_measured.extend(lifetime.scenarios);
+            continue;
+        }
+        let bench = Bench::new(options.core, &lifetime, options.announced, &start);
         let mock = match options.core {
             CoreKind::Mock => Some(Mock::new(&lifetime, options.mock_extra.as_deref())?),
             CoreKind::Real => None,
@@ -195,6 +267,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
             dir: &options.dir,
             mock_spec: mock.as_ref().map(|mock| mock.spec.clone()),
             kill_on_close: mock.is_some(),
+            announce: options.announced,
         })?;
         let rows = mock.as_ref().map_or(0, Mock::rows);
         report.trust = bench.wait_ready(&host)?;
@@ -220,7 +293,7 @@ pub struct Mock {
 
 impl Mock {
     pub fn new(lifetime: &Lifetime, extra: Option<&str>) -> Result<Mock, String> {
-        let id = format!("bench{:x}{}", std::process::id(), lifetime.letter);
+        let id = mock_id(lifetime);
         let mut spec = format!("id={id}{}", lifetime.mock);
         if let Some(extra) = extra {
             spec += &format!(",{extra}");
@@ -248,6 +321,10 @@ impl Mock {
     }
 }
 
+fn mock_id(lifetime: &Lifetime) -> String {
+    format!("bench{:x}{}", std::process::id(), lifetime.letter)
+}
+
 /// Where the mock with this id keeps its files.
 fn data_dir(id: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
@@ -268,16 +345,29 @@ pub struct Bench {
     core: CoreKind,
     signed_in: bool,
     job: bool,
+    /// The link has to be ready.
+    link: bool,
+    /// Something has to be announced. With the real core it must not be otherwise.
+    announced: bool,
+    /// Where the web program of this host keeps its files.
+    web_folder: Option<PathBuf>,
     /// Valve's service was not running before, so whatever it uses was caused by our core.
     count_service: bool,
 }
 
 impl Bench {
-    pub fn new(core: CoreKind, lifetime: &Lifetime, start: &Reading) -> Self {
+    pub fn new(core: CoreKind, lifetime: &Lifetime, announced: bool, start: &Reading) -> Self {
+        let real_link = LINK_PROVEN && core == CoreKind::Real && lifetime.signed_in;
         Bench {
             core,
             signed_in: lifetime.signed_in,
             job: lifetime.job,
+            link: lifetime.social || real_link,
+            announced: lifetime.social || announced,
+            web_folder: match core {
+                CoreKind::Mock => data_dir(&mock_id(lifetime)).map(|dir| dir.join("web")),
+                CoreKind::Real => None,
+            },
             count_service: core == CoreKind::Real && !start.has_image("SteamService.exe"),
         }
     }
@@ -302,7 +392,52 @@ impl Bench {
             })
             .ok_or("the download did not start in time")?;
         }
+        let limit = Duration::from_secs(match self.core {
+            CoreKind::Mock => 10,
+            CoreKind::Real => 60,
+        });
+        for (needed, bit, what) in [
+            (self.link, SOCIAL_LINK_READY, LINK_MISSING),
+            (self.announced, SOCIAL_ANNOUNCED, NOT_ANNOUNCED),
+        ] {
+            if needed && !host.wait_social(bit, true, limit)? {
+                return Err(what.into());
+            }
+        }
         Ok(trust)
+    }
+
+    /// Friends, chat and web views must be as this scenario says. An idle host has none of them.
+    fn check_social(&self, host: &Host, scenario: Scenario) -> Result<(), String> {
+        let (needed, idle) = match scenario {
+            Scenario::FrOpen => (SOCIAL_LIST, false),
+            Scenario::ChatOpen => (SOCIAL_CHAT, false),
+            Scenario::WebOpen => (SOCIAL_WEB, false),
+            _ => (0, true),
+        };
+        self.judge_social(host.social()?, needed, idle)
+    }
+
+    fn judge_social(&self, bits: usize, needed: usize, idle: bool) -> Result<(), String> {
+        let has = |bit| bits & bit != 0;
+        let problem = if self.link && !has(SOCIAL_LINK_READY) {
+            LINK_MISSING
+        } else if self.announced && !has(SOCIAL_ANNOUNCED) {
+            NOT_ANNOUNCED
+        } else if self.core == CoreKind::Real && !self.announced && has(SOCIAL_ANNOUNCED) {
+            "the host shows its user to others, but this run must not"
+        } else if bits & needed != needed {
+            "the friends list, the chat or the web view is not open any more"
+        } else if idle && has(SOCIAL_CHAT) {
+            "a chat is open, but this run is about an idle host"
+        } else if idle && has(SOCIAL_WEB) {
+            "there is a web view or its folder, but this run is about an idle host"
+        } else if idle && has(SOCIAL_REQUEST) {
+            "a request to Steam is open, but this run is about an idle host"
+        } else {
+            return Ok(());
+        };
+        Err(problem.into())
     }
 
     /// The state in which everything is measured.
@@ -338,7 +473,30 @@ impl Bench {
             Scenario::Tray | Scenario::InTray | Scenario::DlTray => {}
             Scenario::DlOpen => {
                 self.open_library(host)?;
-                host.open_downloads()?;
+                host.open_tab(Tab::Downloads)?;
+            }
+            Scenario::FrTray => {}
+            Scenario::FrOpen => {
+                self.open_friends(host)?;
+                host.scroll_list(FRIENDS, FRIEND_ROW)?;
+            }
+            Scenario::ChatOpen => {
+                self.open_friends(host)?;
+                open_chat(host)?;
+            }
+            Scenario::WebOpen => {
+                self.open_library(host)?;
+                open_web(host)?;
+            }
+            Scenario::WebAfter | Scenario::WebAfterReal => {
+                if host.social()? & SOCIAL_WEB != 0 {
+                    self.close_web(host)?;
+                }
+                for _ in 0..UI_CYCLES {
+                    open_web(host)?;
+                    self.close_web(host)?;
+                }
+                host.close_ui()?;
             }
             Scenario::DlAfter => {
                 eprintln!("{}: waiting for the end of the download", scenario.name());
@@ -373,6 +531,7 @@ impl Bench {
         std::thread::sleep(plan.settle);
         match scenario {
             Scenario::UiOpen | Scenario::UiClosed | Scenario::LibOpen | Scenario::LibClosed => {}
+            Scenario::FrOpen | Scenario::ChatOpen | Scenario::WebOpen => {}
             Scenario::DlOpen => check_downloads_tab(host)?,
             _ => self.cross_check_host(host)?,
         }
@@ -381,10 +540,12 @@ impl Bench {
             _ => NO_JOB,
         };
         let logon = self.check_state(host, downloads)?;
+        self.check_social(host, scenario)?;
         let mut windows = Vec::new();
         for n in 1..=plan.windows {
             eprintln!("{}: window {n}/{}", scenario.name(), plan.windows);
             windows.push(self.window(host, plan.seconds, downloads)?);
+            self.check_social(host, scenario)?;
         }
         let totals = combine(&windows);
         let limits = limits(self.core, scenario);
@@ -411,6 +572,34 @@ impl Bench {
         Ok(start.elapsed().as_millis() as u32)
     }
 
+    fn open_friends(&self, host: &Host) -> Result<(), String> {
+        self.open_library(host)?;
+        host.open_tab(Tab::Friends)?;
+        match host.wait_social(SOCIAL_LIST, true, Duration::from_secs(10))? {
+            true => Ok(()),
+            false => Err("the friends list did not arrive in time".into()),
+        }
+    }
+
+    /// Closes the web window. Nothing may be left of it, neither a process nor its folder.
+    fn close_web(&self, host: &Host) -> Result<(), String> {
+        host.close_web()?;
+        if !host.wait_social(SOCIAL_WEB, false, WEB_END)? {
+            return Err("the host still has a web view or its folder".into());
+        }
+        if host.strangers()? != 0 {
+            return Err("processes of the web view are left".into());
+        }
+        if self
+            .web_folder
+            .as_ref()
+            .is_some_and(|folder| folder.exists())
+        {
+            return Err("the folder of the web view is still there".into());
+        }
+        Ok(())
+    }
+
     fn scroll(&self, host: &Host, rows: u32) -> Result<(), String> {
         let ui = host.ui_pid()?;
         let private = || {
@@ -419,7 +608,7 @@ impl Bench {
             Ok::<u64, String>(process.private_bytes)
         };
         let before = private()?;
-        host.scroll_list(rows)?;
+        host.scroll_list(rows, GAME_ROW)?;
         if private()? < before + COVER_GROWTH {
             return Err("the window did not grow by 1 MB, so it loaded no covers".into());
         }
@@ -532,6 +721,31 @@ impl Bench {
     }
 }
 
+const LINK_MISSING: &str = "the link for messages is not ready, so this run would be too easy";
+const NOT_ANNOUNCED: &str = "the host announces no state, so this run would be too easy";
+
+/// Opens the chat of the first person in the list who can be written to.
+fn open_chat(host: &Host) -> Result<(), String> {
+    host.press(&[HOME])?;
+    for _ in 0..CHAT_TRIES {
+        host.press(&[ENTER])?;
+        if host.wait_social(SOCIAL_CHAT, true, CHAT_CHECK)? {
+            return Ok(());
+        }
+        host.press(&[DOWN])?;
+    }
+    Err("no chat opened".into())
+}
+
+/// The first button of the Store tab has the focus when the tab opens, so another tab comes first.
+fn open_web(host: &Host) -> Result<(), String> {
+    host.open_tab(Tab::Friends)?;
+    host.open_tab(Tab::Store)?;
+    std::thread::sleep(BUTTON_PAUSE);
+    host.press(&[ENTER])?;
+    host.wait_web()
+}
+
 /// Another tab would be an easier case than the one that the report names.
 fn check_downloads_tab(host: &Host) -> Result<(), String> {
     let before = host.wakes()?;
@@ -594,6 +808,7 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
         dir,
         mock_spec: None,
         kill_on_close: true, // no Valve code can be loaded here
+        announce: false,
     })?;
     let parked = wait_for(Duration::from_secs(10), || match host.snapshot() {
         Ok(s) if s.state == CoreState::Starting => None,
@@ -607,21 +822,46 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
 }
 
 fn steam_is_installed() -> bool {
-    let (key, value) = (wide("Software\\Valve\\Steam"), wide("SteamPath"));
-    // SAFETY: terminated strings; only the presence of the value is asked for.
+    // Anything but "not found" counts as installed, which is the safe side.
+    registry_text(HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", 0) != Err(2)
+}
+
+/// Where Microsoft's installer notes the version of the browser part, as its documentation says.
+fn has_web_runtime() -> bool {
+    const PRODUCT: &str =
+        "Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    [
+        (HKEY_LOCAL_MACHINE, RRF_SUBKEY_WOW6432KEY),
+        (HKEY_CURRENT_USER, 0),
+    ]
+    .into_iter()
+    .any(|(root, view)| {
+        let version = registry_text(root, PRODUCT, "pv", view);
+        version.is_ok_and(|v| !v.is_empty() && v != "0.0.0.0")
+    })
+}
+
+/// `Err` holds the error of Windows.
+fn registry_text(root: HKEY, key: &str, value: &str, view: u32) -> Result<String, u32> {
+    let mut text = [0u16; 512];
+    let mut size = size_of_val(&text) as u32;
+    // SAFETY: terminated strings, and a buffer whose size is passed.
     let status = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
-            key.as_ptr(),
-            value.as_ptr(),
-            RRF_RT_REG_SZ,
+            root,
+            wide(key).as_ptr(),
+            wide(value).as_ptr(),
+            RRF_RT_REG_SZ | view,
             std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
         )
     };
-    // Anything but "not found" counts as installed, which is the safe side.
-    status != 2
+    if status != 0 {
+        return Err(status);
+    }
+    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    Ok(String::from_utf16_lossy(&text[..end]))
 }
 
 #[cfg(test)]
@@ -674,11 +914,13 @@ mod tests {
 
     #[test]
     fn what_each_run_measures() {
-        let run = |core, signed_in, expect_fail| {
+        let run_all = |core, signed_in, friends, expect_fail| {
             let options = Options {
                 dir: PathBuf::new(),
                 core,
                 signed_in,
+                friends,
+                announced: false,
                 mock_extra: None,
                 expect_fail,
             };
@@ -688,16 +930,69 @@ mod tests {
                 .map(count)
                 .collect::<Vec<_>>()
         };
+        let run = |core, signed_in, expect_fail| run_all(core, signed_in, false, expect_fail);
         use CoreKind::{Mock, Real};
         let (out, signed_in) = ((false, false, 3), (true, false, 3));
+        let (friends, chat, web) = ((true, false, 3), (true, false, 1), (true, false, 2));
         let (loading, loaded) = ((true, true, 2), (true, true, 1));
-        assert_eq!(run(Mock, false, None), [out, signed_in, loading, loaded]);
+        let all = [out, signed_in, loading, loaded, friends, chat, web];
+        assert_eq!(run(Mock, false, None), all);
+        assert_eq!(run_all(Mock, false, true, None), all[4..]);
+        let busy = run_all(Mock, false, true, Some(Metric::Cpu));
+        assert_eq!(busy, [(true, false, 1)]);
         assert_eq!(run(Mock, true, None), [signed_in, loading, loaded]);
         assert_eq!(run(Mock, false, Some(Metric::Cpu)), [(false, false, 1)]);
         assert_eq!(run(Mock, true, Some(Metric::Cpu)), [(true, false, 1)]);
         // The real core never signs in without being told so, and never downloads.
         assert_eq!(run(Real, false, None), [out]);
         assert_eq!(run(Real, true, None), [signed_in]);
+    }
+
+    #[test]
+    fn friends_chat_and_web_views_have_their_place() {
+        let bench = |core, link, announced| Bench {
+            core,
+            signed_in: true,
+            job: false,
+            link,
+            announced,
+            web_folder: None,
+            count_service: false,
+        };
+        let judge = |b: &Bench, bits, needed, idle| b.judge_social(bits, needed, idle).err();
+        let says = |b: &Bench, bits, needed, idle, text: &str| {
+            let problem = judge(b, bits, needed, idle).unwrap_or_default();
+            assert!(problem.contains(text), "{bits}: {problem}");
+        };
+        let ready = SOCIAL_LINK_READY | SOCIAL_ANNOUNCED;
+        let mock = bench(CoreKind::Mock, true, true);
+        assert_eq!(judge(&mock, ready, 0, true), None);
+        // A list that is still there after its window has closed costs nothing.
+        assert_eq!(judge(&mock, ready | SOCIAL_LIST, 0, true), None);
+        assert_eq!(judge(&mock, ready | SOCIAL_LIST, SOCIAL_LIST, false), None);
+        says(&mock, ready, SOCIAL_LIST, false, "not open any more");
+        says(&mock, SOCIAL_ANNOUNCED, 0, true, "link");
+        says(&mock, SOCIAL_LINK_READY, 0, true, "announces no state");
+        says(&mock, ready | SOCIAL_CHAT, 0, true, "a chat is open");
+        says(&mock, ready | SOCIAL_WEB, 0, true, "web view");
+        says(&mock, ready | SOCIAL_REQUEST, 0, true, "request");
+
+        // The owner must not be shown to his friends by a measurement.
+        let quiet = bench(CoreKind::Real, false, false);
+        assert_eq!(judge(&quiet, 0, 0, true), None);
+        assert_eq!(judge(&quiet, SOCIAL_LINK_READY, 0, true), None);
+        says(&quiet, SOCIAL_ANNOUNCED, 0, true, "shows its user");
+        let shown = bench(CoreKind::Real, false, true);
+        assert_eq!(judge(&shown, SOCIAL_ANNOUNCED, 0, true), None);
+        says(&shown, 0, 0, true, "announces no state");
+    }
+
+    /// Whoever opens the gate has to change it here, too. Otherwise the tray of the real core would
+    /// be measured without looking whether the link is there.
+    #[test]
+    fn the_gate_of_the_link_is_the_one_of_the_core() {
+        let core = include_str!("../../core/src/social.rs");
+        assert!(core.contains(&format!("const PROVEN_LINK: bool = {LINK_PROVEN};")));
     }
 
     #[test]

@@ -59,6 +59,7 @@ const UI_SAY: u8 = 0x8E;
 const UI_SEEN: u8 = 0x8F;
 const UI_OLDER: u8 = 0x90;
 const UI_WEB: u8 = 0x91;
+const UI_WEB_FRONT: u8 = 0x92;
 
 // Longest texts in bytes.
 const MAX_URL: usize = 200;
@@ -149,7 +150,9 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
 fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
     match kind {
         UI_HELLO => Some(10..=10),
-        UI_RESUME | UI_QUIT | UI_START_QR | UI_SIGN_OUT | UI_USE_SAVED => Some(0..=0),
+        UI_RESUME | UI_QUIT | UI_START_QR | UI_SIGN_OUT | UI_USE_SAVED | UI_WEB_FRONT => {
+            Some(0..=0)
+        }
         UI_START_PASSWORD => Some(4..=2 + MAX_ACCOUNT + MAX_PASSWORD),
         UI_GUARD_CODE => Some(7..=6 + MAX_CODE),
         UI_CANCEL_SIGN_IN | UI_SEEN | UI_OLDER => Some(4..=4),
@@ -402,6 +405,7 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
             f.kind(UI_WEB);
             f.put_pair((*page as u8, *id))
         }
+        UiMsg::WebFront => f.kind(UI_WEB_FRONT),
     }
 }
 
@@ -590,6 +594,7 @@ fn decode_ui(kind: u8, body: &[u8]) -> Option<UiMsg> {
             let (page, id) = read_page(&mut f)?;
             UiMsg::Web { page, id }
         }
+        UI_WEB_FRONT => UiMsg::WebFront,
         _ => return None,
     };
     f.0.is_empty().then_some(msg)

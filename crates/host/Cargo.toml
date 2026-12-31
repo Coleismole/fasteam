@@ -26,10 +26,12 @@ windows-sys = { workspace = true, features = [
   "Win32_System_Console",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_IO",
+  "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Pipes",
   "Win32_System_ProcessStatus",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_System_Time",
   "Win32_UI_Input_KeyboardAndMouse",
@@ -45,7 +47,6 @@ windows-sys = { workspace = true, features = [
   "Wdk_System_Threading",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_ErrorReporting",
-  "Win32_System_JobObjects",
   "Win32_System_Kernel",
   "Win32_System_Memory",
   "Win32_System_StationsAndDesktops",
@@ -63,4 +64,9 @@ harness = false
 
 [[test]]
 name = "downloads"
+harness = false
+
+# It plays the web program as well.
+[[test]]
+name = "social"
 harness = false

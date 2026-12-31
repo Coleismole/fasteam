@@ -1,5 +1,5 @@
-//! The limits of SPEC 9.3 (Phase 1), 10.3 (Phase 2) and 11 (Phase 3), and the comparison against
-//! them.
+//! The limits of SPEC 9.3 (Phase 1), 10.3 (Phase 2), 11 (Phase 3) and 12 (Phase 4), and the
+//! comparison against them.
 //!
 //! Raising a number here needs a reviewed reason. A missed real budget is reported, not raised.
 
@@ -32,6 +32,14 @@ pub enum Scenario {
     DlTray,
     DlOpen,
     DlAfter,
+    FrTray,
+    FrOpen,
+    ChatOpen,
+    /// The web window was opened and closed ten times, without the browser part of Windows.
+    WebAfter,
+    /// With the real browser part and a page that is built in.
+    WebOpen,
+    WebAfterReal,
 }
 
 impl Scenario {
@@ -41,6 +49,9 @@ impl Scenario {
     /// A download that does not end during the run, and one that has ended.
     pub const LOADING: [Scenario; 2] = [Scenario::DlTray, Scenario::DlOpen];
     pub const LOADED: [Scenario; 1] = [Scenario::DlAfter];
+    pub const FRIENDS: [Scenario; 3] = [Scenario::FrTray, Scenario::FrOpen, Scenario::WebAfter];
+    pub const CHAT: [Scenario; 1] = [Scenario::ChatOpen];
+    pub const WEB: [Scenario; 2] = [Scenario::WebOpen, Scenario::WebAfterReal];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +64,12 @@ impl Scenario {
             Scenario::DlTray => "dl-tray",
             Scenario::DlOpen => "dl-open",
             Scenario::DlAfter => "dl-after",
+            Scenario::FrTray => "fr-tray",
+            Scenario::FrOpen => "fr-open",
+            Scenario::ChatOpen => "chat-open",
+            Scenario::WebAfter => "web-after",
+            Scenario::WebOpen => "web-open",
+            Scenario::WebAfterReal => "web-after-real",
         }
     }
 }
@@ -82,7 +99,7 @@ impl Metric {
     }
 }
 
-/// `None` means the value is reported but has no limit.
+/// `None` means the value is reported but has no limit, and so does an infinite memory limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
     pub private_mb: f64,
@@ -115,7 +132,15 @@ const MOCK_SWITCHES_LOADING: f64 = 10.0;
 
 pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
     match (core, scenario) {
-        (CoreKind::Mock, Scenario::Tray | Scenario::InTray | Scenario::DlAfter) => Limits {
+        (
+            CoreKind::Mock,
+            Scenario::Tray
+            | Scenario::InTray
+            | Scenario::DlAfter
+            | Scenario::FrTray
+            | Scenario::WebAfter
+            | Scenario::WebAfterReal,
+        ) => Limits {
             private_mb: 5.0,
             commit_mb: 8.0,
             cpu_pct: Some(0.10),
@@ -151,6 +176,32 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             private_mb: 20.0,
             commit_mb: 28.0,
             cpu_pct: Some(0.50),
+            wakes_threads: None,
+            switches_all: None,
+            wakes_loop: None,
+        },
+        // The first two numbers of both are assumptions.
+        (CoreKind::Mock, Scenario::FrOpen) => Limits {
+            private_mb: 24.0,
+            commit_mb: 32.0,
+            cpu_pct: Some(0.50),
+            wakes_threads: None,
+            switches_all: None,
+            wakes_loop: None,
+        },
+        (CoreKind::Mock, Scenario::ChatOpen) => Limits {
+            private_mb: 24.0,
+            commit_mb: 32.0,
+            cpu_pct: Some(0.50),
+            wakes_threads: None,
+            switches_all: None,
+            wakes_loop: Some(5.0),
+        },
+        // What a page needs is not in our hands. The budget of the tray holds again afterwards.
+        (_, Scenario::WebOpen) => Limits {
+            private_mb: f64::INFINITY,
+            commit_mb: f64::INFINITY,
+            cpu_pct: None,
             wakes_threads: None,
             switches_all: None,
             wakes_loop: None,
@@ -211,6 +262,9 @@ mod tests {
             &Scenario::SIGNED_IN,
             &Scenario::LOADING,
             &Scenario::LOADED,
+            &Scenario::FRIENDS,
+            &Scenario::CHAT,
+            &Scenario::WEB,
         ]
         .into_iter()
         .flatten()
@@ -233,7 +287,8 @@ mod tests {
     fn mock_budgets_leave_room_for_the_core() {
         const VALVE_PRIVATE_MB: f64 = 40.6;
         const VALVE_COMMIT_MB: f64 = 97.7;
-        for scenario in all() {
+        // A web view has no limit at all.
+        for scenario in all().filter(|s| *s != Scenario::WebOpen) {
             let mock = limits(CoreKind::Mock, scenario);
             let real = limits(CoreKind::Real, scenario);
             assert_eq!((real.private_mb, real.commit_mb), (100.0, 150.0));
@@ -264,8 +319,15 @@ mod tests {
     /// The loop counter is the budget, both switch counters are guards. Any of them is enough.
     #[test]
     fn wake_limits() {
-        let open = [Scenario::UiOpen, Scenario::LibOpen, Scenario::DlOpen];
-        for scenario in all().filter(|s| *s != Scenario::DlTray && !open.contains(s)) {
+        let open = [
+            Scenario::UiOpen,
+            Scenario::LibOpen,
+            Scenario::DlOpen,
+            Scenario::FrOpen,
+            Scenario::WebOpen,
+        ];
+        let own = [Scenario::DlTray, Scenario::ChatOpen];
+        for scenario in all().filter(|s| !own.contains(s) && !open.contains(s)) {
             let l = limits(CoreKind::Mock, scenario);
             let judge = |wakes_loop, wakes_threads, switches_all| {
                 let t = Totals {
@@ -316,6 +378,30 @@ mod tests {
         assert_eq!(judge(Scenario::DlAfter, 0.05, 4.2), [Metric::Wakes]);
         let after = limits(CoreKind::Mock, Scenario::DlAfter);
         assert_eq!(after, limits(CoreKind::Mock, Scenario::InTray));
+    }
+
+    #[test]
+    fn friends_and_web_views() {
+        let judge = |scenario, private_mb, cpu_pct_cycles, wakes_loop| {
+            let t = Totals {
+                private_mb,
+                cpu_pct_cycles,
+                wakes_loop,
+                ..GOOD
+            };
+            judge(CoreKind::Mock, &limits(CoreKind::Mock, scenario), &t)
+        };
+        assert_eq!(judge(Scenario::FrOpen, 24.0, 0.50, 50.0), []);
+        let missed = [Metric::Private, Metric::Cpu];
+        assert_eq!(judge(Scenario::FrOpen, 24.1, 0.51, 50.0), missed);
+        assert_eq!(judge(Scenario::ChatOpen, 24.0, 0.50, 5.0), []);
+        assert_eq!(judge(Scenario::ChatOpen, 1.0, 0.1, 5.1), [Metric::Wakes]);
+        assert_eq!(judge(Scenario::WebOpen, 900.0, 90.0, 90.0), []);
+        // As if there had never been a web view.
+        let tray = limits(CoreKind::Mock, Scenario::InTray);
+        for scenario in [Scenario::FrTray, Scenario::WebAfter, Scenario::WebAfterReal] {
+            assert_eq!(limits(CoreKind::Mock, scenario), tray);
+        }
     }
 
     #[test]

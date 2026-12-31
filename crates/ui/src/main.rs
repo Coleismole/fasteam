@@ -1,11 +1,13 @@
-//! `fasteam-ui.exe`: shows the state of the host, the sign-in and the library.
+//! `fasteam-ui.exe`: shows the state of the host, the sign-in, the library, friends and chats.
 //!
 //! The host starts this process with a pipe on stdin and stdout. Nothing else may print.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod chat;
 mod covers;
 mod downloads;
 mod fonts;
+mod friends;
 mod library;
 mod link;
 #[cfg(test)]
@@ -31,6 +33,7 @@ use slint::{
 
 use covers::Covers;
 use downloads::Content;
+use friends::{Doors, People};
 use library::{Filter, Games, Show, Sort, Table};
 use link::{Event, Link};
 use view::{Offer, State};
@@ -38,8 +41,8 @@ use view::{Offer, State};
 slint::slint! {
     #[edition = "1.19"]
     export {
-        Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, MainWindow, Page, Palette,
-        SignIn, Tab
+        Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line,
+        LineKind, Main, MainWindow, Page, Palette, RowKind, SignIn, Tab, Web
     } from "ui/main.slint";
 }
 
@@ -108,6 +111,7 @@ fn main() -> ExitCode {
             APP.with(|app| {
                 if let Some(app) = app.get() {
                     app.games.covers().stop();
+                    app.people.pictures().stop();
                 }
             });
             let code = EXIT.load(SeqCst);
@@ -124,14 +128,24 @@ fn main() -> ExitCode {
 
 /// A test window must never contact anybody.
 fn fetch_for(instance: Option<&str>) -> Option<covers::Fetch> {
-    instance.is_none().then(covers::download)
+    instance
+        .is_none()
+        .then(|| covers::download(&covers::COVERS))
+}
+
+/// The same for the pictures of friends, which are made up there.
+fn fetch_avatars_for(instance: Option<&str>) -> covers::Fetch {
+    match instance {
+        Some(_) => covers::made_up(),
+        None => covers::download(&covers::AVATARS),
+    }
 }
 
 fn run(instance: Option<String>) -> Result<(), PlatformError> {
     let failed = |e: io::Error| PlatformError::from(e.to_string());
     let fetch = fetch_for(instance.as_deref());
     let folder = fasteam_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
-    let covers = Covers::new(folder, fetch, |done| {
+    let covers = Covers::new(&covers::COVERS, folder, fetch, |done| {
         to_window(move |app| {
             let id = done.id;
             app.games.covers().finished(done);
@@ -139,7 +153,16 @@ fn run(instance: Option<String>) -> Result<(), PlatformError> {
             app.refresh_content();
         });
     });
-    let app = App::new(Link::stdout().map_err(failed)?, covers, instance)?;
+    let fetch = fetch_avatars_for(instance.as_deref());
+    // No folder: the number of a picture names a person, so it never gets to the disk.
+    let avatars = Covers::new(&covers::AVATARS, None, Some(fetch), |done| {
+        to_window(move |app| {
+            let id = done.id;
+            app.people.pictures().finished(done);
+            app.picture_done(id);
+        });
+    });
+    let app = App::new(Link::stdout().map_err(failed)?, covers, avatars, instance)?;
     APP.with(|slot| slot.set(app).is_ok());
 
     thread::Builder::new()
@@ -178,7 +201,11 @@ struct App {
     games: Rc<Games>,
     content: RefCell<Content>,
     /// The tab Downloads. Empty while nobody sees it.
-    lines: Rc<VecModel<Line>>,
+    downloads: Rc<VecModel<Line>>,
+    /// The open chat.
+    lines: Rc<chat::Lines>,
+    people: Rc<People>,
+    doors: RefCell<Doors>,
     link: Link,
     instance: Option<String>,
     /// The address in the QR code that is shown.
@@ -189,14 +216,19 @@ impl App {
     fn new(
         link: Link,
         covers: Covers,
+        avatars: Covers,
         instance: Option<String>,
     ) -> Result<Rc<Self>, PlatformError> {
+        let games = Rc::new(Games::new(Rc::new(covers)));
         let app = Rc::new(App {
             window: MainWindow::new()?,
             state: RefCell::new(State::new()),
-            games: Rc::new(Games::new(Rc::new(covers))),
+            people: Rc::new(People::new(Rc::new(avatars), games.clone())),
+            games,
             content: RefCell::default(),
             lines: Rc::default(),
+            downloads: Rc::default(),
+            doors: RefCell::default(),
             link,
             instance,
             qr_address: RefCell::default(),
@@ -207,8 +239,16 @@ impl App {
         window
             .global::<Library>()
             .set_rows(ModelRc::from(app.games.clone()));
+        window
+            .global::<Friends>()
+            .set_rows(ModelRc::from(app.people.clone()));
+        window
+            .global::<Chat>()
+            .set_rows(ModelRc::from(app.lines.clone()));
         app.connect();
         app.connect_content();
+        app.connect_friends();
+        app.connect_chat();
         app.refresh();
         Ok(app)
     }
@@ -313,11 +353,13 @@ impl App {
                     self.content.borrow_mut().sign_in_ended();
                     self.games.set_jobs(Vec::new());
                     self.window.global::<Library>().set_scroll_y(0.0);
+                    self.friends_ended();
                 }
                 if signed_out || replaced {
                     // The next user must not see what this one looked for.
                     self.window.global::<Library>().set_search("".into());
                     self.games.covers().wipe();
+                    self.friends_ended();
                 }
             }
             Event::Gap(gap) => {
@@ -327,13 +369,32 @@ impl App {
             }
             Event::Library(table) => {
                 self.state.borrow_mut().set_library(table.unknown);
+                self.set_utc_offset(table.utc_offset_min);
                 self.set_table(Some(*table));
+                // The names of what friends play come from it.
+                self.people.games_changed();
             }
             Event::Downloads(picture) => return self.set_picture(picture),
             Event::Folders(folders) => return self.set_folders(folders),
             Event::App(info) => return self.set_info(info),
             Event::RowState { id, flags } => return self.set_row_state(id, flags),
             Event::Done { request, why, code } => return self.set_done(request, why, code),
+            Event::Social(social) => return self.set_social(social),
+            Event::Friends(friends) => return self.set_friends(friends),
+            Event::Friend(friend) => return self.set_friend(friend),
+            Event::Unread(counts) => return self.set_unread(counts),
+            Event::Chat {
+                friend,
+                flags,
+                lines,
+            } => return self.set_chat(friend, flags, lines),
+            Event::Said {
+                request,
+                friend,
+                why,
+                code,
+            } => return self.set_said(request, friend, why, code),
+            Event::Show(show) => return self.show_what(show),
             Event::Lost => {
                 self.state.borrow_mut().set_lost();
                 self.window.global::<Main>().set_tab(Tab::Games);

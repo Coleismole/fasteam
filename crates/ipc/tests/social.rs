@@ -177,6 +177,7 @@ fn golden_vectors() {
             },
             "05 00 91 00 02 0A 00 00 00",
         ),
+        (UiMsg::WebFront, "00 00 92 00"),
     ] {
         let want = hex(want);
         assert_eq!(ui_bytes(&msg), want);

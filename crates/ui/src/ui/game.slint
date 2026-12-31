@@ -1,6 +1,6 @@
 import { Button, ComboBox, Palette, ProgressIndicator, ScrollView } from "std-widgets.slint";
-import { Ask, Downloads, Game, Job } from "state.slint";
-import { AimedButton, Body, Heading, QuestionBox } from "parts.slint";
+import { Ask, Downloads, Game, Job, Web } from "state.slint";
+import { AimedButton, Body, Heading, Hint, QuestionBox } from "parts.slint";
 import { CoverBox } from "library.slint";
 
 // What a job does, and how far it is. One label for a screen reader.
@@ -235,6 +235,25 @@ export component GamePage inherits FocusScope {
                     reached => { to-end(); }
                     chosen => { Game.remove(); }
                 }
+            }
+            if !asking: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                AimedButton {
+                    text: "Store page";
+                    chosen => { Web.app-store(); }
+                    changed has-focus => { if self.has-focus { to-end(); } }
+                }
+                AimedButton {
+                    text: "Workshop";
+                    chosen => { Web.app-workshop(); }
+                    changed has-focus => { if self.has-focus { to-end(); } }
+                }
+            }
+            // At the end, so that it moves no button.
+            if !asking && Web.status != "": Hint {
+                text: Web.status;
+                accessible-live-region: polite;
             }
         }
     }

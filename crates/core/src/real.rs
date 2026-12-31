@@ -11,15 +11,16 @@ use crate::pe::Image;
 #[cfg(feature = "attended")]
 use crate::probe::{self, Probe};
 use crate::signature::{Held, Modules};
-use crate::social::Social;
+use crate::social::{Ask, Push, Reply, Social, Ticket};
 #[cfg(feature = "attended")]
-use crate::social::SocialTest;
+use crate::social::{SocialProbe, SocialTest};
+use crate::social_wire::person;
 use crate::stock::Stock;
 use crate::{
     builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
     OpenError, Refusal, Site,
 };
-use fasteam_ipc::{Act, Folder, Logon, Reach, Row, SocialReach, Trust};
+use fasteam_ipc::{Act, Folder, FriendRow, Logon, Reach, Row, Shown, SocialReach, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
@@ -481,12 +482,6 @@ const NEWS_OF_THREE: i32 = 1020060;
 /// Other news: a number that is not our business, and one count.
 const NEWS_OF_ONE: i32 = 1020071;
 
-/// The account id, if this is the SteamID of a person.
-fn person(steam_id: u64) -> Option<u32> {
-    let id = steam_id as u32;
-    (steam_id >> 32 == 0x0110_0001 && id != 0).then_some(id)
-}
-
 impl CallbackMsg {
     /// The only parts of a payload that we ever read: the EResult at the start of 102 and 103,
     /// the byte behind it in 102, and what the constants above say.
@@ -551,17 +546,23 @@ impl CallbackMsg {
 }
 
 impl SteamCore {
-    fn now(&self) -> Now {
+    fn signed_in(&self) -> bool {
         // SAFETY: as in `step`.
-        let (state, games) = unsafe {
-            (
-                (self.get_logon_state)(self.user),
-                (self.num_games_running)(self.user),
-            )
-        };
+        logon(unsafe { (self.get_logon_state)(self.user) }) == Logon::In
+    }
+
+    /// Nothing goes out after the log-off has begun, also while the core still says `In`.
+    fn may_talk(&self) -> bool {
+        !self.logging_off && self.signed_in()
+    }
+
+    fn now(&self) -> Now {
+        let signed_in = self.signed_in();
+        // SAFETY: as in `step`.
+        let games = unsafe { (self.num_games_running)(self.user) };
         Now {
             reach: self.content.reach(),
-            signed_in: logon(state) == Logon::In,
+            signed_in,
             games: u32::try_from(games).ok(),
         }
     }
@@ -611,7 +612,15 @@ impl Core for SteamCore {
         let logon = logon(state);
         if logon != self.logon {
             self.logon = logon;
+            if logon != Logon::In {
+                // SAFETY: as above.
+                unsafe { self.social.sign_out() };
+            }
             on(CoreEvent::Logon(logon));
+        }
+        if self.social.has_pushes() {
+            // The core has said so already, but we have not taken all of it.
+            on(CoreEvent::LinkMessage);
         }
         Ok(())
     }
@@ -628,7 +637,10 @@ impl Core for SteamCore {
     fn begin_log_off(&mut self) -> Result<(), CoreError> {
         self.session.look();
         // SAFETY: as in `step`.
-        unsafe { (self.log_off)(self.user) };
+        unsafe {
+            self.social.sign_out();
+            (self.log_off)(self.user);
+        }
         self.session.look();
         self.logging_off = true;
         Ok(())
@@ -650,6 +662,7 @@ impl Core for SteamCore {
         self.session.witness = Witness::default();
         // SAFETY: as in `step`. Both texts are zero-terminated and outlive the call.
         unsafe {
+            self.social.sign_in(login.steam_id);
             set_login_token(self.user, login.token.as_ptr(), login.account.as_ptr());
             Ok(log_on(self.user, login.steam_id))
         }
@@ -731,6 +744,66 @@ impl Core for SteamCore {
         self.social.can()
     }
 
+    fn friends(&mut self, out: &mut Vec<u32>) -> Result<Option<()>, CoreError> {
+        let signed_in = self.signed_in();
+        // SAFETY: as in `step`.
+        unsafe { self.social.friends(signed_in, out) }
+    }
+
+    fn friend(&mut self, id: u32, with: &mut dyn FnMut(&FriendRow)) -> Result<(), CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.social.friend(id, &self.library, with) }
+    }
+
+    fn link_open(&mut self) -> Result<bool, CoreError> {
+        let signed_in = self.may_talk();
+        // SAFETY: as in `step`.
+        unsafe { self.social.link_open(signed_in) }
+    }
+
+    fn link_close(&mut self) {
+        // SAFETY: as in `step`.
+        unsafe { self.social.link_close() }
+    }
+
+    fn announce(&mut self, state: Shown, first: bool) -> Result<bool, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.social.announce(self.may_talk(), state, first) }
+    }
+
+    fn ask(&mut self, ask: Ask) -> Result<Option<Ticket>, CoreError> {
+        let signed_in = self.may_talk();
+        // SAFETY: as in `step`.
+        unsafe { self.social.ask(signed_in, ask) }
+    }
+
+    fn answer(&mut self, ticket: &Ticket) -> Result<Option<Reply>, CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.social.answer(ticket) }
+    }
+
+    fn forget(&mut self, ticket: Ticket) {
+        // SAFETY: as in `step`.
+        unsafe { self.social.forget(&ticket) }
+    }
+
+    fn mark_read(&mut self, friend: u32, time: u32) -> Result<(), CoreError> {
+        // SAFETY: as in `step`.
+        unsafe { self.social.mark_read(self.may_talk(), friend, time) }
+    }
+
+    fn pushes(&mut self, on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
+        let signed_in = self.may_talk();
+        // SAFETY: as in `step`.
+        unsafe { self.social.pushes(signed_in, on) }
+    }
+
+    #[cfg(feature = "attended")]
+    fn social_probe(&mut self) -> SocialProbe {
+        // SAFETY: as in `step`.
+        unsafe { self.social.probe() }
+    }
+
     #[cfg(feature = "attended")]
     fn social_test(&mut self, test: SocialTest) {
         self.social.open_for_test(test);
@@ -810,7 +883,19 @@ impl Core for SteamCore {
     }
 
     fn close(mut self: Box<Self>) -> CloseReport {
+        // SAFETY: as in `step`.
+        unsafe { self.social.sign_out() };
         self.session.close()
+    }
+}
+
+/// On a way out without `close`. The fields end after this, `session` first.
+impl Drop for SteamCore {
+    fn drop(&mut self) {
+        if !self.session.closed {
+            // SAFETY: the user still exists.
+            unsafe { self.social.sign_out() };
+        }
     }
 }
 
@@ -830,6 +915,9 @@ mod tests {
     };
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
+
+    /// The calls for friends and chat.
+    mod social_calls;
 
     const PIPE: Pipe = 11;
     const USER: User = 22;
@@ -1459,10 +1547,10 @@ mod tests {
                 }
             }
             let social_ifaces = self.social.map(|(class, wanted)| {
-                // None of them is called yet.
                 let trap = wrong_method as *const () as usize;
-                let names = wanted.iter().map(|m| m.0).chain(NEVER_RESOLVED);
-                let methods: Vec<_> = names.map(|name| (name, trap)).collect();
+                let wanted_methods = wanted.iter().map(|m| (m.0, social_calls::fake(m.0)));
+                let traps = NEVER_RESOLVED.map(|name| (name, trap));
+                let methods: Vec<_> = wanted_methods.chain(traps).collect();
                 let class = fake.add_class(class, &methods);
                 for (slot, (_, marks)) in wanted.iter().enumerate() {
                     // SAFETY: a slot of the class that was just added.
@@ -1473,6 +1561,7 @@ mod tests {
                 class.obj
             });
             (self.damage)(&fake, engine, user);
+            social_calls::reset();
             WORLD.set(Some(World {
                 engine: engine.obj,
                 user_iface: user.obj,
@@ -2452,14 +2541,24 @@ mod tests {
             };
             assert_eq!(core.social_reach().code(), shut.code(), "{what}");
             assert_eq!(core.social_can(), 0);
-            core.social.open_link();
+            core.social.open_gates(true, false, false);
             assert_eq!(core.social_reach().code(), want.code(), "{what}");
             assert_eq!(core.social_can(), 0);
             // Not a reason to refuse anything else.
             assert!(core.can_sign_in() && core.reach() != Reach::None);
             calls();
-            assert!(core.friends(&mut Vec::new()).is_err() && core.link_open().is_err());
-            assert_eq!(calls(), [""; 0], "{what}");
+            if want == SocialReach::None {
+                assert!(core.friends(&mut Vec::new()).is_err());
+                assert!(core.friend(8, &mut |_| {}).is_err());
+            }
+            if want != SocialReach::Full {
+                social_calls::nothing_of_the_chat_works(&mut core);
+            }
+            assert_eq!(
+                calls().iter().find(|&&c| c != "logon state"),
+                None,
+                "{what}"
+            );
         };
         let tested = || Setup {
             tested: true,
