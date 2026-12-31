@@ -19,6 +19,7 @@ use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 use crate::core_thread::Shared;
+use crate::social::Out;
 use crate::spawn;
 
 /// Posted to the main window when `receive` has something.
@@ -33,6 +34,8 @@ pub enum Outgoing {
     Load(LibraryLoad),
     /// Whatever there is to say about downloads when it is this item's turn.
     Content,
+    /// The same for friends: a list, a history or a burst of lines counts as one, too.
+    Many,
 }
 
 pub enum Incoming {
@@ -63,7 +66,7 @@ impl UiLink {
         let (from_ui_pipe, ui_stdout) = io::pipe()?;
         let mut args = vec!["--link".to_owned()];
         args.extend(instance.map(|name| format!("--instance={name}")));
-        let child = spawn::start_ui(&args, ui_stdin, ui_stdout)?;
+        let child = spawn::start_linked("fasteam-ui.exe", &args, ui_stdin, ui_stdout, None)?;
         log!(Info, "ui.started", pid = Pid(child.pid));
 
         let (to_ui, outgoing) = sync_channel(QUEUE);
@@ -81,7 +84,12 @@ impl UiLink {
         let hwnd = hwnd as isize;
         // If a thread cannot start, dropping `link` also ends the window.
         link.spawn("fs-ui-tx", move || {
-            write_loop(to_ui_pipe, outgoing, || shared.fetch(number));
+            write_loop(
+                to_ui_pipe,
+                outgoing,
+                || shared.fetch(number),
+                || shared.fetch_social(number),
+            );
         })?;
         link.spawn("fs-ui-rx", move || read_loop(from_ui_pipe, incoming, hwnd))?;
         link.send(Outgoing::Msg(HostMsg::Hello {
@@ -146,20 +154,25 @@ impl Drop for UiLink {
         // Both threads stop on a closed channel or a broken pipe.
         self.to_ui = None;
         self.from_ui = None;
-        for thread in self.threads.drain(..) {
-            // A cancel is lost if the thread is not inside a read or write yet, so repeat it.
-            for _ in 0..50 {
-                if thread.is_finished() {
-                    break;
-                }
-                unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
-                thread::sleep(Duration::from_millis(2));
-            }
+        end_threads(&mut self.threads);
+    }
+}
+
+/// For threads that only read or write a pipe.
+pub fn end_threads(threads: &mut Vec<JoinHandle<()>>) {
+    for thread in threads.drain(..) {
+        // A cancel is lost if the thread is not inside a read or write yet, so repeat it.
+        for _ in 0..50 {
             if thread.is_finished() {
-                let _ = thread.join();
-            } else {
-                log!(Warn, "ui.thread_stuck");
+                break;
             }
+            unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
+            thread::sleep(Duration::from_millis(2));
+        }
+        if thread.is_finished() {
+            let _ = thread.join();
+        } else {
+            log!(Warn, "ui.thread_stuck");
         }
     }
 }
@@ -168,6 +181,7 @@ fn write_loop(
     mut pipe: PipeWriter,
     messages: Receiver<Outgoing>,
     content: impl Fn() -> Vec<HostMsg>,
+    social: impl Fn() -> Vec<Out>,
 ) {
     for item in messages {
         let sent = match item {
@@ -176,6 +190,10 @@ fn write_loop(
             Outgoing::Content => content()
                 .iter()
                 .try_for_each(|msg| write_host(&mut pipe, msg)),
+            Outgoing::Many => social().iter().try_for_each(|item| match item {
+                Out::Msg(msg) => write_host(&mut pipe, msg),
+                Out::List(load) | Out::Lines(load, _) => load.write_to(&mut pipe),
+            }),
         };
         if sent.is_err() {
             return;

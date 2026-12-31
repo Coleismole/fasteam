@@ -216,6 +216,7 @@ fn log_error(event: &'static str, error: CoreError) {
 impl CoreThread {
     pub(super) fn begin_content(&mut self, _core: &mut dyn Core) {
         lock(&self.shared.desk).set_working(true);
+        lock(&self.shared.social).set_working(true);
         // Before anything else: no app may be changed until the script has chosen its own.
         #[cfg(feature = "attended")]
         if self.content.script.is_some() {
@@ -253,9 +254,11 @@ impl CoreThread {
         self.logon() == Logon::In && matches!(self.phase, Phase::Wanted { .. })
     }
 
-    /// An order has a mark of its own in the vault, and there is room for one.
+    /// An order has a mark of its own in the vault, and there is room for one. The one for friends
+    /// gives way: it comes back with the next of those calls.
     pub(super) fn is_free(&self) -> bool {
-        !self.brake.on_trial() && matches!(self.risk, None | Some((Risk::Content, _)))
+        let free = matches!(self.risk, None | Some((Risk::Content | Risk::Social, _)));
+        !self.brake.on_trial() && free
     }
 
     /// Why neither a Quit nor a sign-out is possible now.
@@ -406,6 +409,8 @@ impl CoreThread {
             if self.step(core).is_err() {
                 break;
             }
+            // The fate of a text may show meanwhile.
+            self.follow_requests_to_the_end(core);
             done = self.is_quiet(core);
         }
         log_stop(start, done);

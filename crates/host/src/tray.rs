@@ -8,9 +8,9 @@ use fasteam_log::log;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO,
-    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW,
-    NOTIFYICON_VERSION_4,
+    SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
+    NIF_TIP, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_USER, NIIF_WARNING, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4, QUNS_ACCEPTS_NOTIFICATIONS,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetSystemMetrics, LoadImageW,
@@ -37,8 +37,11 @@ pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     mock: bool,
-    tip: &'static str,
+    tip: Tip,
 }
+
+/// The text about the core, and whether there are unread messages.
+type Tip = (&'static str, bool);
 
 impl Tray {
     pub fn new(hwnd: HWND, mock: bool, snapshot: &Snapshot) -> Self {
@@ -57,7 +60,7 @@ impl Tray {
             hwnd,
             icon,
             mock,
-            tip: tip(snapshot, false, 0),
+            tip: (tip(snapshot, false, 0), false),
         };
         tray.add();
         tray
@@ -79,8 +82,8 @@ impl Tray {
     }
 
     /// `downloads` as for `QUERY_DOWNLOADS`.
-    pub fn update(&mut self, snapshot: &Snapshot, signed_in: bool, downloads: u32) {
-        let tip = tip(snapshot, signed_in, downloads);
+    pub fn update(&mut self, snapshot: &Snapshot, signed_in: bool, downloads: u32, unread: bool) {
+        let tip = (tip(snapshot, signed_in, downloads), unread && signed_in);
         if tip == self.tip {
             return;
         }
@@ -98,6 +101,19 @@ impl Tray {
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
     }
 
+    /// About a message or a friend. Windows holds it back while the user wants no disturbance.
+    pub fn notice(&self, text: &str) {
+        let mut data = self.data(NIF_INFO);
+        copy(&mut data.szInfoTitle, PRODUCT);
+        copy(&mut data.szInfo, text);
+        data.dwInfoFlags = NIIF_USER | NIIF_RESPECT_QUIET_TIME;
+        data.hBalloonIcon = self.icon;
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+        // It can hold the name of a friend.
+        data.szInfo.fill(0);
+        std::hint::black_box(&data);
+    }
+
     pub fn remove(&self) {
         unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data(0)) };
     }
@@ -113,7 +129,12 @@ impl Tray {
 
     fn set_tip(&self, data: &mut NOTIFYICONDATAW) {
         let test = if self.mock { " (TEST MODE)" } else { "" };
-        copy(&mut data.szTip, &format!("{PRODUCT}{test} - {}", self.tip));
+        let (text, unread) = self.tip;
+        let unread = if unread { UNREAD } else { "" };
+        copy(
+            &mut data.szTip,
+            &format!("{PRODUCT}{test} - {text}{unread}"),
+        );
     }
 }
 
@@ -123,11 +144,29 @@ impl Drop for Tray {
     }
 }
 
-/// Copies as much as fits, always with a terminating zero.
+const UNREAD: &str = ", new messages";
+
+/// Whether Windows says that this is a moment for a balloon.
+pub fn accepts_notices() -> bool {
+    let mut state = 0;
+    let result = unsafe { SHQueryUserNotificationState(&mut state) };
+    result >= 0 && state == QUNS_ACCEPTS_NOTIFICATIONS
+}
+
+/// Copies as many whole characters as fit, always with a terminating zero.
 fn copy(target: &mut [u16], text: &str) {
-    let room = target.len() - 1;
-    for (to, from) in target[..room].iter_mut().zip(text.encode_utf16()) {
-        *to = from;
+    let mut room = target.len() - 1;
+    let mut to = target.iter_mut();
+    for c in text.chars() {
+        if c.len_utf16() > room {
+            break;
+        }
+        room -= c.len_utf16();
+        for unit in c.encode_utf16(&mut [0; 2]) {
+            if let Some(to) = to.next() {
+                *to = *unit;
+            }
+        }
     }
 }
 
@@ -182,11 +221,20 @@ mod tests {
         buffer[3] = 0;
         copy(&mut buffer, "abcdef");
         assert_eq!(buffer, [97, 98, 99, 0]);
+        // The two halves of a character stay together.
+        for (text, want) in [
+            ("ab\u{1f600}", [97, 98, 0, 0]),
+            ("a\u{1f600}b", [97, 0xd83d, 0xde00, 0]),
+        ] {
+            let mut buffer = [0u16; 4];
+            copy(&mut buffer, text);
+            assert_eq!(buffer, want);
+        }
     }
 
     #[test]
     fn longest_tip_fits() {
-        let max = 128 - 1 - PRODUCT.len() - " (TEST MODE) - ".len();
+        let max = 128 - 1 - PRODUCT.len() - " (TEST MODE) - ".len() - UNREAD.len();
         for state in (0..4).filter_map(CoreState::from_u8) {
             for park in (0..6).filter_map(ParkReason::from_u8) {
                 let snapshot = Snapshot {

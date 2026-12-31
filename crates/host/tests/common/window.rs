@@ -288,8 +288,27 @@ pub fn product(extra: &str) -> Mock {
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("fasteam.exe");
         fs::copy(EXE, &exe).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), dir.join("fasteam-ui.exe")).unwrap();
+        for name in ["fasteam-ui.exe", super::web::EXE_NAME] {
+            fs::copy(std::env::current_exe().unwrap(), dir.join(name)).unwrap();
+        }
         exe
+    });
+    Mock::new(extra).with_exe(exe.clone())
+}
+
+/// The same with the real web program, which has to be built before. With `--instance` it opens a
+/// window of its own but no browser, unless the mock says `web=selftest`.
+pub fn product_with_real_web(extra: &str) -> Mock {
+    static EXE_COPY: OnceLock<PathBuf> = OnceLock::new();
+    let exe = EXE_COPY.get_or_init(|| {
+        let web = PathBuf::from(EXE).with_file_name(super::web::EXE_NAME);
+        fs::create_dir_all(folder().join("wire")).unwrap();
+        let dir = folder().join("real-web");
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(EXE, dir.join("fasteam.exe")).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), dir.join("fasteam-ui.exe")).unwrap();
+        fs::copy(web, dir.join(super::web::EXE_NAME)).expect("fasteam-web.exe is not built");
+        dir.join("fasteam.exe")
     });
     Mock::new(extra).with_exe(exe.clone())
 }
@@ -334,6 +353,12 @@ pub fn session_file(mock: &Mock) -> PathBuf {
 
 pub fn risk_file(mock: &Mock) -> PathBuf {
     mock.data().join("risk.bin")
+}
+
+/// Whether there is a mark other than the one for friends and chat. That one is set for 10 s after
+/// every sign-in.
+pub fn has_mark(mock: &Mock) -> bool {
+    fs::read(risk_file(mock)).is_ok_and(|mark| mark != [5])
 }
 
 pub fn library_sent(mock: &Mock) -> bool {
@@ -410,7 +435,11 @@ pub fn play_part() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--link") {
         let instance = args.iter().find_map(|arg| arg.strip_prefix("--instance="));
-        play_window(instance.unwrap_or_default());
+        let instance = instance.unwrap_or_default();
+        match super::web::is_web_program() {
+            true => super::web::play(instance),
+            false => play_window(instance),
+        }
         return true;
     }
     if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {

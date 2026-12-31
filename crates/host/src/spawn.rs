@@ -1,12 +1,13 @@
-//! Starting `fasteam-ui.exe` and our own next process.
+//! Starting our two other programs and our own next process.
 //!
 //! `std::process::Command` is not used: it lets the child inherit every inheritable handle,
 //! and Valve's code creates some of those in this process.
 
 use std::io::{self, PipeReader, PipeWriter};
+use std::marker::PhantomData;
 use std::mem::{size_of, size_of_val, zeroed};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
@@ -17,9 +18,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
     InitializeProcThreadAttributeList, OpenEventW, UpdateProcThreadAttribute,
-    EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
-    SYNCHRONIZATION_SYNCHRONIZE,
+    CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 pub struct Child {
@@ -43,7 +44,7 @@ pub fn start_self(args: &[String]) -> io::Result<Child> {
     let exe = std::env::current_exe()?;
     let mut info: STARTUPINFOW = unsafe { zeroed() };
     info.cb = size_of::<STARTUPINFOW>() as u32;
-    unsafe { create(&exe, args, false, 0, &info) }
+    unsafe { create(&exe, args, false, 0, None, &info) }
 }
 
 /// Marks that a successor is on its way (see `control::successor_event`). Windows removes the mark
@@ -91,9 +92,47 @@ impl SuccessorMark {
     }
 }
 
-/// Starts the window process. It inherits exactly these two pipe ends, which are closed here.
-pub fn start_ui(args: &[String], stdin: PipeReader, stdout: PipeWriter) -> io::Result<Child> {
-    let exe = own_folder()?.join("fasteam-ui.exe");
+/// A copy of our environment, for a program that must not get what the core adds to it later.
+pub struct Environment(Vec<u16>);
+
+impl Environment {
+    /// Now, without the variables whose names begin with `prefix`, in capitals.
+    pub fn without(prefix: &str) -> Self {
+        let mut block = Vec::new();
+        for (name, value) in std::env::vars_os() {
+            if name.to_string_lossy().to_uppercase().starts_with(prefix) {
+                continue;
+            }
+            block.extend(name.encode_wide());
+            block.push(u16::from(b'='));
+            block.extend(value.encode_wide());
+            block.push(0);
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        Self(block)
+    }
+}
+
+/// What only the web program needs.
+pub struct Confined<'a> {
+    pub environment: &'a Environment,
+    /// The process is born in it.
+    pub job: BorrowedHandle<'a>,
+}
+
+/// Starts one of our programs from our folder. It inherits exactly these two pipe ends, which are
+/// closed here.
+pub fn start_linked(
+    name: &str,
+    args: &[String],
+    stdin: PipeReader,
+    stdout: PipeWriter,
+    confined: Option<Confined>,
+) -> io::Result<Child> {
+    let exe = own_folder()?.join(name);
     let handles: [HANDLE; 2] = [stdin.as_raw_handle(), stdout.as_raw_handle()];
     // As late as possible: Valve's code may start a process at the same moment.
     for handle in handles {
@@ -101,7 +140,8 @@ pub fn start_ui(args: &[String], stdin: PipeReader, stdout: PipeWriter) -> io::R
             return Err(io::Error::last_os_error());
         }
     }
-    let list = HandleList::new(&handles)?;
+    let jobs = confined.as_ref().map(|c| [c.job.as_raw_handle()]);
+    let list = Attributes::new(&handles, jobs.as_ref())?;
     let mut info: STARTUPINFOEXW = unsafe { zeroed() };
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -114,37 +154,48 @@ pub fn start_ui(args: &[String], stdin: PipeReader, stdout: PipeWriter) -> io::R
             args,
             true,
             EXTENDED_STARTUPINFO_PRESENT,
+            confined.map(|c| c.environment),
             (&raw const info).cast(),
         )
     }
 }
 
-/// Attribute list that limits inheritance to the handles it borrows.
-struct HandleList<'a> {
+/// Attribute list that limits inheritance to the handles it borrows, and names a job.
+struct Attributes<'a> {
     // usize, because the list must be aligned like a pointer.
     buffer: Vec<usize>,
-    _handles: &'a [HANDLE; 2],
+    _handles: PhantomData<&'a HANDLE>,
 }
 
-impl<'a> HandleList<'a> {
-    fn new(handles: &'a [HANDLE; 2]) -> io::Result<Self> {
+impl<'a> Attributes<'a> {
+    fn new(handles: &'a [HANDLE; 2], jobs: Option<&'a [HANDLE; 1]>) -> io::Result<Self> {
+        let count = 1 + u32::from(jobs.is_some());
         let mut size = 0;
         // This first call only reports the size, by failing.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
         let list: LPPROC_THREAD_ATTRIBUTE_LIST = buffer.as_mut_ptr().cast();
-        if unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(list, count, 0, &mut size) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let this = Self {
             buffer,
-            _handles: handles,
+            _handles: PhantomData,
         };
+        this.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
+        if let Some(jobs) = jobs {
+            this.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs)?;
+        }
+        Ok(this)
+    }
+
+    /// The list keeps a pointer to them.
+    fn add(&self, attribute: u32, handles: &'a [HANDLE]) -> io::Result<()> {
         let ok = unsafe {
             UpdateProcThreadAttribute(
-                this.as_ptr(),
+                self.as_ptr(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                attribute as usize,
                 handles.as_ptr().cast(),
                 size_of_val(handles),
                 null_mut(),
@@ -154,7 +205,7 @@ impl<'a> HandleList<'a> {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(this)
+        Ok(())
     }
 
     fn as_ptr(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
@@ -162,7 +213,7 @@ impl<'a> HandleList<'a> {
     }
 }
 
-impl Drop for HandleList<'_> {
+impl Drop for Attributes<'_> {
     fn drop(&mut self) {
         unsafe { DeleteProcThreadAttributeList(self.as_ptr()) };
     }
@@ -174,6 +225,7 @@ unsafe fn create(
     args: &[String],
     inherit: bool,
     flags: u32,
+    environment: Option<&Environment>,
     info: *const STARTUPINFOW,
 ) -> io::Result<Child> {
     let mut line = String::from("fasteam");
@@ -190,8 +242,8 @@ unsafe fn create(
         null(),
         null(),
         inherit.into(),
-        flags,
-        null(),
+        flags | environment.map_or(0, |_| CREATE_UNICODE_ENVIRONMENT),
+        environment.map_or(null(), |e| e.0.as_ptr().cast()),
         wide(folder).as_ptr(),
         info,
         &mut out,
@@ -229,6 +281,22 @@ fn push_quoted(line: &mut String, arg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_the_environment_leaves_some_out() {
+        std::env::set_var("fasteam_Test_One", "a=b");
+        std::env::set_var("FASTEAM_KEEP", "1");
+        let has = |environment: &Environment, line: &str| {
+            let line: Vec<u16> = line.encode_utf16().collect();
+            let mut lines = environment.0.split(|unit| *unit == 0);
+            lines.any(|found| found == line)
+        };
+        let all = Environment::without("NOTHING_LIKE_THIS");
+        assert!(has(&all, "fasteam_Test_One=a=b") && has(&all, "FASTEAM_KEEP=1"));
+        let some = Environment::without("FASTEAM_TEST_");
+        assert!(!has(&some, "fasteam_Test_One=a=b") && has(&some, "FASTEAM_KEEP=1"));
+        assert!(some.0.ends_with(&[0, 0]));
+    }
 
     #[test]
     fn quoting() {

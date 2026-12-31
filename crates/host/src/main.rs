@@ -11,10 +11,13 @@ mod library;
 #[cfg(feature = "attended")]
 mod probe;
 mod queue;
+mod settings;
 mod sign_in;
+mod social;
 mod spawn;
 mod tray;
 mod ui_link;
+mod web_link;
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::ExitCode;
@@ -42,7 +45,7 @@ pub const PRODUCT: &str = "fasteam";
 const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
-/// Another fasteam runs, so the script for downloads was not begun.
+/// Another fasteam runs, so the live test was not begun.
 #[cfg(feature = "attended")]
 const EXIT_NOT_TESTED: u8 = 4;
 
@@ -54,6 +57,8 @@ const QUERY_LIMIT_MS: u32 = 500;
 
 fn main() -> ExitCode {
     fasteam_net::keep_heap_out_of_crash_reports();
+    // Before the core is loaded. Such a variable can give a browser other arguments.
+    let environment = spawn::Environment::without("WEBVIEW2_");
     let Ok(args) = Args::parse(std::env::args_os().skip(1)) else {
         return EXIT_BAD_ARGS.into();
     };
@@ -67,9 +72,12 @@ fn main() -> ExitCode {
     let mutex = match become_host(&args, instance.as_deref()) {
         Ok(mutex) => mutex,
         #[cfg(feature = "attended")]
-        Err(_) if args.content_test.is_some() && !args.quit => {
+        Err(_) if (args.content_test.is_some() || args.social_test.is_some()) && !args.quit => {
             let why = fasteam_log::Code("already-running");
-            log!(Warn, "probe.content.stopped", why = why);
+            match args.content_test {
+                Some(_) => log!(Warn, "probe.content.stopped", why = why),
+                None => log!(Warn, "probe.social.stopped", why = why),
+            }
             return EXIT_NOT_TESTED.into();
         }
         Err(code) => return code.into(),
@@ -83,7 +91,7 @@ fn main() -> ExitCode {
         mock = args.mock.is_some(),
         parked = args.parked.is_some()
     );
-    match app::run(args, instance, mutex) {
+    match app::run(args, instance, mutex, environment) {
         Ok(()) => {
             log!(Info, "host.end");
             ExitCode::SUCCESS

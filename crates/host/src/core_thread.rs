@@ -6,7 +6,7 @@ use std::ffi::CStr;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null;
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,28 +14,39 @@ use std::time::{Duration, Instant, SystemTime};
 use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
 use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
 use fasteam_ipc::{
-    CoreState, Denial, HostMsg, Logon, Note, ParkReason, Reach, Secret, Snapshot, Watch, Why,
+    CoreState, Denial, HostMsg, Logon, Note, Notify, ParkReason, Presence, Reach, Secret, Snapshot,
+    Watch, Why,
 };
 use fasteam_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_APP,
+};
 
 use crate::account::{verdict, CoreAuth, Retry, Verdict};
-use crate::args::ContentTest;
+use crate::args::{ContentTest, SocialTest};
 use crate::content::{begins, Brake, Limits, Signs};
 use crate::desk::{self, Change, Desk};
 use crate::library::{Library, LoadResult, Work};
+use crate::settings::{Keeper, Settings};
+use crate::social::{Notice, Order, Out, SocialDesk};
 
 #[cfg(feature = "attended")]
 #[path = "content_test.rs"]
 mod content_test;
 #[path = "downloads.rs"]
 mod downloads;
+#[path = "friends.rs"]
+mod friends;
+#[cfg(feature = "attended")]
+#[path = "social_test.rs"]
+pub mod social_test;
 
 use downloads::Content;
+use friends::Friends;
 
 /// Commands to this thread, as bits.
 pub const RESUME: u32 = 1;
@@ -52,6 +63,8 @@ pub const LIB_ON: u32 = 128;
 pub const LIB_OFF: u32 = 256;
 /// Something lies on the desk.
 const CONTENT: u32 = 512;
+/// The window wants something about friends, or has come or gone.
+const SOCIAL: u32 = 1024;
 
 /// Posted to the main window. WPARAM is one of the values below.
 pub const WM_CORE: u32 = WM_APP + 1;
@@ -65,6 +78,16 @@ pub const LIBRARY_READY: usize = 4;
 pub const SIGN_OUT_DENIED: usize = 5;
 /// There is something for the window, or `downloads` has changed.
 pub const CONTENT_CHANGED: usize = 6;
+/// There is something about friends for the window, or the picture has changed.
+pub const SOCIAL_CHANGED: usize = 7;
+/// `take_notice` has something.
+pub const SOCIAL_NOTICE: usize = 8;
+/// A sign-in has ended.
+pub const SOCIAL_ENDED: usize = 9;
+/// The user signs out, also of the web pages.
+pub const SIGNED_OUT: usize = 10;
+/// Somebody else signs in: a kept web sign-in has to go.
+pub const OTHER_ACCOUNT: usize = 11;
 
 /// 1000 ms gave slightly more than one thread switch per second.
 const IDLE_MS: u32 = 1100;
@@ -117,6 +140,15 @@ pub struct Shared {
     session: Mutex<Option<Session>>,
     load: Mutex<Option<LoadResult>>,
     desk: Mutex<Desk>,
+    social: Mutex<SocialDesk>,
+    /// Text of the balloon that is due.
+    notice: Mutex<Option<(Notice, Secret)>>,
+    /// Never locked while one of the others is held.
+    settings: Mutex<Keeper>,
+    /// Process of the window, or 0.
+    window_pid: AtomicU32,
+    /// The web program runs, or its folder is still there.
+    pub web: AtomicBool,
 }
 
 impl Shared {
@@ -134,6 +166,11 @@ impl Shared {
             session: Mutex::new(None),
             load: Mutex::new(None),
             desk: Mutex::default(),
+            social: Mutex::default(),
+            notice: Mutex::new(None),
+            settings: Mutex::new(Keeper::new(None)),
+            window_pid: AtomicU32::new(0),
+            web: AtomicBool::new(false),
         })
     }
 
@@ -203,20 +240,35 @@ impl Shared {
 
     /// Before a window starts. Returns its number for `fetch`.
     pub fn new_window(&self) -> u32 {
-        lock(&self.desk).new_window()
+        let number = lock(&self.desk).new_window();
+        lock(&self.social).new_window(number);
+        number
+    }
+
+    /// Whose window is ours. 0 for none.
+    pub fn set_window_pid(&self, pid: u32) {
+        self.window_pid.store(pid, SeqCst);
+    }
+
+    fn window_in_front(&self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+        pid != 0 && pid == self.window_pid.load(SeqCst)
     }
 
     /// The window has said hello.
     pub fn open_window(&self) {
         lock(&self.desk).open();
-        self.send(CONTENT);
+        lock(&self.social).open();
+        self.send(CONTENT | SOCIAL);
     }
 
     pub fn close_window(&self) {
         // Outside of the lock, because `fs-core` will ask for it at once.
         let was_open = lock(&self.desk).close();
+        lock(&self.social).close();
         if was_open {
-            self.send(CONTENT);
+            self.send(CONTENT | SOCIAL);
         }
     }
 
@@ -252,6 +304,65 @@ impl Shared {
     pub fn fetch(&self, window: u32) -> Vec<HostMsg> {
         lock(&self.desk).fetch(window)
     }
+
+    // --- Friends ---
+
+    pub fn order(&self, order: Order) {
+        lock(&self.social).put(order);
+        self.send(SOCIAL);
+    }
+
+    pub fn social<R>(&self, with: impl FnOnce(&mut SocialDesk) -> R) -> R {
+        with(&mut lock(&self.social))
+    }
+
+    /// For the writer of the window with this number.
+    pub fn fetch_social(&self, window: u32) -> Vec<Out> {
+        lock(&self.social).fetch(window)
+    }
+
+    pub fn take_notice(&self) -> Option<(Notice, Secret)> {
+        lock(&self.notice).take()
+    }
+
+    // --- Settings ---
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.settings).now()
+    }
+
+    /// At the start. `own` replaces the stored choice of a mock.
+    pub fn load_settings(&self, mut keeper: Keeper, own: Option<Presence>) {
+        if let Some(own) = own {
+            keeper.pretend(own);
+        }
+        let now = keeper.now();
+        *lock(&self.settings) = keeper;
+        self.publish_settings(now);
+    }
+
+    pub fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        let now = {
+            let mut keeper = lock(&self.settings);
+            keeper.change(change);
+            keeper.now()
+        };
+        self.publish_settings(now);
+    }
+
+    fn reset_settings(&self, change: impl Fn(&mut Settings)) -> io::Result<()> {
+        let (result, now) = {
+            let mut keeper = lock(&self.settings);
+            (keeper.reset(change), keeper.now())
+        };
+        self.publish_settings(now);
+        result
+    }
+
+    /// The choice of a state is published by `fs-core`, together with what is announced.
+    fn publish_settings(&self, now: Settings) {
+        lock(&self.social).change(|s| (s.notify, s.keep) = (now.notify, now.keep_web));
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -279,6 +390,10 @@ pub struct Setup {
     pub revoke_only: bool,
     /// Always `None` without the feature `attended`.
     pub content_test: Option<ContentTest>,
+    /// Neither use nor change the state that the user has chosen, and announce nothing.
+    pub no_announce: bool,
+    /// Always `None` without the feature `attended`.
+    pub social_test: Option<SocialTest>,
 }
 
 /// Starts the thread.
@@ -291,7 +406,11 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
         no_library,
         revoke_only,
         content_test,
+        no_announce,
+        social_test,
     } = setup;
+    #[cfg(not(feature = "attended"))]
+    let _ = social_test;
     let hwnd = hwnd as isize;
     if let Some((reason, detail)) = parked {
         *lock(&shared.snapshot) = parked_snapshot(reason, detail);
@@ -312,6 +431,11 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 library_works: false,
                 brake: Brake::new(Reach::None),
                 content: Content::new(&mode, content_test),
+                friends: Friends::new(shared.settings().own, no_announce),
+                #[cfg(feature = "attended")]
+                social_gates: social_test,
+                #[cfg(feature = "attended")]
+                social_script: social_test.and_then(|test| social_test::Script::new(test, &mode)),
                 revoke_only,
             };
             thread.run(&mode, site, parked.is_some());
@@ -492,6 +616,10 @@ struct Seen {
     downloads: Signs,
     /// App and state, in the order in which they came.
     apps: Vec<(u32, u32)>,
+    /// Whose row may have changed.
+    friends: Vec<u32>,
+    friends_changed: bool,
+    news: bool,
 }
 
 struct CoreThread {
@@ -510,6 +638,11 @@ struct CoreThread {
     library_works: bool,
     brake: Brake,
     content: Content,
+    friends: Friends,
+    #[cfg(feature = "attended")]
+    social_gates: Option<SocialTest>,
+    #[cfg(feature = "attended")]
+    social_script: Option<social_test::Script>,
     revoke_only: bool,
 }
 
@@ -576,6 +709,8 @@ impl CoreThread {
         });
         #[cfg(feature = "attended")]
         crate::probe::modules(core.as_ref());
+        #[cfg(feature = "attended")]
+        social_test::open_gates(core.as_mut(), self.social_gates);
         self.begin_content(core.as_mut());
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
         loop {
@@ -619,6 +754,9 @@ impl CoreThread {
             }
             self.read_library(core.as_mut());
             self.work_on_content(core.as_mut());
+            self.work_on_social(core.as_mut());
+            #[cfg(feature = "attended")]
+            self.follow_social_script(core.as_mut());
         }
     }
 
@@ -632,12 +770,12 @@ impl CoreThread {
         };
         if self.library.reading() {
             READING_MS
-        } else if self.has_clicks() {
+        } else if self.has_clicks() || self.social_ms() == 0 {
             0
         } else if connecting || signing || self.brake.on_trial() {
             FAST_MS
         } else {
-            self.idle_ms.min(self.content_ms())
+            self.idle_ms.min(self.content_ms()).min(self.social_ms())
         }
     }
 
@@ -670,8 +808,10 @@ impl CoreThread {
             }
             Phase::Stopping { since } => {
                 let quiet = self.is_quiet(core);
-                if quiet || now >= since + Limits::QUIT.stop {
+                let done = quiet && !self.say_holds_up(since);
+                if done || now >= since + Limits::QUIT.stop {
                     log_stop(since, quiet);
+                    self.end_social(core, true);
                     let _ = core.begin_log_off();
                     self.phase = Phase::Leaving { since: now };
                 }
@@ -738,6 +878,7 @@ impl CoreThread {
             reach = Reach::None;
             self.content.block();
         }
+        self.begin_social(core, risk == Some(Risk::Social));
         log!(Info, "dl.reach", reach = Code(reach.code()));
         self.brake = Brake::new(reach);
         self.content.set_reach(reach);
@@ -770,8 +911,9 @@ impl CoreThread {
         let Some(session) = self.shared.take_session() else {
             return;
         };
+        let ready = self.welcome(&session);
         let saved = match &self.vault {
-            Some(vault) => vault.save(&session).map_err(log_vault_error),
+            Some(vault) => ready.and_then(|()| vault.save(&session).map_err(log_vault_error)),
             None => Err(0),
         };
         match saved {
@@ -793,6 +935,22 @@ impl CoreThread {
                 });
             }
         }
+    }
+
+    /// Before a new session is stored. What another account has chosen must not count for this one,
+    /// and the last one may have gone without a sign-out. The error is the OS code.
+    fn welcome(&mut self, session: &Session) -> Result<(), i32> {
+        let old = self.vault.as_ref().map(Vault::load);
+        if matches!(old, Some(Ok(Some(old))) if old.steam_id == session.steam_id) {
+            return Ok(());
+        }
+        self.friends.own.reset();
+        let reset = self.shared.reset_settings(|s| {
+            s.own = Presence::Unset;
+            s.keep_web = false;
+        });
+        self.post(OTHER_ACCOUNT);
+        reset.map_err(|e| e.raw_os_error().unwrap_or(0))
     }
 
     /// The stored session if it can be used. Otherwise `CoreAuth` says why not.
@@ -890,8 +1048,8 @@ impl CoreThread {
         if !matches!(self.phase, Phase::Wanted { .. }) {
             return;
         }
-        // The other mark belongs to the brake: the same step may have sent the first `hold`.
-        if !matches!(self.risk, Some((Risk::Content, _))) {
+        // Other marks belong to other calls: the same step may have sent the first `hold`.
+        if !matches!(self.risk, Some((Risk::Content | Risk::Social, _))) {
             self.clear_risk();
         }
         let verdict = verdict(result, retrying);
@@ -925,6 +1083,7 @@ impl CoreThread {
         self.phase = Phase::Idle;
         self.drop_content();
         self.stop(core);
+        self.end_social(core, false);
         if self.logon() != Logon::Out {
             let _ = core.begin_log_off();
         }
@@ -949,6 +1108,7 @@ impl CoreThread {
             false => None,
         };
         // First of all, so that a crash cannot sign the user in again.
+        self.forget_choices();
         let _ = self.forget();
         self.clear_risk();
         *lock(&self.shared.session) = revoke;
@@ -956,7 +1116,8 @@ impl CoreThread {
         let since = Instant::now();
         self.phase = if self.is_out() {
             Phase::Leaving { since }
-        } else if self.stop(core) {
+        } else if self.stop(core) && !self.friends.say_is_open() {
+            self.end_social(core, true);
             let _ = core.begin_log_off();
             Phase::Leaving { since }
         } else {
@@ -977,9 +1138,22 @@ impl CoreThread {
         });
     }
 
+    /// The user signs out: also of the web pages.
+    fn forget_choices(&mut self) {
+        let _ = self.shared.reset_settings(|s| {
+            s.own = Presence::Unset;
+            s.keep_web = false;
+        });
+        self.post(SIGNED_OUT);
+    }
+
     /// Deletes the stored session. If that fails, a mark in the vault keeps this process and the
     /// next one from using it. The error is the OS code.
     fn forget(&mut self) -> Result<(), i32> {
+        // The state was chosen for this account. Without a file that can be changed, the next
+        // sign-in is not stored either.
+        self.friends.own.reset();
+        let _ = self.shared.reset_settings(|s| s.own = Presence::Unset);
         match self.vault.as_ref().map(Vault::forget) {
             Some(Err(error)) => {
                 self.set_risk(Risk::SignOut);
@@ -1089,7 +1263,8 @@ impl CoreThread {
         }
         let signed_in = matches!(self.phase, Phase::Wanted { .. }) && self.logon() == Logon::In;
         if signed_in && self.library.has_work(now) {
-            if !self.library_works && self.risk.is_none() {
+            // The mark for friends gives way: it comes back with the next of those calls.
+            if !self.library_works && matches!(self.risk, None | Some((Risk::Social, _))) {
                 self.set_risk(Risk::Library);
             }
             let work = self.library.work(core, now);
@@ -1129,10 +1304,20 @@ impl CoreThread {
     // --- End ---
 
     fn quit(&mut self, mut core: Box<dyn Core>, limits: Limits, watch: &mut ProcessWatch) {
+        let since = Instant::now();
         self.begin_stop(End::Quit);
         self.last_sign_out();
         self.drop_content();
         self.stop_and_wait(core.as_mut(), limits, Some(watch));
+        // Its time runs together with that of the downloads, so a Quit does not take longer.
+        let patient = |thread: &Self, watch: &mut ProcessWatch| {
+            limits != Limits::FORCED && !thread.is_urgent(watch)
+        };
+        if patient(self, watch) {
+            self.wait_for_say(core.as_mut(), since, watch);
+        }
+        let goodbye = patient(self, watch);
+        self.end_social(core.as_mut(), goodbye);
         self.log_off(core.as_mut(), limits, Some(watch));
         close(core);
     }
@@ -1143,6 +1328,7 @@ impl CoreThread {
         self.last_sign_out();
         self.drop_content();
         self.stop_and_wait(core.as_mut(), Limits::TAKEOVER, None);
+        self.end_social(core.as_mut(), false);
         self.log_off(core.as_mut(), Limits::TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
@@ -1168,6 +1354,7 @@ impl CoreThread {
     fn last_sign_out(&mut self) {
         if self.take(SIGN_OUT) {
             drop(self.shared.take_session());
+            self.forget_choices();
             let forgotten = self.forget();
             self.set_auth(match forgotten {
                 Ok(()) => CoreAuth::Out(Note::None, 0),
@@ -1180,6 +1367,7 @@ impl CoreThread {
         *lock(&self.shared.end) = Some(end);
         self.update(|s| s.state = CoreState::Stopping);
         lock(&self.shared.desk).set_working(false);
+        lock(&self.shared.social).set_working(false);
     }
 
     /// The limits of what has happened since. With `watch`, a start of stock Steam counts, too.
@@ -1259,10 +1447,11 @@ impl CoreThread {
                 seen.downloads.begun |= begins(old, state);
             }
             CoreEvent::Transfers { on } => seen.downloads.begun |= on,
-            CoreEvent::FriendChanged(_)
-            | CoreEvent::FriendsChanged
-            | CoreEvent::LinkMessage
-            | CoreEvent::News => {}
+            CoreEvent::FriendChanged(friend) => seen.friends.push(friend),
+            CoreEvent::FriendsChanged => seen.friends_changed = true,
+            // Asked for in every round anyway.
+            CoreEvent::LinkMessage => {}
+            CoreEvent::News => seen.news = true,
         })?;
         #[cfg(feature = "attended")]
         self.content.stepped(start.elapsed(), &seen);
@@ -1270,6 +1459,8 @@ impl CoreThread {
             seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
         }
+        let counts = self.shared.settings().notify != Notify::Off;
+        self.friends.stepped(&seen, counts);
         self.see_apps(&seen.apps);
         self.brake(core, seen.downloads);
         Ok(seen)
@@ -1324,8 +1515,8 @@ impl CoreThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{Answer, AppRead, CloseReport, Facts, Order};
-    use fasteam_ipc::{Row, Trust};
+    use fasteam_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Ticket};
+    use fasteam_ipc::{FriendRow, Mood, Relation, Row, Shown, SocialReach, Trust};
     use std::path::PathBuf;
 
     #[test]
@@ -1351,6 +1542,11 @@ mod tests {
         pub orders: Vec<Order>,
         pub owned: Vec<u32>,
         pub signature: Option<u32>,
+        pub social: SocialReach,
+        /// Answer of `link_open`, `ask` and `friends`.
+        pub link: Result<(), CoreError>,
+        pub texts: u32,
+        pub states: Vec<Shown>,
         #[cfg(feature = "attended")]
         pub test_app: Option<u32>,
     }
@@ -1373,6 +1569,10 @@ mod tests {
                 orders: Vec::new(),
                 owned: Vec::new(),
                 signature: None,
+                social: SocialReach::None,
+                link: Ok(()),
+                texts: 0,
+                states: Vec::new(),
                 #[cfg(feature = "attended")]
                 test_app: None,
             }
@@ -1459,6 +1659,47 @@ mod tests {
         fn content_test(&mut self, app: Option<u32>, _: bool) -> Result<bool, CoreError> {
             Ok(app.is_some())
         }
+        fn social_reach(&self) -> SocialReach {
+            self.social
+        }
+        fn social_can(&self) -> u8 {
+            3
+        }
+        fn friends(&mut self, out: &mut Vec<u32>) -> Result<Option<()>, CoreError> {
+            out.clear();
+            self.link.map(Some)
+        }
+        fn friend(&mut self, id: u32, on: &mut dyn FnMut(&FriendRow)) -> Result<(), CoreError> {
+            on(&FriendRow {
+                id,
+                relation: Relation::Friend,
+                mood: Mood::Offline,
+                app: 0,
+                avatar: [0; 20],
+                name: "",
+                nick: "",
+                game: "",
+            });
+            Ok(())
+        }
+        fn link_open(&mut self) -> Result<bool, CoreError> {
+            self.link.map(|()| true)
+        }
+        fn announce(&mut self, state: Shown, _: bool) -> Result<bool, CoreError> {
+            self.states.push(state);
+            Ok(true)
+        }
+        fn ask(&mut self, ask: Ask) -> Result<Option<Ticket>, CoreError> {
+            self.texts += u32::from(matches!(ask, Ask::Say { .. }));
+            // Without a ticket nothing was sent, as far as the host can know.
+            self.link.map(|()| None)
+        }
+        fn mark_read(&mut self, _: u32, _: u32) -> Result<(), CoreError> {
+            Ok(())
+        }
+        fn pushes(&mut self, _: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
+            Ok(())
+        }
         fn close(self: Box<Self>) -> CloseReport {
             unreachable!()
         }
@@ -1472,7 +1713,7 @@ mod tests {
     }
 
     impl Rig {
-        fn new(name: &str, reach: Reach) -> Self {
+        pub fn new(name: &str, reach: Reach) -> Self {
             let folder =
                 std::env::temp_dir().join(format!("fasteam-brake-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
@@ -1492,6 +1733,11 @@ mod tests {
                 library_works: false,
                 brake: Brake::new(Reach::None),
                 content: Content::new(&Mode::Real, None),
+                friends: Friends::new(Presence::Unset, false),
+                #[cfg(feature = "attended")]
+                social_gates: None,
+                #[cfg(feature = "attended")]
+                social_script: None,
                 revoke_only: false,
             };
             Self {
@@ -1508,6 +1754,7 @@ mod tests {
             self.thread.sign_in(&mut self.core, &seen).unwrap();
             self.thread.read_library(&mut self.core);
             self.thread.work_on_content(&mut self.core);
+            self.thread.work_on_social(&mut self.core);
             std::mem::take(&mut self.core.calls)
         }
 

@@ -6,6 +6,8 @@ use fasteam_core::{MockSpec, Mode};
 use fasteam_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
+pub const NO_ANNOUNCE: &str = "--no-announce";
+const SOCIAL_TEST: &str = "--social-test";
 const CONTENT_TEST: &str = "--content-test";
 const REVOKE_ONLY: &str = "--revoke-only";
 
@@ -26,6 +28,41 @@ pub struct Args {
     pub revoke_only: bool,
     /// Run one of the scripts for downloads. Only for the live tests, never passed on either.
     pub content_test: Option<ContentTest>,
+    /// Neither use nor change the state that the user has chosen, and announce nothing. A successor
+    /// gets it too.
+    pub no_announce: bool,
+    /// One of the live tests of friends and web views, never passed on.
+    pub social_test: Option<SocialTest>,
+}
+
+/// The live tests of friends, chat and web views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocialTest {
+    Friends,
+    Link,
+    Web,
+    Handover,
+    /// This and `Chat` have no script. They open gates for the owner.
+    State,
+    Chat,
+}
+
+impl SocialTest {
+    fn from_name(name: &str) -> Result<Self, ()> {
+        Ok(match name {
+            "friends" => Self::Friends,
+            "link" => Self::Link,
+            "web" => Self::Web,
+            "handover" => Self::Handover,
+            "state" => Self::State,
+            "chat" => Self::Chat,
+            _ => return Err(()),
+        })
+    }
+
+    pub fn is_script(self) -> bool {
+        !matches!(self, Self::State | Self::Chat)
+    }
 }
 
 /// The live tests of downloads.
@@ -76,6 +113,12 @@ impl Args {
                 {
                     out.content_test = Some(ContentTest::from_name(name)?);
                 }
+                None if arg == NO_ANNOUNCE => out.no_announce = true,
+                Some((SOCIAL_TEST, name))
+                    if cfg!(feature = "attended") && out.social_test.is_none() =>
+                {
+                    out.social_test = Some(SocialTest::from_name(name)?);
+                }
                 Some(("--parked", value)) if out.parked.is_none() => {
                     out.parked = Some(parse_parked(value)?);
                 }
@@ -87,9 +130,22 @@ impl Args {
                 _ => return Err(()),
             }
         }
-        // Nobody may click while a script runs.
-        out.tray |= out.content_test.is_some();
+        if out.content_test.is_some() && out.social_test.is_some() {
+            return Err(());
+        }
+        // Nobody may click while a script runs, and nobody may see the owner because of one.
+        out.tray |= out.has_script();
+        out.no_announce |= out.has_script();
+        if out.social_test == Some(SocialTest::Web) {
+            // It needs no core.
+            out.parked = Some((ParkReason::StockSteam, 0));
+        }
         Ok(out)
+    }
+
+    /// A live test that runs by itself, without a window.
+    pub fn has_script(&self) -> bool {
+        self.content_test.is_some() || self.social_test.is_some_and(SocialTest::is_script)
     }
 
     pub fn mode(&self) -> Mode {
@@ -125,8 +181,10 @@ mod tests {
         assert!(!none.tray && !none.quit && !none.version);
         assert!(none.parked.is_none() && none.mock.is_none());
 
-        let all = parse(&["--tray", "--quit", "--version"]).unwrap_or_default();
+        let all = ["--tray", "--quit", "--version", NO_ANNOUNCE];
+        let all = parse(&all).unwrap_or_default();
         assert!(all.tray && all.quit && all.version);
+        assert!(all.no_announce && !none.no_announce);
     }
 
     #[test]
@@ -170,9 +228,34 @@ mod tests {
             ("clean", ContentTest::Clean),
         ] {
             let args = parse(&[&format!("{CONTENT_TEST}={name}")]);
-            let args = args.map(|args| args.content_test == Some(test) && args.tray);
+            let args =
+                args.map(|args| args.content_test == Some(test) && args.tray && args.no_announce);
             assert_eq!(args, attended);
         }
+        for (name, test) in [
+            ("friends", SocialTest::Friends),
+            ("link", SocialTest::Link),
+            ("web", SocialTest::Web),
+            ("handover", SocialTest::Handover),
+            ("state", SocialTest::State),
+            ("chat", SocialTest::Chat),
+        ] {
+            let args = parse(&[&format!("{SOCIAL_TEST}={name}")]);
+            let args = args.map(|args| {
+                let script = test.is_script();
+                let parked = args.parked.is_some() == (test == SocialTest::Web);
+                parked
+                    && args.social_test == Some(test)
+                    && [args.tray, args.no_announce] == [script; 2]
+            });
+            assert_eq!(args, attended);
+        }
+        assert!(parse(&[&format!("{SOCIAL_TEST}=all")]).is_err());
+        let both = [
+            format!("{SOCIAL_TEST}=link"),
+            format!("{CONTENT_TEST}=read"),
+        ];
+        assert!(parse(&[&both[0], &both[1]]).is_err());
         assert!(parse(&[CONTENT_TEST]).is_err());
         assert!(parse(&[&format!("{CONTENT_TEST}=all")]).is_err());
     }
