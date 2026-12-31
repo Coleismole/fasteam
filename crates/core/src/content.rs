@@ -20,14 +20,14 @@ use std::path::{Component, Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_GEN_FAILURE, ERROR_NOT_SUPPORTED};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-// What a live test has shown to work. While one of these is false, the real core refuses the
-// orders that need it. The mock does not care.
+// What a live test has shown to work (docs/phase3/REPORT.md). While one of these is false, the real
+// core refuses the orders that need it. The mock does not care.
 /// The core names the licence agreement of an app that has one.
-const PROVEN_LICENCE: bool = false;
+const PROVEN_LICENCE: bool = true;
 /// Install, update, verify, and the speed limit.
-const PROVEN_DOWNLOAD: bool = false;
+const PROVEN_DOWNLOAD: bool = true;
 /// An uninstall leaves the files that do not belong to the game.
-const PROVEN_UNINSTALL: bool = false;
+const PROVEN_UNINSTALL: bool = true;
 
 /// The three above.
 #[derive(Clone, Copy)]
@@ -489,11 +489,11 @@ impl Content {
     }
 
     #[cfg(test)]
-    pub fn open_gates(&mut self) {
+    pub fn set_gates(&mut self, open: bool) {
         self.gates = Gates {
-            licence: true,
-            download: true,
-            uninstall: true,
+            licence: open,
+            download: open,
+            uninstall: open,
         };
     }
 
@@ -891,12 +891,6 @@ mod tests {
         ] {
             assert_eq!(row_flags(state), INSTALL_KNOWN | want, "{state:#x}");
         }
-    }
-
-    #[test]
-    fn every_gate_is_shut() {
-        let gates = [PROVEN_LICENCE, PROVEN_DOWNLOAD, PROVEN_UNINSTALL];
-        assert_eq!(gates, [false; 3]);
     }
 
     #[test]

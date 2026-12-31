@@ -26,8 +26,8 @@ $readme = @'
 fasteam VERSION - development build
 ===================================
 
-A lightweight desktop client for Steam on Windows. This is a test version: it can sign in and show
-your library, but not download or start games. It is meant for developers only.
+A lightweight desktop client for Steam on Windows. This is a test version: it can sign in, show
+your library, install, update, verify and uninstall games, but not start them. It is meant for developers only.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve

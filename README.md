@@ -7,13 +7,13 @@ list of your games and of the others that are installed on the PC. Sign-in by QR
 stock Steam are tested with a real account. Not tested with one: signing in by password, which is therefore hidden,
 signing out and in again, and a lost internet connection. There are no releases, and the builds are not meant for users.
 
-**Installing, updating, verifying and uninstalling are built, but switched off with the real core** until live tests have
-shown that they are safe. Until then they work only with the mock core described below. fasteam cannot start games.
+**Installing, updating, verifying and uninstalling work, but are new.** With the real core they were tested with one small
+test app of Valve, not with a large game. They work only with Steam versions that fasteam knows. fasteam cannot start games.
 
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md) and
 [Phase 3](docs/phase3/SPEC.md).
-Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md) and
-[Phase 2](docs/phase2/REPORT.md).
+Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md),
+[Phase 2](docs/phase2/REPORT.md) and [Phase 3](docs/phase3/REPORT.md).
 
 ## Read this first
 
@@ -24,14 +24,13 @@ Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/p
 - **Quit fasteam before you play. Cloud saves have not been tested with it.** fasteam also publishes its core as the
   running Steam, so a game started from its own shortcut may find our core instead of stock Steam and fail to start.
 - **While fasteam runs and is signed in, it holds back the updates that Steam starts by itself.** It stops a download
-  that nobody asked for within about a second, if the installed Steam version allows that. This is not proven with a real
-  download yet. Your games may stay out of date until you open Steam. No setting of Steam is changed for it.
+  that nobody asked for within about a second, if the installed Steam version allows that. Stopping a real download worked
+  in every test; one that Steam's core started by itself has not come up yet. Your games may stay out of date until you
+  open Steam. No setting of Steam is changed for it.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
 
 ## Downloads
-
-This describes what is built. As said above, all of it except the view is switched off with the real core.
 
 - Nothing is installed, updated, verified or deleted without a click for exactly that game. fasteam has its own list of
   downloads, one after the other, with pause, order and a speed limit that ends with the program. The list is not kept

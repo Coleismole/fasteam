@@ -1522,7 +1522,7 @@ mod tests {
             let test = Test {
                 site,
                 steam_dir,
-                fake,
+                _fake: fake,
                 _cleanup: KeyCleanup(id),
             };
             (core, test)
@@ -1544,7 +1544,8 @@ mod tests {
         site: Site,
         /// Stands for the folder of Steam. Nothing is loaded from it.
         steam_dir: TempDir,
-        fake: FakeImage,
+        /// The core reads it as long as the test runs.
+        _fake: FakeImage,
         _cleanup: KeyCleanup,
     }
 
@@ -2604,7 +2605,7 @@ mod tests {
             w.disk.installed.insert(10, (1, 1000, dir));
             w.disk.needed.insert(20, 500);
         });
-        core.content.open_gates();
+        core.content.set_gates(true);
         (test, core)
     }
 
@@ -2661,16 +2662,8 @@ mod tests {
 
     #[test]
     fn shut_gates_refuse_every_order() {
-        let (test, mut core) = content_ready();
-        core.content = {
-            let image = test.fake.image().ok().unwrap();
-            let manager = world(|w| w.manager_iface);
-            // SAFETY: the object of the made-up image, which outlives the core.
-            unsafe {
-                let methods = image.methods(manager);
-                Content::new(&image, manager, &methods, Trust::Tested, &test.steam_dir)
-            }
-        };
+        let (_test, mut core) = content_ready();
+        core.content.set_gates(false);
         assert_eq!(core.reach(), Reach::Change);
         let unsupported = Ok(Answer::No(Why::Unsupported, 0));
         for order in [
@@ -2700,7 +2693,7 @@ mod tests {
         ] {
             let hold = setup.manager_class == "IClientAppManagerMap";
             let (_test, mut core) = running(setup);
-            core.content.open_gates();
+            core.content.set_gates(true);
             world(|w| {
                 w.logon = 4;
                 w.states.insert(10, 4);
@@ -2885,7 +2878,7 @@ mod tests {
         };
         rename(&mut setup.apps, "GetAppData");
         let (_test, mut core) = running(setup);
-        core.content.open_gates();
+        core.content.set_gates(true);
         world(|w| {
             w.logon = 4;
             w.states.insert(20, 0x402);
