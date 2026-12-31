@@ -190,14 +190,20 @@ impl Talk {
         lines.into_iter().for_each(|line| self.add(line));
         let surplus = self.messages.len().saturating_sub(MAX_LINES);
         self.messages.drain(..surplus);
-        if flags & CHAT_COMPLETE != 0 {
-            let failed = flags & CHAT_FAILED != 0;
+        let failed = flags & CHAT_FAILED != 0;
+        // The host says one or the other.
+        if failed || flags & CHAT_COMPLETE != 0 {
             match self.loading {
                 true => (self.failed, self.older_failed) = (failed, false),
                 false => self.older_failed = failed,
             }
-            // After a failure the host cannot know it.
-            if !failed {
+            if failed {
+                // Better the last history than none.
+                if let Some(shown) = shown {
+                    self.messages = shown;
+                    self.rest = Rest::None;
+                }
+            } else {
                 self.older = flags & CHAT_OLDER != 0;
                 let (friend, newest) = (self.friend, self.newest());
                 let early = |own: &&mut Own| Some(own.friend) == friend && own.after.is_none();
@@ -874,17 +880,19 @@ impl App {
                 (true, false, false) => text::NO_LINES.into(),
                 (false, ..) => "".into(),
             });
-            let can_retry = talk.failed && !talk.loading;
+            // About the text in the field.
+            let about_text = field.is_ok() && !talk.notice.is_empty();
+            // Without lines the button stands in the list, else beside its own notice only.
+            let can_retry = talk.failed && !talk.loading && (empty || !about_text);
             if chat.get_can_retry() != can_retry {
                 self.content.borrow_mut().moved_now();
             }
             chat.set_can_retry(can_retry);
             let failed = talk.older_failed || (talk.failed && !empty);
-            chat.set_notice(match field {
-                // About the text in the field.
-                Ok(()) if !talk.notice.is_empty() => talk.notice.into(),
-                _ if failed => text::CHAT_FAILED.into(),
-                _ => "".into(),
+            chat.set_notice(match (about_text, failed) {
+                (true, _) => talk.notice.into(),
+                (false, true) => text::CHAT_FAILED.into(),
+                (false, false) => "".into(),
             });
             chat.set_said(talk.said.as_str().into());
             chat.set_sending(talk.sending());

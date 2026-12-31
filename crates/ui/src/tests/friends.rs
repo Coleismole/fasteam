@@ -449,9 +449,9 @@ pub fn chat_off(t: &Test) {
 
 pub fn chat_failed(t: &Test) {
     t.social(ONLINE);
-    t.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    t.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
     t.event(Event::Show(Show::Chat(12)));
-    t.chat(12, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    t.chat(12, CHAT_RESET | CHAT_FAILED, Vec::new());
 }
 
 /// A message that was pushed stands beside the failure.
@@ -1255,7 +1255,7 @@ fn a_text_from_before_the_history_stands_at_its_end() {
     test.press(Key::Return);
     assert_eq!(test.texts(), [(1, 2, "early".to_owned())]);
     // A load that has failed says nothing about the place.
-    test.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
     test.said(1, 2, SayWhy::Limited);
     let history = || (0..50).map(|n| line(1_000 + n, false, "old"));
     test.chat(2, CHAT_RESET, history().take(30).collect());
@@ -1379,20 +1379,226 @@ fn the_keys_work_after_a_button_of_the_chat() {
     assert!(test.sent().contains(&UiMsg::Older { friend: 2 }));
     one(0);
     test.write("a");
-    assert_eq!(test.field(), "a");
+    assert_eq!(test.field(), "", "nobody has gone to the field");
     test.press(Key::Escape);
     assert!(!test.chat_open(), "after the older ones");
 
     test.event(Event::Show(Show::Chat(12)));
-    test.chat(12, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(12, CHAT_RESET | CHAT_FAILED, Vec::new());
     test.sent();
     test.press_after(Key::Backtab, 1, Key::Return);
     assert!(test.sent() == [UiMsg::Look(Look::Chat(12))]);
     test.chat(12, CHAT_RESET | CHAT_COMPLETE, Vec::new());
     test.write("b");
-    assert_eq!(test.field(), "b");
+    assert_eq!(test.field(), "", "nobody has gone to the field");
     test.press(Key::Escape);
     assert!(!test.chat_open(), "after a second try");
+}
+
+/// Runs `test` for each case, in a thread of its own: each has one window.
+fn each<T: Send + 'static, const N: usize>(cases: [T; N], test: fn(T)) {
+    for case in cases {
+        std::thread::spawn(move || test(case)).join().unwrap();
+    }
+}
+
+/// Lines that fill more than the page.
+fn many_lines(from: u32) -> Vec<ChatLine> {
+    (from..from + 40).map(|n| line(n, false, "old")).collect()
+}
+
+impl Test {
+    /// A text that was refused stands last, and the focus is on its button.
+    fn on_copy(&self) {
+        self.write("no");
+        self.press(Key::Return);
+        self.said(1, 2, SayWhy::Failed);
+        self.write("half a dra");
+        self.press(Key::Backtab);
+        *self.clipboard.borrow_mut() = None;
+        self.press(Key::Return);
+        assert_eq!(self.clipboard.borrow().as_deref(), Some("no"));
+        self.sent();
+    }
+}
+
+#[test]
+fn a_second_enter_on_load_earlier_never_sends_the_draft() {
+    // With a few messages the button stays in sight, with many the place of the user does.
+    each([("older-few", 1), ("older-many", 40)], |(name, count)| {
+        let test = chatting(name);
+        let start = CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE;
+        test.chat(2, start, vec![line(5_000, false, "x")]);
+        test.write("half a dra");
+        test.press_after(Key::Backtab, 2, Key::Return);
+        assert!(test.sent().contains(&UiMsg::Older { friend: 2 }));
+        let older = many_lines(4_000).into_iter().take(count).collect();
+        test.chat(2, CHAT_OLDER | CHAT_COMPLETE, older);
+        test.press(Key::Return);
+        let sent = test.sent();
+        let say = |m: &UiMsg| matches!(m, UiMsg::Say { .. });
+        assert!(!sent.iter().any(say), "{name}: sent the draft");
+        let again = sent.contains(&UiMsg::Older { friend: 2 });
+        assert_eq!(again, count == 1, "{name}");
+        assert_eq!(test.field(), "half a dra");
+        test.press(Key::Escape);
+        assert!(!test.chat_open(), "{name}: the keyboard is dead");
+    });
+}
+
+#[test]
+fn an_enter_for_copy_never_sends_the_draft() {
+    let test = chatting("copy-draft");
+    test.on_copy();
+    test.chat(2, 0, vec![line(9_000, false, "news")]);
+    test.press(Key::Return);
+    assert!(test.texts().is_empty(), "sent the draft");
+    assert_eq!(test.field(), "half a dra");
+    test.press(Key::Escape);
+    assert!(!test.chat_open());
+}
+
+#[test]
+fn an_enter_for_try_again_never_sends_the_draft() {
+    let test = chatting("retry-draft");
+    test.write("half a dra");
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    test.press_after(Key::Backtab, 1, Key::Return);
+    assert!(test.sent().contains(&UiMsg::Look(Look::Chat(2))));
+    test.press(Key::Return);
+    test.press(Key::Space);
+    assert!(test.texts().is_empty(), "sent the draft");
+    assert_eq!(test.field(), "half a dra");
+    test.press(Key::Escape);
+    assert!(!test.chat_open());
+}
+
+#[test]
+fn what_happens_in_the_list_leaves_the_field_alone() {
+    let test = chatting("typing");
+    test.on_copy();
+    // The row with the button moves down, then the user goes back to the field.
+    test.chat(2, 0, vec![line(1_030, false, "between")]);
+    test.click(
+        &test
+            .find(AccessibleRole::TextInput, "Message to Marble Fox")
+            .unwrap(),
+    );
+    test.write("f");
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    test.write("t");
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE, many_lines(5_000));
+    test.chat(2, 0, many_lines(6_000));
+    test.write("!");
+    assert_eq!(test.field().len(), "half a draft!".len());
+}
+
+#[test]
+fn a_field_that_comes_back_does_not_take_the_focus() {
+    let test = chatting("field-gone");
+    let field = |there: bool| {
+        let can = if there { ONLINE.can } else { 0 };
+        test.social(Social { can, ..ONLINE });
+    };
+    test.write("a");
+    test.press(Key::Return);
+    test.said(1, 2, SayWhy::Failed);
+    test.write("c");
+    test.press_after(Key::Backtab, 1, Key::Return);
+    field(false);
+    field(true);
+    test.sent();
+    test.press(Key::Return);
+    assert!(test.texts().is_empty(), "meant for the button");
+    assert_eq!(test.field(), "c");
+    // From the field itself.
+    test.press(Key::Tab);
+    field(false);
+    test.write("x");
+    field(true);
+    assert_eq!(test.field(), "c");
+    test.press(Key::Escape);
+    assert!(!test.chat_open(), "the keyboard is dead");
+}
+
+#[test]
+fn page_up_from_copy_keeps_the_keyboard() {
+    each([1, 2, 3], |pages| {
+        let test = chatting(&format!("copy-page-{pages}"));
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE, many_lines(1_000));
+        test.on_copy();
+        test.press_after(Key::PageUp, pages, Key::Return);
+        assert!(test.texts().is_empty());
+        assert!(!test.app.window.global::<Chat>().get_at_end());
+        test.press_after(Key::PageDown, pages, Key::Escape);
+        assert!(!test.chat_open(), "dead after {pages} pages");
+    });
+}
+
+#[test]
+fn the_wheel_keeps_a_selection_that_is_in_sight() {
+    let test = chatting("wheel-select");
+    let mut lines = many_lines(1_000);
+    lines.push(line(2_000, false, "select me please"));
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines);
+    let row = test.row(test.app.lines.row_count() - 1);
+    let row = row.absolute_position();
+    let from = LogicalPosition::new(row.x + 36.0, row.y + 18.0);
+    let to = LogicalPosition::new(row.x + 90.0, row.y + 18.0);
+    test.mouse(from, PointerEventButton::Left, true);
+    let moved = WindowEvent::PointerMoved { position: to };
+    test.screen.dispatch_event(moved);
+    test.mouse(to, PointerEventButton::Left, false);
+    let copied = |turn: f32| {
+        test.screen.dispatch_event(WindowEvent::PointerScrolled {
+            position: to,
+            delta_x: 0.0,
+            delta_y: turn,
+        });
+        test.settle();
+        *test.clipboard.borrow_mut() = None;
+        test.control("c");
+        test.clipboard.borrow().is_some()
+    };
+    assert!(copied(20.0), "one notch");
+    assert!(!copied(900.0), "out of sight");
+    test.press(Key::Escape);
+    assert!(!test.chat_open(), "the keyboard is dead");
+}
+
+#[test]
+fn a_failed_reload_keeps_the_messages() {
+    let test = chatting("reload-failed");
+    let before = test.lines();
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    assert_eq!(test.lines(), before);
+    assert!(test.has_text(text::CHAT_FAILED));
+    test.button("Try again");
+    // Also if a part had come.
+    test.chat(2, CHAT_RESET, vec![line(3_000, false, "part")]);
+    test.chat(2, CHAT_FAILED, Vec::new());
+    assert_eq!(test.lines(), before);
+    test.chat(2, 0, vec![line(9_000, false, "live")]);
+    assert_eq!(test.lines().last().unwrap(), "live");
+    test.write("a");
+    assert_eq!(test.seen(), 0, "something may be missing");
+}
+
+#[test]
+fn try_again_stands_only_beside_its_own_reason() {
+    let test = chatting("retry-long");
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
+    let retry = || test.find(AccessibleRole::Button, "Try again").is_some();
+    assert!(retry());
+    let field = test.find(AccessibleRole::TextInput, "Message to Marble Fox");
+    field.unwrap().set_accessible_value("x".repeat(2_001));
+    test.settle();
+    assert!(test.has_text(text::TOO_LONG));
+    assert!(!retry());
+    assert_eq!(test.field(), "", "too long, and the first one on this page");
+    test.write("a");
+    assert!(test.has_text(text::CHAT_FAILED));
+    assert!(retry());
 }
 
 #[test]
@@ -1408,7 +1614,9 @@ fn the_keys_work_after_a_row_with_a_button_has_scrolled_away() {
     assert_eq!(test.clipboard.borrow().as_deref(), Some("no"));
     test.chat(2, 0, many);
     test.write("a");
-    assert_eq!(test.field(), "a");
+    assert_eq!(test.field(), "", "nobody has gone to the field");
+    test.press(Key::Escape);
+    assert!(!test.chat_open());
 }
 
 #[test]
@@ -1571,7 +1779,7 @@ fn a_failed_history_can_be_asked_for_again() {
     test.event(Event::Show(Show::Chat(2)));
     assert!(test.sent() == [UiMsg::Look(Look::Chat(2))]);
     assert!(test.has_text(text::LOADING_CHAT));
-    test.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
     assert!(test.has_text(text::CHAT_FAILED));
     test.click(&test.button("Try again"));
     assert!(test.sent() == [UiMsg::Look(Look::Chat(2))]);
@@ -1582,7 +1790,7 @@ fn a_failed_history_can_be_asked_for_again() {
     );
     // Older ones fail: the button is still there.
     test.click(&test.button("Load earlier messages"));
-    test.chat(2, CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(2, CHAT_FAILED, Vec::new());
     assert!(test.enabled_button("Load earlier messages"));
     assert!(test.has_text(text::CHAT_FAILED));
 }
@@ -1682,7 +1890,7 @@ fn a_failed_history_stays_failed_beside_other_lines() {
     for social in [ONLINE, Social { can: 0, ..ONLINE }] {
         test.social(social);
         test.event(Event::Show(Show::Chat(2)));
-        test.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+        test.chat(2, CHAT_RESET | CHAT_FAILED, Vec::new());
         test.chat(2, 0, vec![line(5_000, false, "pushed")]);
         assert!(test.has_text(text::CHAT_FAILED));
         test.sent();
@@ -1693,7 +1901,7 @@ fn a_failed_history_stays_failed_beside_other_lines() {
         test.chat(2, CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE, history);
         assert!(test.find(AccessibleRole::Button, "Try again").is_none());
         test.click(&test.button("Load earlier messages"));
-        test.chat(2, CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+        test.chat(2, CHAT_FAILED, Vec::new());
         assert!(test.has_text(text::CHAT_FAILED));
         assert!(test.find(AccessibleRole::Button, "Try again").is_none());
         test.press(Key::Escape);
@@ -1813,7 +2021,7 @@ fn older_messages_that_fail_do_not_keep_new_ones_unread() {
     let lines = vec![line(1_000, false, "x")];
     test.chat(2, CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE, lines);
     test.click(&test.button("Load earlier messages"));
-    test.chat(2, CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(2, CHAT_FAILED, Vec::new());
     test.chat(2, 0, vec![line(5_000, false, "new")]);
     test.unread(&[(2, 1)]);
     assert_eq!(test.seen(), 0);
