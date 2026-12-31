@@ -20,12 +20,12 @@ const REDRAW: Duration = Duration::from_millis(900);
 
 /// So long after something has moved, a click of the mouse may have been meant for what stood there
 /// before. The second click of a double click comes within this time.
-const SETTLE: Duration = Duration::from_millis(500);
+pub const SETTLE: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
-use crate::tests::Clock;
+pub use crate::tests::Clock;
 #[cfg(not(test))]
-use std::time::Instant as Clock;
+pub use std::time::Instant as Clock;
 
 /// Mbit/s of the choices after "As set in Steam".
 const LIMITS: [u32; 6] = [5, 10, 25, 50, 100, 250];
@@ -90,6 +90,22 @@ impl Content {
         let at = self.pressed.take().unwrap_or_else(Clock::now);
         let after = |moved| at.saturating_duration_since(moved) >= SETTLE;
         self.moved.is_none_or(after)
+    }
+
+    /// When the mouse button went down for the click that ends now.
+    pub fn press(&self) -> Instant {
+        self.pressed.unwrap_or_else(Clock::now)
+    }
+
+    /// Whether nothing that can be clicked has moved shortly before `press`.
+    pub fn calm(&self) -> bool {
+        let moved = |at| self.press().saturating_duration_since(at) < SETTLE;
+        !self.moved.is_some_and(moved)
+    }
+
+    /// App whose page is open.
+    pub fn page(&self) -> Option<u32> {
+        self.page
     }
 
     #[cfg(test)]
@@ -723,7 +739,7 @@ impl App {
             .chain(limits)
             .collect();
         downloads.set_limits(ModelRc::new(VecModel::from(limits)));
-        downloads.set_lines(ModelRc::from(self.lines.clone()));
+        downloads.set_lines(ModelRc::from(self.downloads.clone()));
         downloads.on_pause(on(|app| {
             let act = match app.content.borrow().run() {
                 Run::Paused => Act::Resume,
@@ -804,9 +820,13 @@ impl App {
     }
 
     fn open_page(&self) {
-        let Some(id) = self.games.selected_id() else {
-            return;
-        };
+        if let Some(id) = self.games.selected_id() {
+            self.open_game(id);
+        }
+    }
+
+    /// Shows the page of an app, or the list if it is not in the library.
+    pub fn open_game(&self, id: u32) {
         {
             let mut content = self.content.borrow_mut();
             content.close_page();
@@ -907,6 +927,8 @@ impl App {
             content.check_question(|id| self.row(id));
         }
         self.refresh_watch();
+        self.refresh_look();
+        self.show_friends();
 
         let main = self.window.global::<Main>();
         let tab = main.get_tab();
@@ -921,7 +943,7 @@ impl App {
         let moved = match tab {
             Tab::Downloads => self.show_lines(&content),
             _ => {
-                self.lines.clear();
+                self.downloads.clear();
                 false
             }
         };
@@ -1113,7 +1135,7 @@ impl App {
         let lines = lines(content, &unfinished, |id| self.games.name(id));
         let focused = downloads.get_focused();
         let lost = !focused.is_empty() && !has_button(&lines, &focused);
-        let moved = sync(&self.lines, lines);
+        let moved = sync(&self.downloads, lines);
         if lost {
             downloads.set_focused("".into());
             downloads.set_focus_lost(downloads.get_focus_lost().wrapping_add(1));

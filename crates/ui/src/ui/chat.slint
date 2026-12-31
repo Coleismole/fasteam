@@ -1,0 +1,481 @@
+import { Button, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Chat, ChatRow, Friends, RowKind } from "state.slint";
+import { AimedButton, Body, Heading, Hint } from "parts.slint";
+import { Portrait } from "friends.slint";
+
+component Bubble inherits Rectangle {
+    in property <ChatRow> line;
+    callback touched();
+    out property <bool> has-focus: input.has-focus;
+
+    property <length> room: self.width * 0.74 - 24px;
+
+    height: box.height + (line.state != "" ? below.preferred-height + 2px : 0px) + 6px;
+
+    TouchArea {
+        // For a click beside the text.
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.touched();
+            }
+        }
+    }
+    box := Rectangle {
+        x: line.mine ? parent.width - self.width - 24px : 24px;
+        y: 3px;
+        width: input.width + 20px;
+        height: input.height + 12px;
+        border-radius: 8px;
+        background: line.mine ? Palette.accent-background.with-alpha(0.22) : Palette.alternate-background;
+        border-width: 1px;
+        border-color: Palette.border;
+
+        input := TextInput {
+            x: 10px;
+            y: 6px;
+            width: line.wide ? room : min(room, max(8px, self.preferred-width + 1px));
+            height: self.preferred-height;
+            text: line.text;
+            font-family: line.font;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            // The row speaks for it.
+            accessible-role: none;
+            changed has-focus => {
+                if self.has-focus {
+                    root.touched();
+                } else {
+                    self.clear-selection();
+                }
+            }
+        }
+    }
+    Text {
+        x: line.mine ? box.x - self.width - 8px : box.x + box.width + 8px;
+        y: box.y + box.height - self.height - 4px;
+        text: line.time;
+        font-size: 12px;
+        opacity: 0.8;
+        accessible-role: none;
+    }
+    below := HorizontalLayout {
+        x: 24px;
+        y: box.y + box.height + 2px;
+        width: parent.width - 48px;
+        height: self.preferred-height;
+        visible: line.state != "";
+        spacing: 8px;
+        Text {
+            text: line.state;
+            min-width: 0;
+            font-size: 12px;
+            font-weight: line.refused ? 600 : 400;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if line.refused: AimedButton {
+            text: "Copy";
+            accessible-description: line.text;
+            chosen => {
+                input.select-all();
+                input.copy();
+                input.clear-selection();
+            }
+        }
+    }
+}
+
+component Lines inherits ListView {
+    callback touched();
+    // A row that had the focus is out of sight.
+    callback left();
+    property <bool> inside;
+
+    accessible-label: "Messages";
+    accessible-item-count: Chat.rows.length;
+    mouse-drag-pan-enabled: false;
+
+    property <int> jump: Chat.jump;
+
+    function look() {
+        Chat.at-end = self.content-y <= self.visible-height - self.content-height + 8px;
+    }
+
+    function to-end() {
+        if Chat.rows.length > 0 {
+            self.ensure-row-visible(Chat.rows.length - 1, ScrollBehavior.instant);
+        }
+    }
+
+    public function scroll(by: length) {
+        let lowest = min(0px, self.visible-height - self.content-height);
+        self.content-y = clamp(self.content-y + by, lowest, 0px);
+        look();
+    }
+
+    init => { to-end(); }
+    changed jump => { to-end(); }
+    // Rows have come or have become higher.
+    changed content-height => {
+        if Chat.at-end {
+            to-end();
+        } else if Chat.keep-row >= 0 {
+            // Not earlier: before the layout new rows have no height, and everything seems in sight.
+            self.ensure-row-visible(Chat.keep-row, ScrollBehavior.instant);
+            Chat.keep-row = -1;
+        }
+    }
+    // A longer text in the field, or a window of another size.
+    changed visible-height => {
+        if Chat.at-end {
+            to-end();
+        }
+    }
+    changed visible-width => {
+        if Chat.at-end {
+            to-end();
+        }
+    }
+    scrolled => {
+        look();
+        root.touched();
+        if inside {
+            root.left();
+        }
+    }
+
+    for row[index] in Chat.rows: Rectangle {
+        width: root.visible-width;
+        height: row.kind == RowKind.text ? bubble.height : row.kind == RowKind.day ? 32px : 44px;
+
+        accessible-role: list-item;
+        accessible-label: row.label;
+        accessible-item-index: index;
+
+        bubble := Bubble {
+            width: parent.width;
+            visible: row.kind == RowKind.text;
+            line: row;
+            touched => { root.touched(); }
+            changed has-focus => { root.inside = self.has-focus; }
+        }
+        if row.kind == RowKind.day: Text {
+            text: row.text;
+            font-size: 12px;
+            font-weight: 600;
+            opacity: 0.8;
+            accessible-role: none;
+        }
+        if row.kind == RowKind.older: AimedButton {
+            text: row.text;
+            enabled: !row.busy;
+            chosen => { Chat.older(); }
+        }
+    }
+}
+
+// Several lines, and nothing leaves it but by Enter or the button beside it.
+component Composer inherits Rectangle {
+    in property <string> label;
+    callback page(pages: float);
+
+    // What to go back to if a text is too long.
+    property <string> before: Chat.text;
+    property <int> cursor;
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: input.text;
+    accessible-action-set-value(value) => {
+        input.text = value;
+        check();
+    }
+    forward-focus: input;
+
+    height: clamp(input.preferred-height + 14px, 34px, 112px);
+    horizontal-stretch: 1;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: Palette.border;
+    background: Palette.control-background;
+
+    function check() {
+        if Chat.edited(input.text) {
+            before = input.text;
+            cursor = input.cursor-position-byte-offset;
+        } else {
+            input.text = before;
+            input.set-selection-offsets(cursor, cursor);
+        }
+    }
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select all"; activated => { input.select-all(); } }
+        }
+        view := Flickable {
+            x: 10px;
+            y: 6px;
+            width: parent.width - 20px;
+            height: parent.height - 12px;
+            content-width: self.width;
+            content-height: max(self.height, input.preferred-height);
+            interactive: false;
+
+            input := TextInput {
+                property <string> composing: self.preedit-text;
+
+                width: parent.width;
+                height: max(view.height, self.preferred-height);
+                text <=> Chat.text;
+                single-line: false;
+                wrap: word-wrap;
+                page-height: view.height;
+                accessible-role: none;
+
+                changed composing => {
+                    Chat.input();
+                    if composing == "" {
+                        Chat.composed();
+                    }
+                }
+                changed text => {
+                    // Also when it was sent, or when somebody else's chat was opened.
+                    if self.text == "" {
+                        before = "";
+                        cursor = 0;
+                    }
+                }
+                edited => { check(); }
+                key-pressed(event) => {
+                    if event.text == Key.Return {
+                        if event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
+                            // Ends a composition or a line.
+                            return self.preedit-text != "" ? accept : reject;
+                        }
+                        if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                            Chat.enter(event.repeat, self.preedit-text != "");
+                        }
+                        return accept;
+                    }
+                    if event.repeat && event.text == Key.Space && self.text == "" {
+                        // The space key is still down from the button Send.
+                        return accept;
+                    }
+                    if event.text == Key.PageUp || event.text == Key.PageDown {
+                        // They belong to the messages. This field is only a few lines high.
+                        root.page(event.text == Key.PageUp ? 0.9 : -0.9);
+                        return accept;
+                    }
+                    cursor = self.cursor-position-byte-offset;
+                    reject
+                }
+                cursor-position-changed(at) => {
+                    if at.y + view.content-y < 0px {
+                        view.content-y = -at.y;
+                    } else if at.y + 20px + view.content-y > view.height {
+                        view.content-y = min(0px, view.height - at.y - 20px);
+                    }
+                }
+            }
+        }
+    }
+    if input.text == "" && input.preedit-text == "": Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.label;
+        overflow: elide;
+        opacity: 0.6;
+        horizontal-alignment: left;
+        accessible-role: none;
+    }
+    // The same mark as on the stock field.
+    if input.has-focus: Rectangle {
+        y: parent.height - self.height;
+        width: parent.width - 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: Palette.accent-background;
+    }
+}
+
+export component ChatPage inherits FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    property <bool> has-field: Chat.has-field;
+
+    // The page always has the focus somewhere, or Escape would stop working.
+    function start() {
+        if Chat.has-field {
+            field.focus();
+        } else {
+            back.focus();
+        }
+    }
+
+    init => { start(); }
+    changed has-field => { start(); }
+
+    capture-key-pressed(event) => {
+        Chat.input();
+        reject
+    }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            Chat.back();
+        } else if event.text == Key.PageUp {
+            list.scroll(0.9 * list.visible-height);
+        } else if event.text == Key.PageDown {
+            list.scroll(-0.9 * list.visible-height);
+        } else {
+            return reject;
+        }
+        accept
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Chat.input();
+            }
+        }
+    }
+    VerticalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 24px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                back := Button {
+                    text: "Back";
+                    clicked => { Chat.back(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                horizontal-stretch: 1;
+                accessible-role: text;
+                accessible-label: Chat.head.label;
+                VerticalLayout {
+                    alignment: center;
+                    Portrait { friend: Chat.head; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: Chat.head.name;
+                        font-family: Chat.head.font;
+                        font-size: 15px;
+                        font-weight: 600;
+                        min-width: 0;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                    Text {
+                        text: Chat.head.state;
+                        font-family: Chat.head.state-font;
+                        font-size: 12px;
+                        min-width: 0;
+                        overflow: elide;
+                        opacity: 0.8;
+                        accessible-role: none;
+                    }
+                }
+            }
+            // What fasteam announces stands on this page, too.
+            Text {
+                text: Friends.own;
+                width: min(240px, self.preferred-width);
+                font-size: 12px;
+                wrap: word-wrap;
+                opacity: 0.8;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            vertical-stretch: 1;
+            Rectangle {
+                height: 1px;
+                background: Palette.border;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                list := Lines {
+                    width: 100%;
+                    height: 100%;
+                    touched => { Chat.input(); }
+                    left => { start(); }
+                }
+                if Chat.empty-text != "": VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    Text { text: Chat.empty-text; font-size: 15px; horizontal-alignment: center; }
+                    if Chat.can-retry: HorizontalLayout {
+                        alignment: center;
+                        AimedButton { text: "Try again"; chosen => { Chat.retry(); } }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-bottom: 12px;
+            spacing: 6px;
+            // Above the field, so that it does not move the field and the button.
+            if Chat.notice != "" && Chat.has-field: Body {
+                text: Chat.notice;
+                font-weight: 600;
+                accessible-live-region: polite;
+            }
+            if Chat.counter != "" && Chat.has-field: Hint { text: Chat.counter; horizontal-alignment: right; }
+            if !Chat.has-field: Body { text: Chat.no-field; }
+            HorizontalLayout {
+                spacing: 8px;
+                height: Chat.has-field ? self.preferred-height : 0px;
+                visible: Chat.has-field;
+                field := Composer {
+                    label: "Message to \{Chat.head.name}";
+                    page(pages) => { list.scroll(pages * list.visible-height); }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    AimedButton {
+                        text: "Send";
+                        enabled: Chat.has-field && !Chat.sending && Chat.text != "";
+                        chosen => {
+                            Chat.send();
+                            field.focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Nobody sees it. It reads a new message out.
+    Text {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        opacity: 0;
+        text: Chat.said;
+        accessible-role: text;
+        accessible-label: Chat.said;
+        accessible-live-region: polite;
+    }
+}

@@ -4,6 +4,7 @@
 //! With `FASTEAM_SHOTS=<folder>` every view is also written there as a picture.
 
 mod downloads;
+mod friends;
 
 use std::cell::Cell;
 use std::fs;
@@ -74,6 +75,8 @@ struct Test {
     host: RefCell<PipeReader>,
     /// Results of the cover worker.
     covers: std::sync::mpsc::Receiver<covers::Done>,
+    /// The same for the pictures of friends.
+    avatars: std::sync::mpsc::Receiver<covers::Done>,
     size: (u32, u32),
     scale: f32,
     folder: Folder,
@@ -97,18 +100,25 @@ impl Test {
         }))
         .unwrap();
         let (host, pipe) = io::pipe().unwrap();
-        let (post, covers) = std::sync::mpsc::channel();
-        let store = Covers::new(Some(folder.0.join("covers")), None, move |done| {
+        let (post, results) = std::sync::mpsc::channel();
+        let place = Some(folder.0.join("covers"));
+        let store = Covers::new(&covers::COVERS, place, None, move |done| {
+            let _ = post.send(done);
+        });
+        let (post, avatars) = std::sync::mpsc::channel();
+        let made_up = Some(covers::made_up());
+        let faces = Covers::new(&covers::AVATARS, None, made_up, move |done| {
             let _ = post.send(done);
         });
         let link = Link::new(OwnedHandle::from(pipe).into());
-        let app = App::new(link, store, None).unwrap();
+        let app = App::new(link, store, faces, None).unwrap();
         let mut test = Test {
             app,
             screen,
             clipboard,
             host: RefCell::new(host),
-            covers,
+            covers: results,
+            avatars,
             size: LARGE,
             scale: 1.0,
             folder,
@@ -290,7 +300,9 @@ impl Test {
             if checked {
                 let (at, size) = (element.absolute_position(), element.size());
                 // These pages scroll.
-                let scrolls = name.starts_with("game-") || name.starts_with("downloads-");
+                let scrolls = ["game-", "downloads-", "friends-", "chat-", "store-"]
+                    .iter()
+                    .any(|page| name.starts_with(page));
                 let inside = at.x >= 0.0
                     && at.x + size.width <= bounds.0
                     && (scrolls || (at.y >= 0.0 && at.y + size.height <= bounds.1));
@@ -543,6 +555,32 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
         ("downloads-held", Box::new(downloads::held)),
         ("downloads-empty", Box::new(downloads::empty)),
         ("downloads-no-core", Box::new(downloads::no_core)),
+        ("friends-reading", Box::new(friends::reading)),
+        ("friends-first-choice", Box::new(friends::first_choice)),
+        ("friends-list", Box::new(friends::many_states)),
+        ("friends-menu", Box::new(friends::open_menu)),
+        ("friends-own-menu", Box::new(friends::open_own_menu)),
+        ("friends-end", Box::new(friends::end_of_list)),
+        ("friends-read-only", Box::new(friends::read_only)),
+        ("friends-no-reach", Box::new(friends::no_reach)),
+        ("friends-no-list", Box::new(friends::no_list)),
+        ("chat-loading", Box::new(friends::chat_loading)),
+        ("chat-long", Box::new(friends::chat_long)),
+        ("chat-top", Box::new(friends::chat_top)),
+        ("chat-field", Box::new(friends::chat_field)),
+        ("chat-sending", Box::new(friends::chat_sending)),
+        ("chat-refused", Box::new(friends::chat_refused)),
+        ("chat-too-long", Box::new(friends::chat_too_long)),
+        ("chat-no-choice", Box::new(friends::chat_no_choice)),
+        ("chat-off", Box::new(friends::chat_off)),
+        ("chat-failed", Box::new(friends::chat_failed)),
+        ("store-closed", Box::new(friends::store_closed)),
+        ("store-open", Box::new(friends::store_open)),
+        ("store-ask", Box::new(friends::store_ask)),
+        ("store-payment", Box::new(friends::store_payment)),
+        ("store-no-runtime", Box::new(friends::store_no_runtime)),
+        ("store-disk", Box::new(friends::store_disk)),
+        ("store-denied", Box::new(friends::store_denied)),
         (
             "account",
             Box::new(|t| {
@@ -551,7 +589,7 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
                     v.account = "made_up_name".to_owned();
                     v.expires_days = 9;
                 });
-                t.control("3");
+                t.control("5");
             }),
         ),
         ("account-ask-quit", Box::new(downloads::ask_quit)),
@@ -571,8 +609,9 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
                 t.stage(Stage::Out);
             }),
         ),
-        ("downloads-signed-out", Box::new(|t| t.control("2"))),
-        ("about", Box::new(|t| t.control("4"))),
+        ("downloads-signed-out", Box::new(|t| t.control("3"))),
+        ("friends-signed-out", Box::new(|t| t.control("2"))),
+        ("about", Box::new(|t| t.control("6"))),
         ("lost", Box::new(|t| t.event(Event::Lost))),
     ]
 }
@@ -729,7 +768,7 @@ fn a_new_view_clears_the_password() {
     assert!(test.sent().is_empty());
     test.write("secret");
     // Also by the tab that shows the same page.
-    test.control("2");
+    test.control("3");
     let field = test.find(AccessibleRole::TextInput, "Password").unwrap();
     test.click(&field);
     test.press(Key::Return);
@@ -953,13 +992,15 @@ fn a_test_window_has_no_way_to_the_network() {
     assert!(fetch_for(Some("mock-a")).is_none());
     // Contacts nobody before it is called.
     assert!(fetch_for(None).is_some());
+    let made = fetch_avatars_for(Some("mock-a"))("/0123_medium.jpg".to_owned());
+    assert!(matches!(made, covers::Fetched::Made(_)));
 }
 
 #[test]
 fn account_tab() {
     let test = Test::new("account");
     test.library(many(3));
-    test.control("3");
+    test.control("5");
     assert_eq!(test.tab(), Tab::Account);
     assert!(test.has_text("Signed in as made_up_name"));
     assert!(
@@ -986,11 +1027,13 @@ fn shortcuts_and_tabs() {
     let test = Test::new("tabs");
     test.event(Event::State(Snapshot::START));
     for (key, tab) in [
-        ("4", Tab::About),
-        ("3", Tab::Account),
-        ("2", Tab::Downloads),
+        ("6", Tab::About),
+        ("5", Tab::Account),
+        ("4", Tab::Store),
+        ("3", Tab::Downloads),
+        ("2", Tab::Friends),
         ("1", Tab::Games),
-        ("4", Tab::About),
+        ("6", Tab::About),
     ] {
         test.control(key);
         assert_eq!(test.tab(), tab);
@@ -1002,13 +1045,13 @@ fn shortcuts_and_tabs() {
     assert_eq!(test.tab(), Tab::Games);
 
     test.library(many(50));
-    test.control("3");
+    test.control("5");
     test.control("f");
     assert_eq!(test.tab(), Tab::Games);
     test.write("game 4");
     assert_eq!(test.rows().len(), 14);
     // The shortcuts work from inside a field, too.
-    test.control("3");
+    test.control("5");
     assert_eq!(test.tab(), Tab::Account);
     // The search is kept.
     test.control("1");
@@ -1184,7 +1227,7 @@ fn roles_and_labels() {
     let test = Test::new("roles");
     test.ready(Logon::Out);
     test.stage(Stage::Out);
-    let tabs = ["Games", "Downloads", "Account", "About"];
+    let tabs = ["Games", "Friends", "Downloads", "Store", "Account", "About"];
     assert_eq!(test.labels(AccessibleRole::Tab), tabs);
     let fields = ["Account name", "Password"];
     assert_eq!(test.labels(AccessibleRole::TextInput), fields);
@@ -1206,7 +1249,7 @@ fn roles_and_labels() {
     }
 
     // Nothing that can be used is without a name.
-    for tab in ["1", "2", "3", "4"] {
+    for tab in ["1", "2", "3", "4", "5", "6"] {
         test.control(tab);
         for element in test.all() {
             let named = matches!(
@@ -1258,7 +1301,7 @@ fn focus_order() {
     test.press(Key::RightArrow);
     assert_eq!(test.tab(), Tab::Games, "chosen only by Return");
     test.press(Key::Return);
-    assert_eq!(test.tab(), Tab::Downloads);
+    assert_eq!(test.tab(), Tab::Friends);
     assert!(test.sent().is_empty());
 }
 
@@ -1266,7 +1309,7 @@ fn focus_order() {
 fn a_lost_host_offers_a_restart() {
     let test = Test::new("lost");
     test.library(many(5));
-    test.control("2");
+    test.control("3");
     test.event(Event::Lost);
     assert_eq!(test.tab(), Tab::Games);
     assert!(test.has_text(text::LOST));

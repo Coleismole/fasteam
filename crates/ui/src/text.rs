@@ -1,7 +1,8 @@
 //! All text that this program picks at run time. Fixed labels stand in the `.slint` files.
 
 use fasteam_ipc::{
-    Act, Denial, Entry, Note, Part, Step, Trust, Why, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
+    Act, Denial, Entry, Mood, Note, Part, Presence, Relation, SayWhy, Shown, Social, SocialReach,
+    Step, Trust, WebState, WebWhy, Why, MAY_ANNOUNCE, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
     WAY_PHONE,
 };
 
@@ -68,6 +69,23 @@ pub const UPDATE: &str = "Update";
 pub const CONTINUE: &str = "Continue";
 pub const FOLDERS: &str = "Library folders";
 pub const FOLDERS_IN_STEAM: &str = "Add or remove folders in Steam.";
+
+pub const NO_FRIENDS: &str = "No friends yet.";
+pub const NO_FRIENDS_LIST: &str = "Steam has not loaded your friends list yet.";
+pub const NO_FRIEND_MATCH: &str = "No friend matches your search.";
+pub const READING_FRIENDS: &str = "Reading your friends...";
+pub const SENDING_OFF: &str =
+    "Sending is still switched off in fasteam, or does not work with this Steam version.";
+pub const CHOOSE_TO_CHAT: &str = "Choose Online or Invisible to chat.";
+pub const INVITED: &str = "Invited you to a game. fasteam cannot start games.";
+pub const INVITED_BY_ME: &str = "You sent an invitation to a game.";
+pub const SENDING: &str = "Sending...";
+pub const LOAD_EARLIER: &str = "Load earlier messages";
+pub const LOADING_CHAT: &str = "Loading messages...";
+pub const NO_LINES: &str = "No messages yet.";
+pub const CHAT_FAILED: &str = "Steam did not send the messages.";
+pub const TOO_LONG: &str =
+    "That is too long. A message can have at most 2,000 bytes. Nothing was added.";
 
 const APP_AND_PHONE: &str = "Approve it on your phone, or enter the code from the app.";
 const APP_CODE: &str = "Enter the code from the Steam app.";
@@ -265,6 +283,123 @@ pub fn row_state(job: &Entry) -> Option<&'static str> {
     }
 }
 
+/// What fasteam announces about its user. What others see, it does not know.
+pub fn own_state(social: &Social) -> &'static str {
+    if social.can & MAY_ANNOUNCE == 0 {
+        return "fasteam shows nothing about you. Choosing a state is still switched off, or does \
+                not work with this Steam version.";
+    }
+    match (social.shown, social.own) {
+        (Shown::Online, _) => "fasteam shows you as online.",
+        (Shown::Away, _) => "fasteam shows you as away.",
+        (Shown::Snooze, _) => "fasteam shows you as away for a long time.",
+        (Shown::Invisible, _) => "Invisible. fasteam shows you as offline.",
+        (Shown::Nothing | Shown::Offline, Presence::Offline) => {
+            "Offline in fasteam. Messages do not arrive here."
+        }
+        (Shown::Nothing | Shown::Offline, Presence::Unset) => {
+            "fasteam shows nothing about you. Choose how your friends see you."
+        }
+        (Shown::Nothing | Shown::Offline, _) => "Not announced yet.",
+    }
+}
+
+/// Why there is less than everything. Empty if there is not.
+pub fn social_reach(reach: SocialReach) -> &'static str {
+    match reach {
+        SocialReach::Full => "",
+        SocialReach::Read => {
+            "Chat is still switched off in fasteam, or does not work with this Steam version. Use \
+             Steam's web chat."
+        }
+        SocialReach::None => "The friends list cannot be read with this Steam version.",
+    }
+}
+
+pub fn mood(mood: Mood) -> &'static str {
+    match mood {
+        Mood::Offline => "Offline",
+        Mood::Online => "Online",
+        Mood::Busy => "Busy",
+        Mood::Away => "Away",
+        Mood::Snooze => "Away for a long time",
+    }
+}
+
+/// For somebody who is no friend yet.
+pub fn request(relation: Relation) -> &'static str {
+    match relation {
+        Relation::Incoming => "Friend request. Accept or decline it on Steam's page.",
+        Relation::Outgoing => "You sent a friend request.",
+        Relation::Friend | Relation::None => "",
+    }
+}
+
+pub fn playing(game: &str) -> String {
+    match game {
+        "" => "Playing a game".to_owned(),
+        _ => format!("Playing {game}"),
+    }
+}
+
+/// What became of a text. `code` counts only for `Failed`.
+pub fn said(why: SayWhy, code: i32) -> String {
+    match why {
+        SayWhy::Sent => "",
+        SayWhy::Off => SENDING_OFF,
+        SayWhy::SignedOut => "Not sent. There is no connection to Steam.",
+        SayWhy::NotFriend => "Not sent. This person is not on your friends list.",
+        SayWhy::TooFast => "Not sent. Wait a moment before the next message.",
+        SayWhy::Limited => "Not sent. Steam is limiting your messages. Wait at least a minute.",
+        SayWhy::Unknown => {
+            "Steam did not answer. The message may have arrived. Check before you send it again."
+        }
+        SayWhy::Failed => {
+            return format!("Not sent. Steam reported an error. (code {code})");
+        }
+    }
+    .to_owned()
+}
+
+/// The same in a row of the friends list, for somebody who has left the chat.
+pub fn said_short(why: SayWhy) -> &'static str {
+    match why {
+        SayWhy::Unknown => "Your last message may not have arrived",
+        _ => "Your last message was not sent",
+    }
+}
+
+/// State of the web window. Empty while there is none.
+pub fn web(state: WebState, why: WebWhy) -> &'static str {
+    match (state, why) {
+        (WebState::Closed, _) => "",
+        (WebState::Starting, _) => "Opening the web window...",
+        (WebState::Open, _) => "A web window is open.",
+        (WebState::Payment, _) => "A payment page is open. Close it before you quit.",
+        (WebState::Failed, WebWhy::NoRuntime) => {
+            "The part \"Microsoft Edge WebView2 Runtime\" is missing in Windows. Install it from \
+             Microsoft, or use your browser."
+        }
+        (WebState::Failed, WebWhy::Crashed) => "The web window has stopped.",
+        (WebState::Failed, WebWhy::Disk) => {
+            "Files of the last web window could not be deleted. Close other programs, then try \
+             again."
+        }
+        (WebState::Failed, WebWhy::None | WebWhy::Create | WebWhy::Protocol) => {
+            "The web window could not be opened."
+        }
+    }
+}
+
+/// Of the text in the field, from 1,800 bytes on.
+pub fn bytes_used(bytes: usize) -> String {
+    match bytes {
+        ..1_800 => String::new(),
+        1_800..2_000 => format!("1,{:03} of 2,000 bytes", bytes - 1_000),
+        _ => "2,000 of 2,000 bytes".to_owned(),
+    }
+}
+
 const UNITS: [(u128, &str); 4] = [
     (1 << 10, "KB"),
     (1 << 20, "MB"),
@@ -361,6 +496,84 @@ mod tests {
         texts.sort();
         texts.dedup();
         assert_eq!((texts.len(), count), (18, 18));
+    }
+
+    #[test]
+    fn every_answer_about_a_text_or_a_web_window_has_words() {
+        let mut texts: Vec<String> = (0..=u8::MAX)
+            .filter_map(SayWhy::from_u8)
+            .map(|why| said(why, 2))
+            .collect();
+        assert_eq!(texts.remove(0), "");
+        assert_eq!(
+            texts.last().unwrap(),
+            "Not sent. Steam reported an error. (code 2)"
+        );
+        // Three reasons share one text, and one of them cannot come.
+        let whys = (0..=u8::MAX).filter_map(WebWhy::from_u8);
+        texts.extend(whys.map(|why| web(WebState::Failed, why).to_owned()));
+        assert!(texts.iter().all(|text| !text.is_empty()));
+        let count = texts.len();
+        texts.sort();
+        texts.dedup();
+        assert_eq!((texts.len(), count), (7 + 4, 7 + 6));
+        assert_eq!(web(WebState::Closed, WebWhy::Disk), "");
+    }
+
+    #[test]
+    fn own_states() {
+        const UNSET: &str = "fasteam shows nothing about you. Choose how your friends see you.";
+        const OFFLINE: &str = "Offline in fasteam. Messages do not arrive here.";
+        const LATER: &str = "Not announced yet.";
+        let text = |can, own, shown| {
+            own_state(&Social {
+                can,
+                own,
+                shown,
+                ..Social::START
+            })
+        };
+        for (own, shown, want) in [
+            (Presence::Unset, Shown::Nothing, UNSET),
+            (Presence::Offline, Shown::Nothing, OFFLINE),
+            (Presence::Offline, Shown::Offline, OFFLINE),
+            (Presence::Online, Shown::Nothing, LATER),
+            (Presence::Invisible, Shown::Nothing, LATER),
+            (Presence::Online, Shown::Offline, LATER),
+            // What was sent counts, not what waits.
+            (
+                Presence::Invisible,
+                Shown::Online,
+                "fasteam shows you as online.",
+            ),
+            (Presence::Online, Shown::Away, "fasteam shows you as away."),
+            (
+                Presence::Online,
+                Shown::Snooze,
+                "fasteam shows you as away for a long time.",
+            ),
+            (
+                Presence::Invisible,
+                Shown::Invisible,
+                "Invisible. fasteam shows you as offline.",
+            ),
+        ] {
+            assert_eq!(text(MAY_ANNOUNCE, own, shown), want);
+            assert!(text(0, own, shown).contains("still switched off"));
+        }
+    }
+
+    #[test]
+    fn the_counter_starts_at_1800() {
+        for (bytes, want) in [
+            (0, ""),
+            (1_799, ""),
+            (1_800, "1,800 of 2,000 bytes"),
+            (1_999, "1,999 of 2,000 bytes"),
+            (2_000, "2,000 of 2,000 bytes"),
+        ] {
+            assert_eq!(bytes_used(bytes), want);
+        }
     }
 
     #[test]

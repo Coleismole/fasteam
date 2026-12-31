@@ -154,3 +154,50 @@ export component PasswordField inherits Rectangle {
         }
     }
 }
+
+// A choice behind a button. Not a ComboBox: that one takes every arrow key and every turn of the
+// wheel as a choice, and these choices are seen by others.
+export component PickBox inherits Rectangle {
+    in property <string> title;
+    in property <[string]> choices;
+    // The one that counts, from 0 on. Only `chosen` can lead to another one.
+    in property <int> current;
+    callback chosen(index: int);
+
+    property <string> value: root.current >= 0 && root.current < root.choices.length
+        ? root.choices[root.current] : "";
+
+    accessible-role: combobox;
+    accessible-label: root.title;
+    accessible-value: root.value;
+    accessible-action-expand => { button.clicked(); }
+    forward-focus: button;
+
+    min-width: button.min-width;
+    preferred-width: button.preferred-width;
+    height: button.preferred-height;
+
+    menu := ContextMenuArea {
+        Menu {
+            for choice[index] in root.choices: MenuItem {
+                title: choice;
+                checkable: true;
+                checked: index == root.current;
+                activated => { root.chosen(index); }
+            }
+        }
+        button := Button {
+            width: 100%;
+            text: "\{root.value}     ";
+            accessible-role: none;
+            clicked => { menu.show({ x: 0px, y: self.height }); }
+        }
+        Text {
+            x: parent.width - self.width - 10px;
+            text: "\u{25be}";
+            font-family: "Segoe UI Symbol";
+            opacity: 0.8;
+            accessible-role: none;
+        }
+    }
+}

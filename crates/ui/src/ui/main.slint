@@ -1,13 +1,22 @@
 import { Button, Palette } from "std-widgets.slint";
-import { Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, SignIn, Tab } from "state.slint";
+import {
+    Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
+    Main, Page, RowKind, SignIn, Tab, Web
+} from "state.slint";
 import { Body, FocusHolder, Heading, LeaveQuestion } from "parts.slint";
 import { GuardPage, QrPage, SignInPage, WorkingPage } from "signin.slint";
 import { LibraryPage } from "library.slint";
 import { GamePage } from "game.slint";
+import { FriendsPage } from "friends.slint";
+import { ChatPage } from "chat.slint";
 import { DownloadsPage } from "downloads.slint";
+import { StorePage } from "store.slint";
 import { AboutPage, AccountPage } from "account.slint";
 
-export { Aim, Ask, Downloads, Game, GameRow, Job, Library, Line, LineKind, Main, Page, Palette, SignIn, Tab }
+export {
+    Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
+    Main, Page, Palette, RowKind, SignIn, Tab, Web
+}
 
 component TabButton inherits Rectangle {
     in property <Tab> target;
@@ -54,12 +63,14 @@ component TabButton inherits Rectangle {
 component Tabs inherits Rectangle {
     property <[{tab: Tab, title: string}]> tabs: [
         { tab: Tab.games, title: "Games" },
+        { tab: Tab.friends, title: Friends.unread == "" ? "Friends" : "Friends (\{Friends.unread})" },
         { tab: Tab.downloads, title: "Downloads" },
+        { tab: Tab.store, title: "Store" },
         { tab: Tab.account, title: "Account" },
         { tab: Tab.about, title: "About" },
     ];
-    property <int> current: Main.tab == Tab.games ? 0 : Main.tab == Tab.downloads ? 1
-        : Main.tab == Tab.account ? 2 : 3;
+    property <int> current: Main.tab == Tab.games ? 0 : Main.tab == Tab.friends ? 1
+        : Main.tab == Tab.downloads ? 2 : Main.tab == Tab.store ? 3 : Main.tab == Tab.account ? 4 : 5;
 
     accessible-role: tab-list;
     accessible-orientation: horizontal;
@@ -247,11 +258,18 @@ export component MainWindow inherits Window {
             if event.text == "1" {
                 Main.tab = Tab.games;
             } else if event.text == "2" {
-                Main.tab = Tab.downloads;
+                Main.tab = Tab.friends;
             } else if event.text == "3" {
-                Main.tab = Tab.account;
+                Main.tab = Tab.downloads;
             } else if event.text == "4" {
+                Main.tab = Tab.store;
+            } else if event.text == "5" {
+                Main.tab = Tab.account;
+            } else if event.text == "6" {
                 Main.tab = Tab.about;
+            } else if event.text == "f" && Main.tab == Tab.friends && Main.signed-in {
+                // In a chat there is nothing to search.
+                Friends.find = Chat.pages.length == 0;
             } else if event.text == "f" && Main.page == Page.library {
                 Main.tab = Tab.games;
                 if Game.open {
@@ -285,7 +303,7 @@ export component MainWindow inherits Window {
                 if Main.tab == Tab.games && Main.page != Page.library: StartPages { }
                 if Main.tab == Tab.games && Main.page == Page.library && !Game.open: LibraryPage { }
                 if Main.tab == Tab.games && Main.page == Page.library && Game.open: GamePage { }
-                if Main.tab == Tab.downloads && !Main.signed-in: VerticalLayout {
+                if (Main.tab == Tab.downloads || Main.tab == Tab.friends) && !Main.signed-in: VerticalLayout {
                     HorizontalLayout {
                         padding-left: 24px;
                         padding-right: 24px;
@@ -294,7 +312,12 @@ export component MainWindow inherits Window {
                     }
                     StartPages { vertical-stretch: 1; }
                 }
+                if Main.tab == Tab.friends && Main.signed-in && Chat.pages.length == 0: FriendsPage { }
+                if Main.tab == Tab.friends && Main.signed-in: Rectangle {
+                    for page in Chat.pages: ChatPage { }
+                }
                 if Main.tab == Tab.downloads && Main.signed-in: DownloadsPage { }
+                if Main.tab == Tab.store: StorePage { }
                 if Main.tab == Tab.account: AccountPage { }
                 if Main.tab == Tab.about: AboutPage { }
 
