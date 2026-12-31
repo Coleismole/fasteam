@@ -1108,6 +1108,7 @@ dependencies = [
  "fasteam-ipc",
  "fasteam-log",
  "fasteam-net",
+ "fasteam-update",
  "windows-sys 0.61.2",
 ]
 
@@ -1145,6 +1146,9 @@ version = "0.1.0"
 [[package]]
 name = "fasteam-log"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "fasteam-net"

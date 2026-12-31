@@ -1,5 +1,6 @@
 //! Between the window and `fs-core`, for everything about downloads: clicks on the way in, messages
-//! on the way out. `fs-main` puts both through and never waits for either.
+//! on the way out. `fs-main` also puts its pictures about updates here, so that they never pile up.
+//! `fs-main` puts both through and never waits for either.
 
 use std::collections::VecDeque;
 use std::mem::take;
@@ -176,7 +177,9 @@ fn replaces(new: &HostMsg, old: &HostMsg) -> bool {
     match (new, old) {
         (HostMsg::Downloads(_), HostMsg::Downloads(_))
         | (HostMsg::Folders(_), HostMsg::Folders(_))
-        | (HostMsg::App(_), HostMsg::App(_)) => true,
+        | (HostMsg::App(_), HostMsg::App(_))
+        | (HostMsg::Update(_), HostMsg::Update(_))
+        | (HostMsg::Pc(_), HostMsg::Pc(_)) => true,
         (HostMsg::RowState { id: new, .. }, HostMsg::RowState { id: old, .. }) => new == old,
         _ => false,
     }

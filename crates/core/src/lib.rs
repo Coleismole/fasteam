@@ -41,7 +41,7 @@ use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForS
 
 pub use active_process::KeyWatch;
 pub use content::{row_flags, Answer, Facts, Order, Progress};
-pub use mock::{MockHang, MockLibrary, MockSpec};
+pub use mock::{MockHang, MockLibrary, MockSpec, MockUpdate};
 pub use mock_apps::{mock_app, mock_app_id};
 pub use mock_content::MockFail;
 pub use mock_social::{mock_friend_id, MockChat, MockLink, MockSocialReach};

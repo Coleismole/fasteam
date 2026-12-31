@@ -18,6 +18,7 @@ fasteam-core.workspace = true
 fasteam-ipc.workspace = true
 fasteam-log.workspace = true
 fasteam-net.workspace = true
+fasteam-update.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -45,6 +46,7 @@ embed-resource.workspace = true
 [dev-dependencies]
 windows-sys = { workspace = true, features = [
   "Wdk_System_Threading",
+  "Win32_Security_Cryptography",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_ErrorReporting",
   "Win32_System_Kernel",
@@ -69,4 +71,9 @@ harness = false
 # It plays the web program as well.
 [[test]]
 name = "social"
+harness = false
+
+# It plays the window and the setup.
+[[test]]
+name = "update"
 harness = false

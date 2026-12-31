@@ -2,8 +2,9 @@
 //!
 //! An event has a fixed name and values of a few numeric or fixed-text types. Runtime text
 //! such as a path, an account name or an error message does not compile.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+mod app_id;
 mod file;
 mod line;
 mod value;
@@ -14,9 +15,10 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
 use std::{env, fs, thread};
 
+pub use app_id::set_app_id;
 use file::LogFile;
 use value::SourceFile;
-pub use value::{Code, Count, EResult, LogValue, Ms, Os, Pid};
+pub use value::{Code, Count, EResult, LogValue, Ms, Os, Pid, Version};
 
 /// Size of one file. With the rotated one this makes at most 1 MiB per process.
 const FILE_LIMIT: u64 = 512 * 1024;

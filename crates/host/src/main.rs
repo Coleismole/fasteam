@@ -7,7 +7,9 @@ mod args;
 mod content;
 mod core_thread;
 mod desk;
+mod journal;
 mod library;
+mod pc;
 #[cfg(feature = "attended")]
 mod probe;
 mod queue;
@@ -17,14 +19,16 @@ mod social;
 mod spawn;
 mod tray;
 mod ui_link;
+mod update;
 mod web_link;
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::ExitCode;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, Snapshot};
+use fasteam_core::{Mode, Site};
+use fasteam_ipc::{brand, control, CoreState, Snapshot, WELCOME};
 use fasteam_log::{log, Proc};
 use windows_sys::Win32::Foundation::{HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
@@ -32,26 +36,31 @@ use windows_sys::Win32::System::Threading::{
     WaitForSingleObject, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
-    RegisterWindowMessageW, SendMessageTimeoutW, SMTO_NORMAL,
+    AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, MessageBoxW, PostMessageW,
+    RegisterWindowMessageW, SendMessageTimeoutW, MB_ICONERROR, SMTO_NORMAL,
 };
 
 use args::Args;
+use journal::Next;
+use settings::Keeper;
 use spawn::{wide, SuccessorMark};
 
 /// Product name, also used in all tray text.
-pub const PRODUCT: &str = "fasteam";
+pub const PRODUCT: &str = brand::PRODUCT;
 
 const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
-/// Another fasteam runs, so the live test was not begun.
-#[cfg(feature = "attended")]
+/// Another fasteam runs, or the first page was not accepted yet, so the live test was not begun.
 const EXIT_NOT_TESTED: u8 = 4;
 
 /// Longer than the slowest end of an old host: its watchdog of 10 s plus its window process.
 const START_LIMIT: Duration = Duration::from_secs(15);
 const QUIT_LIMIT: Duration = Duration::from_secs(15);
+/// The setup waits 60 s. A host needs up to 10 s to answer, and as long again to end.
+const SETUP_QUIT_LIMIT: Duration = Duration::from_secs(45);
+/// How often the setup's request looks whether it was denied.
+const SETUP_LOOK: Duration = Duration::from_millis(100);
 /// A host that is starting or ending does not answer for a moment. We ask again then.
 const QUERY_LIMIT_MS: u32 = 500;
 
@@ -68,11 +77,29 @@ fn main() -> ExitCode {
     let instance = args.mode().instance();
     fasteam_log::init(Proc::Host, instance.as_deref());
     unsafe { SetThreadDescription(GetCurrentThread(), wide("fs-main").as_ptr()) };
+    if args.repair {
+        let repaired = Site::new(&args.mode()).is_ok_and(|site| site.repair_stale());
+        log!(Info, "host.repair", repaired = repaired);
+        return ExitCode::SUCCESS;
+    }
+    let folder = spawn::own_folder().ok();
+    let quits = args.quit || args.quit_for_setup;
+    if let Some(folder) = folder.as_deref().filter(|_| !quits) {
+        // Before the mutex: the setup holds it while it needs our file.
+        match journal::look(folder) {
+            Next::Start => {}
+            Next::Leave => {
+                log!(Info, "host.setup_works");
+                return ExitCode::SUCCESS;
+            }
+            Next::Recover => return recover(&args, instance.as_deref(), folder),
+        }
+    }
 
     let mutex = match become_host(&args, instance.as_deref()) {
         Ok(mutex) => mutex,
         #[cfg(feature = "attended")]
-        Err(_) if (args.content_test.is_some() || args.social_test.is_some()) && !args.quit => {
+        Err(_) if (args.content_test.is_some() || args.social_test.is_some()) && !quits => {
             let why = fasteam_log::Code("already-running");
             match args.content_test {
                 Some(_) => log!(Warn, "probe.content.stopped", why = why),
@@ -82,7 +109,7 @@ fn main() -> ExitCode {
         }
         Err(code) => return code.into(),
     };
-    if args.quit {
+    if quits {
         return ExitCode::SUCCESS; // nothing was running
     }
     log!(
@@ -91,7 +118,22 @@ fn main() -> ExitCode {
         mock = args.mock.is_some(),
         parked = args.parked.is_some()
     );
-    match app::run(args, instance, mutex, environment) {
+    let journal = folder.as_deref().map(journal::path);
+    let keeper = Keeper::new(fasteam_log::data_dir(instance.as_deref()), journal);
+    let counts = match args.mode() {
+        Mode::Real => true,
+        Mode::Mock(spec) => spec.welcome,
+    };
+    let welcome = counts && keeper.now().welcome < WELCOME;
+    if welcome && args.is_live_test() {
+        // Only the user can accept the first page, in a normal start.
+        log!(Warn, "host.stopped", why = fasteam_log::Code("welcome"));
+        return EXIT_NOT_TESTED.into();
+    }
+    if args.mock.is_none() {
+        fasteam_log::set_app_id(brand::APP_ID);
+    }
+    match app::run(args, instance, mutex, environment, keeper, welcome) {
         Ok(()) => {
             log!(Info, "host.end");
             ExitCode::SUCCESS
@@ -102,6 +144,44 @@ fn main() -> ExitCode {
             EXIT_FAILED.into()
         }
     }
+}
+
+/// Leaves an interrupted update to the setup, which starts us again.
+fn recover(args: &Args, instance: Option<&str>, folder: &std::path::Path) -> ExitCode {
+    let then = match args.parked {
+        Some(_) => "parked",
+        None if args.tray => "tray",
+        None => "window",
+    };
+    let line = setup_args("--recover", then, instance);
+    let started = spawn::start_setup(&folder.join(journal::SETUP), &line);
+    let code = started.as_ref().err().and_then(|e| e.raw_os_error());
+    log!(
+        Warn,
+        "host.recover",
+        started = started.is_ok(),
+        code = fasteam_log::Os(code.unwrap_or(0) as u32)
+    );
+    if started.is_ok() {
+        return ExitCode::SUCCESS;
+    }
+    let text = format!(
+        "{PRODUCT} is damaged. Please install {PRODUCT} again. You find it at {}",
+        brand::RELEASES
+    );
+    unsafe {
+        let (text, title) = (wide(text), wide(PRODUCT));
+        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR);
+    }
+    EXIT_FAILED.into()
+}
+
+/// `then`: how the setup starts us again.
+pub fn setup_args(order: &str, then: &str, instance: Option<&str>) -> Vec<String> {
+    let mut line = vec![order.to_owned(), format!("--then={then}")];
+    let id = instance.and_then(|name| name.strip_prefix("mock-"));
+    line.extend(id.map(|id| format!("--mock={id}")));
+    line
 }
 
 /// Owned for as long as this process is the host.
@@ -120,10 +200,11 @@ fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
         return Err(EXIT_FAILED);
     }
     let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-    let (limit, timeout_code) = if args.quit {
-        (QUIT_LIMIT, EXIT_STILL_RUNNING)
-    } else {
-        (START_LIMIT, EXIT_FAILED)
+    let quits = args.quit || args.quit_for_setup;
+    let (limit, timeout_code) = match quits {
+        true if args.quit_for_setup => (SETUP_QUIT_LIMIT, EXIT_STILL_RUNNING),
+        true => (QUIT_LIMIT, EXIT_STILL_RUNNING),
+        false => (START_LIMIT, EXIT_FAILED),
     };
 
     let start = Instant::now();
@@ -132,7 +213,7 @@ fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
         let wait = unsafe { WaitForSingleObject(handle.as_raw_handle(), wait_ms) };
         // Abandoned means that the last host was killed. The mutex is ours then, too.
         if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
-            if !(args.quit && SuccessorMark::exists(instance)) {
+            if !(quits && SuccessorMark::exists(instance)) {
                 return Ok(HostMutex(handle));
             }
             // A parked successor is starting. Leave the mutex to it, then ask it to quit.
@@ -143,8 +224,9 @@ fn become_host(args: &Args, instance: Option<&str>) -> Result<HostMutex, u8> {
         if let Some(hwnd) = find_host(instance) {
             // None: that host is ending or has just gone. Its successor or the free mutex shows up
             // in a later round.
-            let code = if args.quit {
-                ask_to_quit(hwnd, instance, limit.saturating_sub(start.elapsed()))
+            let left = limit.saturating_sub(start.elapsed());
+            let code = if quits {
+                ask_to_quit(hwnd, instance, args.quit_for_setup, left)
             } else {
                 hand_over(hwnd, !args.tray)
             };
@@ -181,22 +263,23 @@ fn hand_over(hwnd: HWND, show: bool) -> Option<u8> {
 }
 
 fn query_state(hwnd: HWND) -> Option<Snapshot> {
+    Snapshot::from_bytes(query(hwnd, control::QUERY_SNAPSHOT)?.to_le_bytes())
+}
+
+fn query(hwnd: HWND, what: usize) -> Option<u64> {
     let mut answer = 0;
     let answered = unsafe {
         SendMessageTimeoutW(
             hwnd,
             RegisterWindowMessageW(wide(control::MSG_QUERY).as_ptr()),
-            control::QUERY_SNAPSHOT,
+            what,
             0,
             SMTO_NORMAL,
             QUERY_LIMIT_MS,
             &mut answer,
         )
     };
-    if answered == 0 {
-        return None;
-    }
-    Snapshot::from_bytes((answer as u64).to_le_bytes())
+    (answered != 0).then_some(answer as u64)
 }
 
 /// False if the window is gone or does not take messages from us.
@@ -206,17 +289,40 @@ fn post(hwnd: HWND, name: &str) -> bool {
 
 /// Waits for the end of the process and returns our exit code. `None` means look again: it was not
 /// asked, or it left a successor behind.
-fn ask_to_quit(hwnd: HWND, instance: Option<&str>, limit: Duration) -> Option<u8> {
+fn ask_to_quit(hwnd: HWND, instance: Option<&str>, for_setup: bool, limit: Duration) -> Option<u8> {
+    let start = Instant::now();
     let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, process_of(hwnd)) };
     if process.is_null() {
         return None;
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let before = for_setup.then(|| query(hwnd, control::QUERY_SETUP_QUIT));
+    let name = match for_setup {
+        true => control::MSG_QUIT_FOR_SETUP,
+        false => control::MSG_QUIT,
+    };
     // Without the request its end proves nothing: it may be leaving a parked successor behind.
-    if !post(hwnd, control::MSG_QUIT) {
+    if !post(hwnd, name) {
         return None;
     }
-    let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), limit.as_millis() as u32) };
+    let wait = loop {
+        let left = limit.saturating_sub(start.elapsed());
+        let step = if for_setup {
+            left.min(SETUP_LOOK)
+        } else {
+            left
+        };
+        let wait = unsafe { WaitForSingleObject(process.as_raw_handle(), step.as_millis() as u32) };
+        if wait == WAIT_OBJECT_0 || step == left {
+            break wait;
+        }
+        // A no to this request, not to an earlier one.
+        let denied = |answer: &u64| answer & 1 != 0;
+        let now = query(hwnd, control::QUERY_SETUP_QUIT);
+        if now.is_some_and(|now| denied(&now) && Some(Some(now)) != before) {
+            return Some(EXIT_STILL_RUNNING);
+        }
+    };
     match wait {
         // It had already decided on a successor when we asked. Ask that one, too.
         WAIT_OBJECT_0 if SuccessorMark::exists(instance) => None,

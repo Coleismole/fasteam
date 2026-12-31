@@ -264,6 +264,7 @@ fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
             code,
         },
         HostMsg::Show(show) => Event::Show(show),
+        HostMsg::Update(_) | HostMsg::Pc(_) => return Some(Taken::Part),
     }))
 }
 

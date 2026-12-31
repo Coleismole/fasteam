@@ -3,7 +3,7 @@ use std::io::{self, Cursor, ErrorKind, Read, Write};
 use fasteam_ipc::*;
 
 const HELLO_GOLDEN: [u8; 15] = [
-    0x0B, 0x00, 0x01, 0x00, 0x04, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
+    0x0B, 0x00, 0x01, 0x00, 0x06, 0x00, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01,
 ];
 const STATE_GOLDEN: [u8; 12] = [
     0x08, 0x00, 0x02, 0x00, 0x03, 0x03, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00,
@@ -87,8 +87,26 @@ fn host_messages() -> Vec<HostMsg> {
     all.extend((0..3).map(|v| HostMsg::LibNone(LibGap::from_u8(v).unwrap())));
     all.extend(content_messages());
     all.extend(social_messages());
+    all.push(HostMsg::Update(Update::OFF));
+    all.push(HostMsg::Update(UPDATE));
+    all.push(HostMsg::Pc(Pc {
+        steam: true,
+        installed: false,
+        autostart: true,
+    }));
     all
 }
+
+const UPDATE: Update = Update {
+    state: UpdateState::Found,
+    why: UpdateWhy::CoreStuck,
+    version: [0, 6, u16::MAX],
+    date: *b"2027-02-01",
+    size: 13_631_488,
+    percent: 100,
+    choice: UpdateChoice::Daily,
+    last_look: 0x0102_0304_0506_0708,
+};
 
 /// The enums are run through value by value in `social.rs`.
 fn social_messages() -> Vec<HostMsg> {
@@ -354,6 +372,18 @@ fn ui_messages() -> Vec<UiMsg> {
         web_page(Page::Store, 0),
         web_page(Page::Profile, u32::MAX),
         UiMsg::WebFront,
+        UiMsg::Update(UpdateAct::Look),
+        UiMsg::Update(UpdateAct::Install([0, 6, u16::MAX])),
+        UiMsg::Update(UpdateAct::Cancel),
+        UiMsg::Update(UpdateAct::Skip([1, 0, 0])),
+        UiMsg::Update(UpdateAct::OpenPage),
+        UiMsg::SetUpdates(UpdateChoice::Off),
+        UiMsg::SetUpdates(UpdateChoice::Daily),
+        UiMsg::SetAutostart(true),
+        UiMsg::Accept { text: WELCOME },
+        UiMsg::FindSteam,
+        UiMsg::Open(Link::GetSteam),
+        UiMsg::Open(Link::Licences),
     ]
 }
 
@@ -455,7 +485,7 @@ fn every_message_round_trips() {
 #[test]
 fn golden_vectors() {
     let hello = HostMsg::Hello {
-        proto: 4,
+        proto: 6,
         build: 0x1122_3344_5566_7788,
         mock: true,
     };
@@ -933,11 +963,12 @@ fn random_buffers_never_panic() {
     let kinds = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
         0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x10, 0x11, 0x11, 0x12,
-        0x13, 0x14, 0x14, 0x15, 0x16, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92,
+        0x13, 0x14, 0x14, 0x15, 0x16, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92, 0x21, 0x22, 0x99,
+        0x9A, 0x9B, 0x9C, 0x9D, 0x9E,
     ];
     let lengths = [
         11, 8, 0, 1, 1, 17, 0, 20, 10, 1, 12, 1, 24, 5, 10, 10, 0, 0, 0, 4, 7, 4, 0, 0, 5, 13, 10,
-        1, 34, 33, 7, 6, 19, 13, 5, 5, 2, 11, 4, 4, 5, 0,
+        1, 34, 33, 7, 6, 19, 13, 5, 5, 2, 11, 4, 4, 5, 0, 32, 3, 7, 1, 1, 1, 0, 1,
     ];
     let mut decoded = 0;
 
@@ -1015,10 +1046,10 @@ fn unknown_kinds_and_the_wrong_direction_are_rejected() {
         for len in [0, 1, 4, 5, 7, 8, 10, 11, 12, 13, 17, 20, 24] {
             let mut frame = vec![len, 0, kind, 0];
             frame.resize(4 + usize::from(len), 0);
-            if !(0x01..=0x16).contains(&kind) {
+            if !(0x01..=0x16).contains(&kind) && ![0x21, 0x22].contains(&kind) {
                 assert!(host_rejects(&frame), "host kind {kind:#x}");
             }
-            if !(0x81..=0x92).contains(&kind) {
+            if !(0x81..=0x92).contains(&kind) && !(0x99..=0x9E).contains(&kind) {
                 assert!(ui_rejects(&frame), "ui kind {kind:#x}");
             }
         }
@@ -1045,7 +1076,7 @@ fn bad_enum_values_and_bools_are_rejected() {
     // Frame, offset of the value in it, number of valid values.
     let cases = [
         (&state, 4, 4),
-        (&state, 5, 6),
+        (&state, 5, 7),
         (&state, 8, 3),
         (&state, 9, 4),
         (&hello, 14, 2),
@@ -1168,4 +1199,46 @@ fn a_closed_pipe_is_a_clean_eof() {
     drop(tx);
     assert_eq!(read_ui(&mut rx).unwrap(), Some(UiMsg::Resume));
     assert_eq!(read_ui(&mut rx).unwrap(), None);
+}
+
+#[test]
+fn updates_have_a_fixed_form() {
+    let frame = host_bytes(&HostMsg::Update(UPDATE));
+    let mut want = vec![32, 0, 0x21, 0, 3, 15, 0, 0, 6, 0, 0xff, 0xff];
+    want.extend(b"2027-02-01");
+    want.extend([0, 0, 0xd0, 0, 100, 2, 8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(frame, want);
+    // State, why, percent, choice.
+    for (at, valid) in [(4, 7), (5, 16), (26, 101), (27, 3)] {
+        for v in 0..=u8::MAX {
+            let mut frame = frame.clone();
+            frame[at] = v;
+            assert_eq!(host_rejects(&frame), v >= valid, "offset {at}, value {v}");
+        }
+    }
+    for bad in ["2027-02-0\0", "2027/02/01", "2027-02-0x", "\x00000000000"] {
+        let mut frame = frame.clone();
+        frame[12..22].copy_from_slice(bad.as_bytes());
+        assert!(host_rejects(&frame), "{bad:?}");
+    }
+
+    let act = ui_bytes(&UiMsg::Update(UpdateAct::Install([0, 6, 1])));
+    assert_eq!(act, [7, 0, 0x99, 0, 1, 0, 0, 6, 0, 1, 0]);
+    for v in 0..=u8::MAX {
+        let mut frame = act.clone();
+        frame[4] = v;
+        // Only two of them name a version.
+        assert_eq!(ui_rejects(&frame), v != 1 && v != 3, "act {v}");
+        frame[5..].fill(0);
+        assert_eq!(ui_rejects(&frame), v > 4, "act {v}");
+    }
+}
+
+#[test]
+fn choices_of_the_first_page() {
+    let one = |kind| (0..=u8::MAX).filter(move |v| !ui_rejects(&[1, 0, kind, 0, *v]));
+    assert!(one(0x9A).eq([1, 2]), "no choice is not a choice");
+    assert!(one(0x9B).eq([0, 1]));
+    assert!(one(0x9C).eq(1..=255));
+    assert!(one(0x9E).eq([0, 1, 2]));
 }

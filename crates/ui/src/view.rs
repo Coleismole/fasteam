@@ -223,6 +223,8 @@ impl State {
                 ParkReason::Refused if s.detail == 9 => text::NOT_VERIFIED.into(),
                 ParkReason::Refused => with_code(text::REFUSED),
                 ParkReason::Busy => text::BUSY.into(),
+                // The first page takes the place of this text.
+                ParkReason::Welcome => text::FAILED.into(),
                 ParkReason::Failed | ParkReason::None => with_code(text::FAILED),
             },
         }

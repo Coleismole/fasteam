@@ -14,6 +14,7 @@ fasteam-log = { path = "crates/log" }
 fasteam-core = { path = "crates/core" }
 fasteam-net = { path = "crates/net" }
 fasteam-auth = { path = "crates/auth" }
+fasteam-update = { path = "crates/update" }
 windows-sys = "0.61"
 embed-resource = "3.0"
 
