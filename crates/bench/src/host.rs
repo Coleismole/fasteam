@@ -36,21 +36,45 @@ use crate::sample::Reading;
 
 pub const HOST_EXE: &str = "fasteam.exe";
 pub const UI_EXE: &str = "fasteam-ui.exe";
+pub const WEB_EXE: &str = "fasteam-web.exe";
 
 const START_LIMIT: Duration = Duration::from_secs(15);
 /// Longer than the 15 s that `--quit` itself waits.
 const QUIT_LIMIT: Duration = Duration::from_secs(20);
 const UI_CLOSE_LIMIT: Duration = Duration::from_secs(3);
 
-/// Height of a row in the list, and how far the window library scrolls per line of the wheel. Both
-/// in logical pixels.
-const ROW_HEIGHT: u32 = 96;
+/// Heights of a row in the two lists, and how far the window library scrolls per line of the wheel.
+/// All in logical pixels.
+pub const GAME_ROW: u32 = 96;
+pub const FRIEND_ROW: u32 = 48;
 const LINE_HEIGHT: u32 = 60;
 /// Less than the list shows at once, so that no row is jumped over.
 const LINES_PER_TURN: u32 = 5;
-/// Virtual key and scan code of the shortcut for the Downloads tab, Ctrl+2.
-const CTRL: (usize, isize) = (0x11, 0x1D);
-const TWO: (usize, isize) = (0x32, 0x03);
+/// Virtual key, scan code and the bits for a key that is not in the main block.
+#[derive(Clone, Copy)]
+pub struct Key(usize, isize, isize);
+
+const EXTENDED: isize = 1 << 24;
+const CTRL: Key = Key(0x11, 0x1D, 0);
+pub const ENTER: Key = Key(0x0D, 0x1C, 0);
+pub const HOME: Key = Key(0x24, 0x47, EXTENDED);
+pub const DOWN: Key = Key(0x28, 0x50, EXTENDED);
+
+/// The tabs with their shortcuts, Ctrl and a digit.
+#[derive(Clone, Copy)]
+pub enum Tab {
+    Friends = 2,
+    Downloads = 3,
+    Store = 4,
+}
+
+impl Tab {
+    fn key(self) -> Key {
+        let digit = self as u8;
+        Key(0x30 + usize::from(digit), 0x01 + isize::from(digit), 0)
+    }
+}
+
 /// Time to load the few covers that one turn brings into view.
 const TURN_PAUSE: Duration = Duration::from_millis(40);
 
@@ -177,6 +201,9 @@ pub struct Setup<'a> {
     pub mock_spec: Option<String>,
     /// Must be false for the real core: a hard stop could leave Steam's registry values wrong.
     pub kill_on_close: bool,
+    /// The real product may show its user to others, if he has chosen that. Otherwise it must not:
+    /// a measurement would bring him online.
+    pub announce: bool,
 }
 
 pub struct Host {
@@ -225,6 +252,9 @@ impl Host {
         let job = Job::new(setup.kill_on_close)?;
         let mut args = vec!["--tray".to_owned()];
         args.extend(setup.mock_spec.iter().map(|s| format!("--mock={s}")));
+        if setup.mock_spec.is_none() && !setup.announce {
+            args.push("--no-announce".to_owned());
+        }
         let process = job.start(&exe, &args)?;
         let name = wide(control::MSG_QUERY);
         let mut host = Host {
@@ -298,6 +328,21 @@ impl Host {
         self.ask(control::QUERY_DOWNLOADS)
     }
 
+    /// The `SOCIAL_` bits.
+    pub fn social(&self) -> Result<usize, String> {
+        Ok(self.ask(control::QUERY_SOCIAL)? as usize)
+    }
+
+    /// Waits until all of these bits are set, or none of them.
+    pub fn wait_social(&self, bits: usize, set: bool, limit: Duration) -> Result<bool, String> {
+        let expected = if set { bits } else { 0 };
+        let seen = wait_for(limit, || match self.social() {
+            Ok(found) => (found & bits == expected).then_some(Ok(())),
+            Err(e) => Some(Err(e)),
+        });
+        seen.transpose().map(|seen| seen.is_some())
+    }
+
     pub fn pid(&self) -> u32 {
         // SAFETY: the handle is open and owned by us.
         unsafe { GetProcessId(self.process.as_raw_handle()) }
@@ -333,17 +378,21 @@ impl Host {
         wait_exit(&process, limit).ok_or_else(|| "a second start did not end".to_owned())
     }
 
-    /// Pid and window of the UI process, once the window is visible.
-    fn ui_window(&self) -> Result<Option<(u32, HWND)>, String> {
+    /// Pid and window of one of our programs, once the window is visible.
+    fn window_of(&self, exe: &str) -> Result<Option<(u32, HWND)>, String> {
         let pids = self.pids()?;
         let reading = Reading::take()?;
-        let is_ui = |pid: u32| {
+        let is_it = |pid: u32| {
             pids.contains(&pid)
                 && reading
                     .by_pid(pid)
-                    .is_some_and(|p| p.name.eq_ignore_ascii_case(UI_EXE))
+                    .is_some_and(|p| p.name.eq_ignore_ascii_case(exe))
         };
-        Ok(visible_windows().into_iter().find(|&(pid, _)| is_ui(pid)))
+        Ok(visible_windows().into_iter().find(|&(pid, _)| is_it(pid)))
+    }
+
+    fn ui_window(&self) -> Result<Option<(u32, HWND)>, String> {
+        self.window_of(UI_EXE)
     }
 
     pub fn open_ui(&self) -> Result<(), String> {
@@ -363,9 +412,9 @@ impl Host {
 
     /// Turns the mouse wheel over the list until `rows` rows have passed. The real mouse stays
     /// where it is.
-    pub fn scroll_list(&self, rows: u32) -> Result<(), String> {
+    pub fn scroll_list(&self, rows: u32, height: u32) -> Result<(), String> {
         let (_, window) = self.ui_window()?.ok_or("there is no window to scroll")?;
-        let turns = (rows * ROW_HEIGHT).div_ceil(LINES_PER_TURN * LINE_HEIGHT);
+        let turns = (rows * height).div_ceil(LINES_PER_TURN * LINE_HEIGHT);
         let point = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as LPARAM;
         for _ in 0..turns {
             // SAFETY: the messages carry no pointers, the structures outlive their calls, and a
@@ -397,10 +446,41 @@ impl Host {
         Ok(())
     }
 
-    /// Opens the Downloads tab with its shortcut. The real keyboard stays as it is.
-    pub fn open_downloads(&self) -> Result<(), String> {
+    /// With its shortcut. The real keyboard stays as it is.
+    pub fn open_tab(&self, tab: Tab) -> Result<(), String> {
+        self.press(&[CTRL, tab.key()])
+    }
+
+    /// All keys go down one after the other and up again in the other order.
+    pub fn press(&self, keys: &[Key]) -> Result<(), String> {
         let (_, window) = self.ui_window()?.ok_or("there is no window for the keys")?;
-        press_ctrl_2(window)
+        press(window, keys)
+    }
+
+    /// Waits for the window with Steam's pages.
+    pub fn wait_web(&self) -> Result<(), String> {
+        wait_for(START_LIMIT, || self.window_of(WEB_EXE).transpose())
+            .ok_or("the web window did not appear")?
+            .map(drop)
+    }
+
+    /// Closes that window as a user would, and waits for the program to end.
+    pub fn close_web(&self) -> Result<(), String> {
+        let window = self.window_of(WEB_EXE)?;
+        close(window.ok_or("there is no web window to close")?, "web")
+    }
+
+    /// Everything that belongs to us beside the host and its window.
+    pub fn strangers(&self) -> Result<usize, String> {
+        let pids = self.pids()?;
+        let known = |name: &str| {
+            [HOST_EXE, UI_EXE]
+                .iter()
+                .any(|k| name.eq_ignore_ascii_case(k))
+        };
+        let reading = Reading::take()?;
+        let group = reading.only(&pids);
+        Ok(group.iter().filter(|p| !known(&p.name)).count())
     }
 
     pub fn minimise_ui(&self) -> Result<(), String> {
@@ -415,23 +495,10 @@ impl Host {
 
     /// Closes the window as a user would and waits for the UI process to end.
     pub fn close_ui(&self) -> Result<(), String> {
-        let (pid, window) = self.ui_window()?.ok_or("there is no window to close")?;
-        // SAFETY: the handle is checked and owned; the message has no pointers.
-        let process = unsafe {
-            let handle = OpenProcess(
-                PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-                0,
-                pid,
-            );
-            if handle.is_null() {
-                return Err("cannot open the UI process".into());
-            }
-            PostMessageW(window, WM_CLOSE, 0, 0);
-            OwnedHandle::from_raw_handle(handle)
-        };
-        wait_exit(&process, UI_CLOSE_LIMIT)
-            .map(|_| ())
-            .ok_or("the UI process did not end within 3 s".into())
+        close(
+            self.ui_window()?.ok_or("there is no window to close")?,
+            "UI",
+        )
     }
 
     /// `fasteam.exe --quit` must return 0 and the host must be gone.
@@ -460,17 +527,31 @@ impl Drop for Host {
     }
 }
 
-fn press_ctrl_2(window: HWND) -> Result<(), String> {
+fn close((pid, window): (u32, HWND), name: &str) -> Result<(), String> {
+    // SAFETY: the handle is checked and owned; the message has no pointers.
+    let process = unsafe {
+        let access = PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION;
+        let handle = OpenProcess(access, 0, pid);
+        if handle.is_null() {
+            return Err(format!("cannot open the {name} process"));
+        }
+        PostMessageW(window, WM_CLOSE, 0, 0);
+        OwnedHandle::from_raw_handle(handle)
+    };
+    match wait_exit(&process, UI_CLOSE_LIMIT) {
+        Some(_) => Ok(()),
+        None => Err(format!("the {name} process did not end within 3 s")),
+    }
+}
+
+fn press(window: HWND, keys: &[Key]) -> Result<(), String> {
     // Bits 30 and 31 say that the key was down and goes up.
     const UP: isize = 0xC000_0000;
-    for (message, (key, scan), bits) in [
-        (WM_KEYDOWN, CTRL, 0),
-        (WM_KEYDOWN, TWO, 0),
-        (WM_KEYUP, TWO, UP),
-        (WM_KEYUP, CTRL, UP),
-    ] {
+    let down = keys.iter().map(|key| (WM_KEYDOWN, key, 0));
+    let up = keys.iter().rev().map(|key| (WM_KEYUP, key, UP));
+    for (message, &Key(key, scan, extended), bits) in down.chain(up) {
         // SAFETY: the message carries no pointer; a stale window only makes the call fail.
-        if unsafe { PostMessageW(window, message, key, 1 | scan << 16 | bits) } == 0 {
+        if unsafe { PostMessageW(window, message, key, 1 | scan << 16 | extended | bits) } == 0 {
             return Err("the window takes no keys".into());
         }
     }

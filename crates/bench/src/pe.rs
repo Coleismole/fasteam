@@ -1,6 +1,6 @@
-//! Static rules for the two shipped programs. The files are read, never loaded or run.
+//! Static rules for the three shipped programs. The files are read, never loaded or run.
 
-use crate::host::HOST_EXE;
+use crate::host::{HOST_EXE, UI_EXE, WEB_EXE};
 
 const DYNAMIC_BASE: u16 = 0x40;
 const HIGH_ENTROPY_VA: u16 = 0x20;
@@ -9,8 +9,8 @@ const NX_COMPAT: u16 = 0x100;
 const SYSTEM32_ONLY: u16 = 0x800;
 
 /// Memory tricks, and Valve's methods that no part of fasteam may ever look up. The methods are the
-/// lists "Never resolved" of the specs: section 6.2 (Phase 2) and 4.1 (Phase 3).
-const FORBIDDEN: [&str; 32] = [
+/// lists "Never resolved" of the specs: section 6.2 (Phase 2), 4.1 (Phase 3) and 5.1 (Phase 4).
+const FORBIDDEN: [&str; 73] = [
     "EmptyWorkingSet",
     "SetProcessWorkingSetSize",
     // Only used by the `attended` build, so this also keeps that one out of the package.
@@ -45,10 +45,53 @@ const FORBIDDEN: [&str; 32] = [
     "SetDlcEnabled",
     "SetLocalAppConfig",
     "BGetLibraryFolderInfo",
+    "InitiateConnection",
+    "SendMessageAndAwaitResponse",
+    "RegisterEMsgHandler",
+    "SetPersonaName",
+    "SetPersonaState",
+    "GetPersonaState",
+    "SendMsgToFriend",
+    "ReplyToFriendMessage",
+    "SetListenForFriendsMessages",
+    "RequestFriendMessageHistory",
+    "ClearChatHistory",
+    "SetIgnoreFriend",
+    "HideFriend",
+    "SetPlayerNickname",
+    "CreateFriendsGroup",
+    "DeleteFriendsGroup",
+    "RenameFriendsGroup",
+    "AddFriendToGroup",
+    "RemoveFriendFromGroup",
+    "InviteUserToGame",
+    "InviteFriendToClan",
+    "InviteUserToChatRoom",
+    "RequestTrade",
+    "TradeResponse",
+    "CancelTradeRequest",
+    "JoinChatRoom",
+    "JoinClanChatRoom",
+    "SendChatMsg",
+    "SendClanChatMessage",
+    "SetRichPresence",
+    "SetPlayedWith",
+    "SetCommunityPreference",
+    "VoiceCall",
+    "ActivateGameOverlay",
+    "GetSmallFriendAvatar",
+    "GetMediumFriendAvatar",
+    "GetLargeFriendAvatar",
+    "RequestUserInformation",
+    "RequestWebAuthToken",
+    "GetCurrentWebAuthToken",
+    "SetClientCommandLine",
 ];
 
-/// Valve's methods for downloads: table 4.1 of the Phase 3 spec. Only the host has the core.
-const HOST_ONLY: [&str; 15] = [
+/// Valve's methods for downloads, friends and chat: table 4.1 of the Phase 3 spec and 5.1 of
+/// Phase 4. Only the host has the core. `SendMessage` is missing, because functions of Windows begin
+/// like that, too. The connection that it needs is here.
+const HOST_ONLY: [&str; 32] = [
     "SetDownloadingEnabled",
     "GetDownloadingAppID",
     "InstallApp",
@@ -64,27 +107,50 @@ const HOST_ONLY: [&str; 15] = [
     "GetNumLibraryFolders",
     "GetLibraryFolderPath",
     "BIsLibraryFolderMounted",
+    "GetFriendArray",
+    "GetFriendRelationship",
+    "GetFriendPersonaState",
+    "GetFriendPersonaName",
+    "GetPlayerNickname",
+    "GetFriendGamePlayed",
+    "GetFriendAvatarHash",
+    "AllocateSharedConnection",
+    "ReleaseSharedConnection",
+    "RegisterServiceMethodHandler",
+    "BPopReceivedMessage",
+    "SendMethod",
+    "GetMethodResponseInfo",
+    "GetMethodResponseData",
+    "ReleaseMethod",
+    "SendNotification",
+    "FriendMessages.",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     Host,
     Window,
+    Web,
 }
 
 impl Program {
-    /// Every other name gets the stricter rules.
-    pub fn of(file_name: &str) -> Program {
-        match file_name.eq_ignore_ascii_case(HOST_EXE) {
-            true => Program::Host,
-            false => Program::Window,
-        }
+    /// `None` for a name that is none of ours. No rules would be known for it.
+    pub fn of(file_name: &str) -> Option<Program> {
+        let known = [
+            (HOST_EXE, Program::Host),
+            (UI_EXE, Program::Window),
+            (WEB_EXE, Program::Web),
+        ];
+        known
+            .into_iter()
+            .find(|(name, _)| file_name.eq_ignore_ascii_case(name))
+            .map(|(_, program)| program)
     }
 
     fn forbidden(self) -> impl Iterator<Item = &'static str> {
         let more: &[&str] = match self {
             Program::Host => &[],
-            Program::Window => &HOST_ONLY,
+            Program::Window | Program::Web => &HOST_ONLY,
         };
         FORBIDDEN.iter().chain(more).copied()
     }
@@ -222,6 +288,8 @@ fn bad_import(name: &str, in_system32: &dyn Fn(&str) -> bool) -> Option<&'static
     let starts = |list: &[&str]| list.iter().any(|p| name.starts_with(p));
     if starts(&["vcruntime", "msvcp"]) {
         Some("the C runtime must be linked statically")
+    } else if starts(&["webview2loader"]) {
+        Some("the loader of the browser part must be linked statically")
     } else if starts(&["steam", "tier0", "vstdlib", "gameoverlay"]) {
         Some("Valve files are never imported")
     } else if starts(&["api-ms-", "ext-ms-"]) || in_system32(name) {
@@ -353,6 +421,10 @@ mod tests {
                 "the C runtime must be linked statically",
             ),
             ("MSVCP140.dll", "the C runtime must be linked statically"),
+            (
+                "WebView2Loader.dll",
+                "the loader of the browser part must be linked statically",
+            ),
             ("steam_api64.dll", "Valve files are never imported"),
             ("tier0_s64.dll", "Valve files are never imported"),
             ("other.dll", "not part of Windows"),
@@ -379,6 +451,7 @@ mod tests {
                 put(&mut b, RAW + 0xE00, bytes);
                 let found = [format!("contains the text {text}")];
                 assert_eq!(problems(&b), found);
+                assert_eq!(check(&b, Program::Web, &windows_has), found);
                 let in_host = check(&b, Program::Host, &windows_has);
                 if HOST_ONLY.contains(&text) {
                     assert_eq!(in_host, Vec::<String>::new());
@@ -390,12 +463,26 @@ mod tests {
     }
 
     #[test]
-    fn only_the_host_gets_the_wider_list() {
-        assert_eq!(Program::of("fasteam.exe"), Program::Host);
-        assert_eq!(Program::of("Fasteam.EXE"), Program::Host);
-        for other in ["fasteam-ui.exe", "fasteam-bench.exe", ""] {
-            assert_eq!(Program::of(other), Program::Window);
+    fn each_program_has_its_rules_and_no_other_has_any() {
+        for (name, program) in [
+            ("fasteam.exe", Program::Host),
+            ("Fasteam.EXE", Program::Host),
+            ("fasteam-ui.exe", Program::Window),
+            ("fasteam-web.exe", Program::Web),
+        ] {
+            assert_eq!(Program::of(name), Some(program));
         }
+        for other in ["fasteam-bench.exe", "fasteam", "fasteam-web.exe.bak", ""] {
+            assert_eq!(Program::of(other), None);
+        }
+    }
+
+    /// A function of Windows with the name of one of Valve's.
+    #[test]
+    fn send_message_is_no_finding() {
+        let mut b = fixture(&[], &[]);
+        put(&mut b, RAW + 0xE00, b"SendMessageW");
+        assert_eq!(problems(&b), Vec::<String>::new());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! The real program with a small host made of two pipes. It uses a made-up instance name and a
 //! data folder of its own, and it never opens a page of Steam.
 
+#![allow(clippy::print_stderr)]
+
 use std::fs;
 use std::io::Write;
 use std::mem::size_of;

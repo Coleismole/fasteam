@@ -81,11 +81,12 @@ pub struct Measured {
 pub fn run(dir: &Path) -> Result<Vec<Measured>, String> {
     let start = Reading::take()?;
     refuse_busy_pc(&start)?;
-    let bench = Bench::new(CoreKind::Real, &Lifetime::SIGNED_OUT, &start);
+    let bench = Bench::new(CoreKind::Real, &Lifetime::SIGNED_OUT, false, &start);
     let host = Host::start(Setup {
         dir,
         mock_spec: None,
         kill_on_close: false,
+        announce: false,
     })?;
     let mut other: Option<(Host, Mock)> = None;
     let mut labels = Labels::default();
@@ -103,6 +104,7 @@ pub fn run(dir: &Path) -> Result<Vec<Measured>, String> {
                         dir,
                         mock_spec: Some(mock.spec.clone()),
                         kill_on_close: true,
+                        announce: false,
                     })?;
                     second.open_ui()?;
                     other = Some((second, mock));
