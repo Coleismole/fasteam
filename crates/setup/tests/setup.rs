@@ -38,6 +38,11 @@ const TESTS: &[(&str, fn())] = &[
     ("first_install_killed", first_install_killed),
     ("killed_while_going_back", killed_while_going_back),
     ("installing_after_a_kill", installing_after_a_kill),
+    ("same_bad_setup_after_a_kill", same_bad_setup_after_a_kill),
+    (
+        "killed_setup_with_a_running_host",
+        killed_setup_with_a_running_host,
+    ),
     ("locked_file", locked_file),
     ("full_disk", full_disk),
     ("bad_new_version", bad_new_version),
@@ -381,6 +386,53 @@ fn installing_after_a_kill() {
         assert_eq!(pc.whole(), (0, 7, GOOD), "{step}");
         pc.tidy();
         assert_eq!(pc.uninstall("", &[]), 0);
+    }
+}
+
+/// The version on trial does not start, and the same setup is run once more instead of fasteam.
+fn same_bad_setup_after_a_kill() {
+    let pc = Pc::new("same-bad");
+    assert_eq!(pc.install(OLD, &[]), 0);
+    for step in ["journal", "moved README.txt", "trying"] {
+        pc.start("--tray");
+        pc.wait_for_host();
+        assert_eq!(pc.install(CRASHING, &[&stop_at(step)]), 99, "{step}");
+        let again = pc.setup(CRASHING, "--update --quiet --then=tray", &[]);
+        assert_eq!(run(again), 1, "{step}");
+        assert_eq!(
+            pc.whole(),
+            OLD,
+            "{step}: the good version must not get lost"
+        );
+        pc.wait_for_host();
+        pc.quit();
+    }
+}
+
+/// The setup was killed on trial, but the new fasteam runs. It is closed and comes back.
+fn killed_setup_with_a_running_host() {
+    let pc = Pc::new("runs-on");
+    for (next, args, code) in [
+        (NEW, "0.6.0 --tray", 0),
+        ((0, 6, DOES_NOT_RUN), "0.5.0 --tray", 7),
+    ] {
+        pc.wipe();
+        assert_eq!(pc.install(OLD, &[]), 0);
+        pc.start("--tray");
+        pc.wait_for_host();
+        assert_eq!(pc.install(NEW, &[&stop_at("entry")]), 99);
+        assert_eq!(pc.entry("DisplayVersion").as_deref(), Some("0.6.0"));
+        pc.wait_for_host();
+        pc.trace();
+        assert_eq!(pc.install(next, &[]), code);
+        pc.wait_for_host();
+        assert_eq!(pc.trace().last().unwrap(), args);
+        let version = pc.whole();
+        assert_eq!(version, if code == 0 { NEW } else { OLD });
+        let (a, b, c) = version;
+        assert_eq!(pc.entry("DisplayVersion"), Some(format!("{a}.{b}.{c}")));
+        pc.wait_for_host();
+        pc.tidy();
     }
 }
 

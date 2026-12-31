@@ -160,7 +160,7 @@ function Compare-Machine($Before, $After, [string]$When) {
             } elseif ($change.Name -match '\\Temp\\') {
                 # The setup that moved itself may stay.
                 if ($change.Name -match $ours -and $change.Name -notmatch '\\fasteam-setup-\d+\.old$') { $change.Name }
-            } else { $change.Name }
+            } elseif ($change.Name -ne "$local\Programs") { $change.Name } # a folder of Windows, which may be new
         })
     foreach ($kind in 'Services', 'Tasks') {
         $bad += @(Compare-Object @($Before[$kind]) @($After[$kind]) | ForEach-Object { $_.InputObject } | Where-Object { $_ -match $ours })

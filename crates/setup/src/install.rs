@@ -96,26 +96,24 @@ fn failed(e: io::Error) -> End {
 /// Installs, updates or repairs. The caller holds the lock.
 pub fn install(job: &Job, payload: &Payload) -> Result<(), End> {
     let place = job.place;
-    settle(place)?;
-    let from = shell::version_of(&place.host());
-    if from.is_some_and(|from| from > payload.version) {
-        return Err(End::Newer);
-    }
-    clean(place).map_err(failed)?;
-    reach("cleaned");
-    if let Err(end) = unpack(place, payload) {
-        tidy(place);
-        return Err(end);
-    }
-    reach("checked");
+    let closed = settle(place)?;
     let new_host = place.new_files().join(HOST);
-    let (was, held) = match host::quit(place, &[&place.host(), &new_host], false) {
-        Ok(closed) => closed,
+    let ready = check_and_unpack(place, payload).and_then(|from| {
+        let (was, held) = host::quit(place, &[&place.host(), &new_host], false)?;
+        Ok((from, was, held))
+    });
+    let (from, was, held) = match ready {
+        Ok(ready) => ready,
         Err(end) => {
             tidy(place);
+            // Only if we closed it. Otherwise it still runs.
+            if closed.is_some() {
+                start_old(job, closed.as_ref());
+            }
             return Err(end);
         }
     };
+    let was = was.or(closed);
     reach("closed");
     let journal = match prepare(place, payload, from) {
         Ok(journal) => journal,
@@ -132,27 +130,52 @@ pub fn install(job: &Job, payload: &Payload) -> Result<(), End> {
     forward(job, journal, names, was, held)
 }
 
-/// Ends the replacing that an earlier setup began, without trying the new version: another one comes
-/// right after this. If neither version is whole, that one is the repair.
-fn settle(place: &Place) -> Result<(), End> {
+/// Everything that can fail before a running fasteam is closed. Returns the installed version.
+fn check_and_unpack(place: &Place, payload: &Payload) -> Result<Option<Version>, End> {
+    let from = shell::version_of(&place.host());
+    if from.is_some_and(|from| from > payload.version) {
+        return Err(End::Newer);
+    }
+    clean(place).map_err(failed)?;
+    reach("cleaned");
+    unpack(place, payload)?;
+    reach("checked");
+    Ok(from)
+}
+
+/// Ends the replacing that an earlier setup began, without trying any version: another one comes
+/// right after this. So it goes back if it can, because only the old version is known to start. If
+/// neither is whole, the new installation is the repair. Returns what it had to close.
+fn settle(place: &Place) -> Result<Option<Was>, End> {
     let Some(text) = files::read(&place.journal()).map_err(failed)? else {
-        return Ok(());
+        return Ok(None);
     };
     let journal = String::from_utf8(text).ok();
-    let Some(journal) = journal.and_then(|text| Journal::parse(&text)) else {
+    let Some(mut journal) = journal.and_then(|text| Journal::parse(&text)) else {
         log!(Warn, "setup.journal_unreadable");
-        return Ok(());
+        return Ok(None);
     };
-    let plan = plan(&journal, &look(place, &journal).map_err(failed)?);
-    let (names, back) = match plan {
+    let seen = look(place, &journal).map_err(failed)?;
+    let phase = journal.phase;
+    if !is_first(&journal) {
+        journal.phase = Phase::Back;
+    }
+    let mut way = plan(&journal, &seen);
+    if way == Plan::Neither {
+        journal.phase = phase;
+        way = plan(&journal, &seen);
+    }
+    let (names, back) = match way {
         Plan::Forward(names) => (names, false),
         Plan::Back(names) => (names, true),
-        Plan::Neither => return Ok(()),
+        Plan::Neither => return Ok(None),
     };
     log!(Info, "setup.settle", back = back);
+    let mut closed = None;
     if !names.is_empty() {
         let new_host = place.new_files().join(HOST);
-        let (_, _held) = host::quit(place, &[&place.host(), &new_host], false)?;
+        let (was, _held) = host::quit(place, &[&place.host(), &new_host], false)?;
+        closed = was;
         for name in names {
             let done = match back {
                 true => put_back(place, &journal, name),
@@ -161,7 +184,12 @@ fn settle(place: &Place) -> Result<(), End> {
             done.map_err(failed)?;
         }
     }
-    files::remove(&place.journal()).map_err(failed)
+    if let Some(from) = journal.from.filter(|_| back) {
+        // The interrupted setup may have written the new version there.
+        let _ = shell::write_entry(place, from, installed_size(place));
+    }
+    files::remove(&place.journal()).map_err(failed)?;
+    Ok(closed)
 }
 
 /// Empties `new` and `old`. If something foreign is in one of them, neither is touched.

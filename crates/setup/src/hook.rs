@@ -2,15 +2,13 @@
 
 use std::time::Duration;
 
-pub const STOPPED: u32 = 99;
-
 /// Ends the process on the spot, like a power cut, if the test asked for this step.
 pub fn reach(step: &str) {
     #[cfg(debug_assertions)]
     {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         if var("STOP").is_some_and(|wanted| wanted == step) {
-            unsafe { TerminateProcess(GetCurrentProcess(), STOPPED) };
+            unsafe { TerminateProcess(GetCurrentProcess(), 99) };
         }
         if var("PAUSE").is_some_and(|wanted| wanted == step) {
             std::thread::sleep(Duration::from_secs(3));

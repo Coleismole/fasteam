@@ -43,9 +43,9 @@ $privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'setti
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
-# three manifests of our own programs only share the ending.
+# four manifests of our own programs only share the ending.
 $gameFiles = '^(appmanifest_.*\.acf|.*\.manifest|libraryfolders\.vdf)$'
-$madeUp = '^crates/core/tests/data/|^crates/(host|ui|web)/app\.manifest$'
+$madeUp = '^crates/core/tests/data/|^crates/(host|ui|web|setup)/app\.manifest$'
 # "Script" means anything that runs during a build or by hand.
 $scriptPattern = '\.(ya?ml|ps1|psm1|sh|py|bat|cmd)$|(^|/)build\.rs$'
 $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cdn[a-z0-9-]*)|valvesoftware)\.(com|net|org|akamaihd|cloudflare)'

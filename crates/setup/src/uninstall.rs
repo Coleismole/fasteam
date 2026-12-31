@@ -24,14 +24,16 @@ pub fn uninstall(place: &Place, lock: Lock, delete_data: bool) -> Result<Left, E
     let (_, _held) = host::quit(place, &[&place.host()], true)?;
     reach("closed");
     let mut left = Left::default();
-    // fasteam.exe first, so that nobody can start half a program. The setup is not among them: until
-    // the end it can be started once more from "Installed apps".
+    // fasteam.exe before its parts, so that nobody can start half a program. The setup is not among
+    // them: until the end it can be started once more from "Installed apps".
     let programs = [HOST].into_iter().chain(FILES);
-    let removed = programs
-        .filter(|name| *name != SETUP)
-        .try_for_each(|name| files::remove(&place.file(name)))
-        .and_then(|()| shell::remove_autostart(place))
-        .and_then(|()| shell::remove_link(place));
+    let removed = shell::remove_autostart(place)
+        .and_then(|()| shell::remove_link(place))
+        .and_then(|()| {
+            programs
+                .filter(|name| *name != SETUP)
+                .try_for_each(|name| files::remove(&place.file(name)))
+        });
     if let Err(e) = removed {
         log!(Error, "setup.remove_failed", code = os(&e));
         return Err(End::Failed);
