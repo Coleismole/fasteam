@@ -1,12 +1,14 @@
 import { Button, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Chat, ChatRow, Friends, RowKind } from "state.slint";
+import { Aim, Chat, ChatRow, Friends, RowKind } from "state.slint";
 import { AimedButton, Body, Heading, Hint } from "parts.slint";
 import { Portrait } from "friends.slint";
 
 component Bubble inherits Rectangle {
     in property <ChatRow> line;
     callback touched();
-    out property <bool> has-focus: input.has-focus;
+    out property <bool> has-focus: input.has-focus || copying;
+
+    out property <bool> copying;
 
     property <length> room: self.width * 0.74 - 24px;
 
@@ -85,6 +87,7 @@ component Bubble inherits Rectangle {
                 input.copy();
                 input.clear-selection();
             }
+            changed has-focus => { copying = self.has-focus; }
         }
     }
 }
@@ -93,7 +96,9 @@ component Lines inherits ListView {
     callback touched();
     // A row that had the focus is out of sight.
     callback left();
-    property <bool> inside;
+    // The row that has the focus, or -1.
+    property <int> inside: -1;
+    property <bool> on-button;
 
     accessible-label: "Messages";
     accessible-item-count: Chat.rows.length;
@@ -108,6 +113,29 @@ component Lines inherits ListView {
     function to-end() {
         if Chat.rows.length > 0 {
             self.ensure-row-visible(Chat.rows.length - 1, ScrollBehavior.instant);
+            // New rows push the others out of sight, and a row that is gone takes the focus with it.
+            // No row is lower than 32px. Text that somebody selects in sight stays selected.
+            if on-button || Chat.rows.length - inside > self.visible-height / 32px {
+                leave();
+            }
+        }
+    }
+
+    function leave() {
+        if inside >= 0 {
+            inside = -1;
+            on-button = false;
+            root.left();
+        }
+    }
+
+    function focused(row: int, gained: bool, button: bool) {
+        if gained {
+            inside = row;
+            on-button = button;
+        } else if inside == row {
+            inside = -1;
+            on-button = false;
         }
     }
 
@@ -143,9 +171,7 @@ component Lines inherits ListView {
     scrolled => {
         look();
         root.touched();
-        if inside {
-            root.left();
-        }
+        leave();
     }
 
     for row[index] in Chat.rows: Rectangle {
@@ -161,7 +187,7 @@ component Lines inherits ListView {
             visible: row.kind == RowKind.text;
             line: row;
             touched => { root.touched(); }
-            changed has-focus => { root.inside = self.has-focus; }
+            changed has-focus => { root.focused(index, self.has-focus, self.copying); }
         }
         if row.kind == RowKind.day: Text {
             text: row.text;
@@ -173,7 +199,12 @@ component Lines inherits ListView {
         if row.kind == RowKind.older: AimedButton {
             text: row.text;
             enabled: !row.busy;
-            chosen => { Chat.older(); }
+            chosen => {
+                Chat.older();
+                // The button can go away, and the focus with it.
+                root.left();
+            }
+            changed has-focus => { root.focused(index, self.has-focus, true); }
         }
     }
 }
@@ -195,6 +226,8 @@ component Composer inherits Rectangle {
         check();
     }
     forward-focus: input;
+    // A word that an input method has not ended. It is no part of the text yet.
+    out property <bool> composing: input.preedit-text != "";
 
     height: clamp(input.preferred-height + 14px, 34px, 112px);
     horizontal-stretch: 1;
@@ -311,6 +344,7 @@ export component ChatPage inherits FocusScope {
     focus-on-tab-navigation: false;
 
     property <bool> has-field: Chat.has-field;
+    property <bool> can-retry: Chat.can-retry;
 
     // The page always has the focus somewhere, or Escape would stop working.
     function start() {
@@ -323,6 +357,12 @@ export component ChatPage inherits FocusScope {
 
     init => { start(); }
     changed has-field => { start(); }
+    changed can-retry => {
+        if !can-retry {
+            // The button had the focus, perhaps.
+            start();
+        }
+    }
 
     capture-key-pressed(event) => {
         Chat.input();
@@ -360,7 +400,12 @@ export component ChatPage inherits FocusScope {
                 alignment: center;
                 back := Button {
                     text: "Back";
-                    clicked => { Chat.back(); }
+                    clicked => {
+                        // It gets the focus by itself, perhaps while a key is down.
+                        if self.pressed || !Aim.held {
+                            Chat.back();
+                        }
+                    }
                 }
             }
             HorizontalLayout {
@@ -437,10 +482,16 @@ export component ChatPage inherits FocusScope {
             padding-bottom: 12px;
             spacing: 6px;
             // Above the field, so that it does not move the field and the button.
-            if Chat.notice != "" && Chat.has-field: Body {
-                text: Chat.notice;
-                font-weight: 600;
-                accessible-live-region: polite;
+            if Chat.notice != "": HorizontalLayout {
+                spacing: 12px;
+                Body {
+                    text: Chat.notice;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    accessible-live-region: polite;
+                }
+                if Chat.can-retry: AimedButton { text: "Try again"; chosen => { Chat.retry(); } }
             }
             if Chat.counter != "" && Chat.has-field: Hint { text: Chat.counter; horizontal-alignment: right; }
             if !Chat.has-field: Body { text: Chat.no-field; }
@@ -456,7 +507,7 @@ export component ChatPage inherits FocusScope {
                     alignment: end;
                     AimedButton {
                         text: "Send";
-                        enabled: Chat.has-field && !Chat.sending && Chat.text != "";
+                        enabled: Chat.has-field && !Chat.sending && !field.composing && !Chat.blank(Chat.text);
                         chosen => {
                             Chat.send();
                             field.focus();
