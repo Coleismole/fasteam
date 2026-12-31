@@ -384,7 +384,7 @@ The choice is kept in `settings.bin`. At `Unset` nothing is sent, ever.
 - An order of a window that is gone, or one that waited while a Quit, takeover, sign-out or loss of `In` came, is dropped and wiped. A window that still exists gets `SignedOut`. A text never survives into another process.
 
 ### 7.5 Web program
-`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one.
+`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one. If page and number are those of the last `Open`, it sends only `Focus`: "Bring to front" must not load the page again.
 
 - Start as for the window: our own folder, handle list, exactly two pipe ends, no address on the command line. `Hello` within 10 s with the same `proto` and `build`, else the program is ended: `Failed(Protocol)`.
 - **Environment:** a copy that the host made at the start of `main`, before Valve's code was loaded, without the variables that begin with `WEBVIEW2_`. *Why:* the core can add variables of its own to our process [G], and pages must not run in a program that carries them.
