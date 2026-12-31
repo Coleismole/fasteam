@@ -26,6 +26,8 @@ const MAX_LINES: usize = 1_000;
 const MAX_REFUSED: usize = 20;
 /// The Korean input method ends its composition with Enter and then hands the same Enter on.
 const SAME_KEY: Duration = Duration::from_millis(100);
+/// How long the click that has opened a chat says that somebody is there.
+const OPENED: Duration = Duration::from_secs(30);
 
 /// Time and ordinal, which name a line and give the order.
 type Key = (u32, u32);
@@ -45,8 +47,8 @@ struct Own {
     text: Secret,
     /// `None` while there is no answer.
     refused: Option<(SayWhy, i32)>,
-    /// The newest line at that time.
-    after: Key,
+    /// The newest line at that time. `None` while the history is not there: it comes before the text.
+    after: Option<Key>,
     /// The user has read the reason.
     read: bool,
 }
@@ -74,6 +76,8 @@ enum Row {
 struct Talk {
     friend: Option<u32>,
     messages: Vec<Message>,
+    /// A new history that is not complete. Until then the last one stays.
+    incoming: Option<Vec<Message>>,
     rest: Rest,
     own: Vec<Own>,
     last_request: u32,
@@ -84,11 +88,13 @@ struct Talk {
     loading_older: bool,
     /// The oldest message when older ones were asked for.
     reading: Option<Key>,
+    /// There is no history, or no older part of it.
     failed: bool,
+    older_failed: bool,
     /// There are older messages on the server.
     older: bool,
-    /// The user has opened the page and did not get its messages yet.
-    opened: bool,
+    /// When the user has opened the page, until he gets its messages.
+    opened: Option<Instant>,
     /// There is a message of the friend that `Seen` was not sent for.
     unseen: bool,
     /// When the page was shown, and when an input method has ended a composition.
@@ -98,6 +104,8 @@ struct Talk {
     said: String,
     notice: &'static str,
     utc_offset_min: Option<i16>,
+    /// Days since 1970, as the rows of the days show it.
+    today: i64,
 }
 
 impl Talk {
@@ -150,31 +158,73 @@ impl Talk {
         }
     }
 
-    /// Takes lines of the open chat. Returns whether the friend has written something new.
-    fn take(&mut self, flags: u8, lines: Vec<Line>) -> bool {
+    /// Whether the user has opened the page a moment ago and waits for its messages.
+    fn just_opened(&mut self) -> bool {
+        let old = |at| Clock::now().saturating_duration_since(at) >= OPENED;
+        if self.opened.is_some_and(old) {
+            self.end_opening();
+        }
+        self.opened.is_some()
+    }
+
+    /// From now on only an input of the user counts.
+    fn end_opening(&mut self) {
+        if self.opened.take().is_some() {
+            self.unseen |= self.newest_of_friend() != (0, 0);
+        }
+    }
+
+    /// Takes lines of the open chat. If the friend has just written something, returns the line
+    /// before it.
+    fn take(&mut self, flags: u8, lines: Vec<Line>) -> Option<Key> {
         let before = self.newest_of_friend();
         let live = !self.loading;
+        let opened = self.just_opened();
         if flags & CHAT_RESET != 0 {
-            self.messages.clear();
+            self.incoming = Some(Vec::new());
             self.rest = Rest::None;
             self.loading = true;
         }
+        let shown = self.incoming.take();
+        let shown = shown.map(|new| std::mem::replace(&mut self.messages, new));
         lines.into_iter().for_each(|line| self.add(line));
         let surplus = self.messages.len().saturating_sub(MAX_LINES);
         self.messages.drain(..surplus);
         if flags & CHAT_COMPLETE != 0 {
-            self.failed = flags & CHAT_FAILED != 0;
+            let failed = flags & CHAT_FAILED != 0;
+            match self.loading {
+                true => (self.failed, self.older_failed) = (failed, false),
+                false => self.older_failed = failed,
+            }
             // After a failure the host cannot know it.
-            if !self.failed {
+            if !failed {
                 self.older = flags & CHAT_OLDER != 0;
+                let (friend, newest) = (self.friend, self.newest());
+                let early = |own: &&mut Own| Some(own.friend) == friend && own.after.is_none();
+                let early = self.own.iter_mut().filter(early);
+                early.for_each(|own| own.after = Some(newest));
             }
             self.loading = false;
             self.loading_older = false;
+        } else if let Some(shown) = shown {
+            self.incoming = Some(std::mem::replace(&mut self.messages, shown));
         }
         let new = self.newest_of_friend() > before;
         // What the user has opened himself is judged when it is complete.
-        self.unseen |= new && !self.opened;
-        new && live && flags & CHAT_RESET == 0
+        self.unseen |= new && !opened;
+        (new && live && flags & CHAT_RESET == 0).then_some(before)
+    }
+
+    /// The end of the list is in sight, and with it why a text was not sent. Returns whether that
+    /// was new.
+    fn read(&mut self) -> bool {
+        if !self.visible || self.loading {
+            return false;
+        }
+        let friend = self.friend;
+        let new = |own: &&mut Own| Some(own.friend) == friend && own.refused.is_some() && !own.read;
+        let new = self.own.iter_mut().filter(new);
+        new.map(|own| own.read = true).count() > 0
     }
 
     /// Whether to say that the newest line was seen. Only for an input of the user, or when the page
@@ -200,7 +250,9 @@ impl Talk {
         let mut next = own.next();
         let mut last_day = None;
         for message in &self.messages {
-            while let Some(own_text) = next.filter(|own| own.after < message.key) {
+            while let Some(own_text) =
+                next.filter(|own| own.after.is_some_and(|after| after < message.key))
+            {
                 rows.push(Row::Own(own_text.request));
                 next = own.next();
             }
@@ -226,10 +278,7 @@ impl Talk {
                 ..ChatRow::default()
             },
             Row::Day(day) => {
-                let now = SystemTime::now().duration_since(UNIX_EPOCH);
-                let now = now.map_or(0, |now| now.as_secs());
-                let today = day_of(now, self.utc_offset_min.unwrap_or(0));
-                let text: SharedString = day_text(day, today).into();
+                let text: SharedString = day_text(day, self.today).into();
                 ChatRow {
                     kind: RowKind::Day,
                     label: text.clone(),
@@ -286,6 +335,11 @@ impl Talk {
         own.filter_map(|own| Some((own.friend, text::said_short(own.refused?.0))))
             .collect()
     }
+}
+
+fn today(utc_offset_min: i16) -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    day_of(now.map_or(0, |now| now.as_secs()), utc_offset_min)
 }
 
 fn text_row(text: &str) -> ChatRow {
@@ -349,6 +403,23 @@ impl Lines {
             self.notify.row_changed(row);
         }
     }
+
+    /// The name stands in the label of every message.
+    fn set_name(&self, name: &str) {
+        if self.friend_name.replace(name.to_owned()) != name {
+            (0..self.row_count()).for_each(|row| self.notify.row_changed(row));
+        }
+    }
+
+    /// What was today can be yesterday by now.
+    pub fn set_today(&self, today: i64) {
+        let old = std::mem::replace(&mut self.talk.borrow_mut().today, today);
+        if old != today {
+            let is_day = |row: &Row| matches!(row, Row::Day(_));
+            let days: Vec<Row> = self.rows.borrow().iter().copied().filter(is_day).collect();
+            days.into_iter().for_each(|day| self.redraw(day));
+        }
+    }
 }
 
 impl Model for Lines {
@@ -401,6 +472,7 @@ impl App {
             app.lines.talk.borrow_mut().composed_at = Some(Clock::now());
         }));
         chat.on_send(on(App::say));
+        chat.on_blank(|text| outgoing(&text).is_empty());
         let app = Rc::downgrade(self);
         chat.on_enter(move |repeat, composing| {
             let Some(app) = app.upgrade() else { return };
@@ -433,13 +505,15 @@ impl App {
         let chat = self.window.global::<Chat>();
         {
             let mut talk = self.lines.talk.borrow_mut();
-            talk.opened = true;
+            talk.opened = Some(Clock::now());
             if talk.friend != Some(friend) {
                 talk.friend = Some(friend);
                 talk.messages.clear();
+                talk.incoming = None;
                 talk.rest = Rest::None;
                 talk.loading = true;
-                (talk.older, talk.failed, talk.unseen) = (false, false, false);
+                (talk.older, talk.older_failed) = (false, false);
+                (talk.failed, talk.unseen) = (false, false);
                 talk.notice = "";
                 talk.said.clear();
                 // Not shown yet, so that its first moment counts from now on.
@@ -475,6 +549,8 @@ impl App {
         let mut talk = self.lines.talk.borrow_mut();
         talk.friend = None;
         talk.messages.clear();
+        talk.incoming = None;
+        talk.opened = None;
         talk.visible = false;
         talk.said.clear();
         drop(talk);
@@ -503,7 +579,21 @@ impl App {
         let mut talk = self.lines.talk.borrow_mut();
         talk.loading = true;
         talk.loading_older = false;
-        talk.failed = false;
+        (talk.failed, talk.older_failed) = (false, false);
+    }
+
+    /// The user has gone to the tab with the open chat.
+    pub fn chat_tab_opened(&self) {
+        {
+            let mut talk = self.lines.talk.borrow_mut();
+            talk.opened = talk.friend.map(|_| Clock::now());
+        }
+        self.chat_opened();
+    }
+
+    /// What comes after the next sign-in was not asked for by the user.
+    pub fn chat_cut_off(&self) {
+        self.lines.talk.borrow_mut().end_opening();
     }
 
     // ---- what the host sends ----
@@ -514,25 +604,37 @@ impl App {
             return;
         }
         let chat = self.window.global::<Chat>();
-        let reading = {
+        let (reading, oldest, loads) = {
             let talk = self.lines.talk.borrow();
-            talk.reading.filter(|_| talk.loading_older)
+            let reading = talk.reading.filter(|_| talk.loading_older);
+            let loads = talk.incoming.is_some() || flags & CHAT_RESET != 0;
+            (reading, talk.messages.first().map(|m| m.key), loads)
         };
-        let new = self.lines.talk.borrow_mut().take(flags, lines);
-        if new {
+        let news = self.lines.talk.borrow_mut().take(flags, lines);
+        if let Some(before) = news {
             let mut talk = self.lines.talk.borrow_mut();
-            let last = talk.messages.iter().rev().find(|m| !m.from_me);
-            let row = last.map(|m| Row::Message(m.key));
             let name = self.lines.friend_name.borrow();
-            let said = row.map(|row| talk.build(row, &name));
-            talk.said = said.map_or(String::new(), |row| format!("{name}: {}", row.text));
+            let new = talk.messages.iter();
+            let new = new.filter(|m| !m.from_me && m.key > before);
+            let new = new.map(|m| talk.build(Row::Message(m.key), &name).text);
+            let mut said = format!("{name}: {}", new.collect::<Vec<_>>().join("\n"));
+            if said == talk.said {
+                // The same words once more. Without a difference nobody would hear them.
+                said.push(' ');
+            }
+            talk.said = said;
         }
+        // Another history. The place in it can be kept only if it begins with the same line.
+        let other = {
+            let talk = self.lines.talk.borrow();
+            loads && !talk.loading && talk.messages.first().map(|m| m.key) != oldest
+        };
         self.lines.sync();
         // A message in parts, and the button above that waits.
         let last = self.lines.talk.borrow().newest();
         self.lines.redraw(Row::Message(last));
         self.lines.redraw(Row::Older);
-        if chat.get_at_end() || flags & CHAT_RESET != 0 {
+        if chat.get_at_end() || other {
             self.jump_to_end();
         } else if let Some(key) = reading {
             // What the user was reading stays in sight.
@@ -575,13 +677,12 @@ impl App {
             return;
         };
         let count = self.people.unread(friend).unwrap_or(0);
-        if let Some(old) = old {
-            let before = old
-                .iter()
-                .find(|(id, _)| *id == friend)
-                .map_or(0, |of| of.1);
+        let mut before = old.unwrap_or_default().iter();
+        let before = before.find(|(id, _)| *id == friend).map_or(0, |of| of.1);
+        {
             let mut talk = self.lines.talk.borrow_mut();
-            talk.unseen |= count > before && !talk.opened;
+            let opened = talk.just_opened();
+            talk.unseen |= count > before && !opened;
         }
         self.chat_opened();
     }
@@ -590,19 +691,19 @@ impl App {
 
     /// The page that the user has opened is complete, or was so before.
     fn chat_opened(&self) {
+        let online = self.state.borrow().online();
         let seen = {
             let mut talk = self.lines.talk.borrow_mut();
-            let Some(friend) = talk.friend.filter(|_| talk.opened && talk.visible) else {
+            let Some(friend) = talk.friend else {
                 return;
             };
-            let Some(count) = self.people.unread(friend) else {
-                return;
-            };
-            if talk.loading {
+            if !online || !talk.visible || talk.loading || !talk.just_opened() {
                 return;
             }
-            talk.opened = false;
-            talk.unseen |= count > 0 && !talk.messages.is_empty();
+            talk.opened = None;
+            // Without a count there may be something.
+            let unread = self.people.unread(friend) != Some(0);
+            talk.unseen |= unread && !talk.messages.is_empty();
             talk.see(self.window.global::<Chat>().get_at_end())
                 .then_some(friend)
         };
@@ -611,12 +712,16 @@ impl App {
 
     /// A key, a click or the wheel inside of the page.
     fn chat_input(&self) {
-        let seen = {
+        let (seen, read) = {
             let mut talk = self.lines.talk.borrow_mut();
             let at_end = self.window.global::<Chat>().get_at_end();
-            talk.friend.filter(|_| talk.see(at_end))
+            let seen = talk.friend.filter(|_| talk.see(at_end));
+            (seen, at_end && talk.read())
         };
         self.send_seen(seen);
+        if read {
+            self.show_chat();
+        }
     }
 
     fn send_seen(&self, friend: Option<u32>) {
@@ -633,7 +738,7 @@ impl App {
             }
             talk.loading_older = talk.friend.is_some();
             talk.reading = talk.messages.first().map(|message| message.key);
-            talk.failed = false;
+            talk.older_failed = false;
             talk.friend
         };
         if let Some(friend) = friend {
@@ -692,7 +797,8 @@ impl App {
             }
             talk.last_request = talk.last_request.wrapping_add(1);
             let request = talk.last_request;
-            let after = talk.newest();
+            let complete = !talk.loading && !talk.failed;
+            let after = complete.then(|| talk.newest());
             talk.own.push(Own {
                 request,
                 friend,
@@ -738,7 +844,7 @@ impl App {
         };
         // Somebody who is no friend any more keeps the name that he had.
         if let Some(head) = self.people.item(friend) {
-            self.lines.friend_name.replace(head.name.to_string());
+            self.lines.set_name(&head.name);
             self.window.global::<Chat>().set_head(head);
         }
     }
@@ -747,6 +853,8 @@ impl App {
         let visible = self.sees_friends();
         let chat = self.window.global::<Chat>();
         self.show_chat_head();
+        let offset = self.lines.talk.borrow().utc_offset_min;
+        self.lines.set_today(today(offset.unwrap_or(0)));
         let field = self.may_say();
         let lost = {
             let mut talk = self.lines.talk.borrow_mut();
@@ -754,15 +862,10 @@ impl App {
             let visible = visible && friend.is_some();
             if visible && !talk.visible {
                 talk.shown_at = Some(Clock::now());
-                talk.opened = true;
             }
             talk.visible = visible;
-            if visible {
-                let here = |own: &&mut Own| Some(own.friend) == friend && own.refused.is_some();
-                talk.own
-                    .iter_mut()
-                    .filter(here)
-                    .for_each(|own| own.read = true);
+            if chat.get_at_end() {
+                talk.read();
             }
             let empty = self.lines.row_count() == 0;
             chat.set_empty_text(match (empty, talk.loading, talk.failed) {
@@ -771,10 +874,17 @@ impl App {
                 (true, false, false) => text::NO_LINES.into(),
                 (false, ..) => "".into(),
             });
-            chat.set_can_retry(empty && talk.failed && !talk.loading);
-            chat.set_notice(match talk.failed && !empty {
-                true if talk.notice.is_empty() => text::CHAT_FAILED.into(),
-                _ => talk.notice.into(),
+            let can_retry = talk.failed && !talk.loading;
+            if chat.get_can_retry() != can_retry {
+                self.content.borrow_mut().moved_now();
+            }
+            chat.set_can_retry(can_retry);
+            let failed = talk.older_failed || (talk.failed && !empty);
+            chat.set_notice(match field {
+                // About the text in the field.
+                Ok(()) if !talk.notice.is_empty() => talk.notice.into(),
+                _ if failed => text::CHAT_FAILED.into(),
+                _ => "".into(),
             });
             chat.set_said(talk.said.as_str().into());
             chat.set_sending(talk.sending());

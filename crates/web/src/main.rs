@@ -275,14 +275,14 @@ impl App {
     fn on_window(&self, event: window::Event) {
         use window::Event as E;
         match event {
+            E::Open(..) | E::Focus if self.closing.get() => {}
+            // The host has the same rule, but it may not have heard yet that a payment has begun.
+            E::Open(..) if self.guard.borrow().payment() => self.window.show(),
             E::Open(page, id) => {
-                if !self.closing.get() {
-                    self.window.show();
-                    self.wanted.set(Some((page, id)));
-                    self.open_wanted();
-                }
+                self.window.show();
+                self.wanted.set(Some((page, id)));
+                self.open_wanted();
             }
-            E::Focus if self.closing.get() => {}
             E::Focus => self.window.show(),
             E::Bye | E::Close => self.close(),
             E::TimeUp => {
@@ -440,9 +440,7 @@ impl App {
         let note = self.note.borrow();
         let mut lines = Vec::new();
         let host = guard.shown().map_or("", Address::host);
-        if guard.shown().is_some_and(|page| !page.is_ours()) {
-            lines.push(format!("This page belongs to {host}, not to Steam."));
-        }
+        lines.extend(guard.warning());
         if !note.text.is_empty() {
             lines.push(note.text.clone());
         }
@@ -509,6 +507,36 @@ mod tests {
 
     fn parse(args: &str) -> Option<Args> {
         parse_args(args.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn an_order_during_a_payment() {
+        let nobody = File::options().write(true).open("NUL").unwrap();
+        let app = App {
+            to_host: Link(RefCell::new(nobody)),
+            window: Window::new(true, |_| {}).unwrap(),
+            look: Look::Nothing,
+            view: RefCell::default(),
+            guard: Rc::default(),
+            note: RefCell::default(),
+            wanted: Cell::default(),
+            next: RefCell::default(),
+            reported: Cell::default(),
+            closing: Cell::default(),
+            code: Cell::default(),
+        };
+        let open = || {
+            app.on_window(window::Event::Open(Page::Store, 0));
+            app.reported.take()
+        };
+        let checkout = "https://checkout.steampowered.com/checkout/";
+        for page in [checkout, "https://pay.example/"] {
+            app.guard.borrow_mut().opened(page);
+            assert!(open().is_none() && app.wanted.get().is_none());
+        }
+        let store = "https://store.steampowered.com/";
+        app.guard.borrow_mut().opened(store);
+        assert!(open() == Some(WebState::Open));
     }
 
     #[test]

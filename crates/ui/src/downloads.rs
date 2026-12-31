@@ -697,6 +697,9 @@ impl App {
             // The line that had the focus is gone with its tab.
             app.window.global::<Downloads>().set_focused("".into());
             app.refresh_content();
+            if app.window.global::<Main>().get_tab() == Tab::Friends {
+                app.chat_tab_opened();
+            }
         }));
         self.window
             .global::<crate::Library>()

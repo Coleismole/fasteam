@@ -41,6 +41,7 @@ READ THIS FIRST
   start.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
+- Uninstalling a game deletes its folder. Saves, mods and Workshop content in it can be lost.
 - While it runs, it stops updates that Steam starts by itself. Steam makes them when you open it.
 
 USE
@@ -58,6 +59,8 @@ YOUR DATA
 - Steam's web pages open in a window of their own with "Microsoft Edge WebView2", a part of Windows.
   You sign in there separately. These pages can load parts from other companies, a purchase leads to
   the pages of payment providers, and Microsoft checks addresses for dangerous sites (SmartScreen).
+  During a payment every https host is let through. Read the host in the top line of that window
+  before you type anything.
   Cookies are deleted when you close that window, unless you choose to stay signed in there. Closing it
   does not end that sign-in at Valve before it expires.
 - There is no telemetry and no server of ours.

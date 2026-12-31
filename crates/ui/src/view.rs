@@ -132,6 +132,16 @@ impl State {
         self.busy = false;
     }
 
+    /// A payment page is in the way of what the user wants, or not any more. Returns whether that
+    /// is new.
+    pub fn set_paying(&mut self, paying: bool) -> bool {
+        let told = self.denied == Some(Denial::Payment);
+        if told != paying {
+            self.denied = paying.then_some(Denial::Payment);
+        }
+        told != paying
+    }
+
     pub fn set_lost(&mut self) {
         self.lost = true;
     }

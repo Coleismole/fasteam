@@ -95,7 +95,20 @@ impl Friend {
 fn one_line(text: &str) -> String {
     let space = |c: char| if c.is_whitespace() { ' ' } else { c };
     let text: String = text.chars().map(space).filter(|&c| harmless(c)).collect();
-    text.trim().to_owned()
+    match text.chars().any(visible) {
+        true => text.trim().to_owned(),
+        // As if there were no name. Nobody can hide behind it.
+        false => String::new(),
+    }
+}
+
+/// Not a character that is drawn as nothing. They stay beside others, which can need them.
+fn visible(c: char) -> bool {
+    !c.is_whitespace()
+        && !matches!(c, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{206f}'
+            | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// No control character and no mark that turns the direction of what follows.
@@ -246,7 +259,8 @@ impl People {
         if after > before {
             self.notify.row_added(before, after - before);
         }
-        requests
+        // At its end a shorter list moves down, also the rows that keep their number.
+        requests || after < before
     }
 
     fn order(&self, search: &str) -> Vec<(u32, Relation, usize)> {
@@ -514,7 +528,8 @@ impl App {
     }
 
     fn open_app_page(&self, page: WebPage) {
-        if let Some(id @ 1..) = self.content.borrow().page() {
+        let app = self.content.borrow().page();
+        if let Some(id @ 1..) = app {
             self.open_web(page, id);
         }
     }
@@ -530,6 +545,13 @@ impl App {
             doors.web = Some((page, id, now));
             self.link.send(&UiMsg::Web { page, id });
         }
+        let paying = doors.social.is_some_and(|s| s.web == WebState::Payment);
+        drop(doors);
+        if paying {
+            // The host only brings that page to the front.
+            self.state.borrow_mut().set_paying(true);
+            self.refresh();
+        }
     }
 
     pub fn reach(&self) -> Option<SocialReach> {
@@ -543,6 +565,9 @@ impl App {
         // Only here: until the host answers, the switch shows what was clicked.
         self.window.global::<Web>().set_keep(social.keep);
         self.show_friends();
+        if social.web != WebState::Payment && self.state.borrow_mut().set_paying(false) {
+            self.refresh();
+        }
     }
 
     /// `None`: the core has no list.
@@ -604,7 +629,12 @@ impl App {
     pub fn friends_ended(&self) {
         self.people.clear();
         self.chat_ended();
-        self.doors.borrow_mut().told = false;
+        {
+            let mut doors = self.doors.borrow_mut();
+            doors.told = false;
+            // It can hold the number of a friend.
+            doors.web = None;
+        }
         let friends = self.window.global::<Friends>();
         friends.set_search("".into());
         friends.set_scroll_y(0.0);
@@ -690,7 +720,9 @@ impl App {
         let mut doors = self.doors.borrow_mut();
         if !online {
             // It hears it again after the next `In`.
-            doors.told = false;
+            if std::mem::take(&mut doors.told) {
+                self.chat_cut_off();
+            }
             return;
         }
         let look = match self.chat_friend() {

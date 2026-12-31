@@ -385,7 +385,7 @@ The choice is kept in `settings.bin`. At `Unset` nothing is sent, ever.
 - An order of a window that is gone, or one that waited while a Quit, takeover, sign-out or loss of `In` came, is dropped and wiped. A window that still exists gets `SignedOut`. A text never survives into another process.
 
 ### 7.5 Web program
-`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one, also for the page that was asked for last: the user may have gone on from there. `WebFront` sends only `Focus`, and nothing if no view runs. **In `Payment` every `Web` sends only `Focus`**: a click elsewhere in fasteam must not throw a payment away.
+`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one, also for the page that was asked for last: the user may have gone on from there. `WebFront` sends only `Focus`, and nothing if no view runs. **In `Payment` every `Web` sends only `Focus`**: a click elsewhere in fasteam must not throw a payment away. The web program does the same with an `Open` that was sent before the host heard of the payment.
 
 - Start as for the window: our own folder, handle list, exactly two pipe ends, no address on the command line. `Hello` within 10 s with the same `proto` and `build`, else the program is ended: `Failed(Protocol)`.
 - **Environment:** a copy that the host made at the start of `main`, before Valve's code was loaded, without the variables that begin with `WEBVIEW2_`. *Why:* the core can add variables of its own to our process [G], and pages must not run in a program that carries them.
@@ -449,7 +449,8 @@ All of them, after the steps of Phase 3, 7.6 and before the log-off: drop and wi
 | Nothing, another choice | "Not announced yet." |
 | Online / Away / Snooze | "fasteam shows you as online / away / away for a long time." |
 | Invisible | "Invisible. fasteam shows you as offline." |
-| any, without `MAY_ANNOUNCE` | "fasteam shows nothing about you. Choosing a state is still switched off, or does not work with this Steam version." No choice is offered |
+| Any other, without `MAY_ANNOUNCE`, because a call failed (7.1) | The text of that state, and "Friends and chat have stopped. Sign out or quit fasteam to be shown as offline." No choice is offered |
+| Nothing, without `MAY_ANNOUNCE` | "fasteam shows nothing about you. Choosing a state is still switched off, or does not work with this Steam version." No choice is offered |
 
 The texts say what fasteam announces, not what others see: that we do not know.
 
@@ -501,7 +502,7 @@ The worker of `covers.rs` gets size, limits and address as parameters. Pictures 
 | Crashed | The web window has stopped. |
 | Disk | Files of the last web window could not be deleted. Close other programs, then try again. |
 
-- `Denied(Payment)`, for Quit and Sign out: "A payment page is open. Finish or close it first."
+- `Denied(Payment)`, for Quit and Sign out, and after a click on a door while a payment page is open: "A payment page is open. Finish or close it first."
 
 ### 8.6 Accessibility
 Roles and labels as before. A row is one label: "Name, online, playing X, 2 unread". New lines in an open chat are a polite live message. A change of a friend's state is not.
@@ -533,13 +534,13 @@ The user signs in on Valve's page inside the view, by QR code. fasteam reads not
 | another `https` host, by a click | not opened. The note names the host and offers **Open in browser** |
 | the same without a click, `http`, `file`, `data`, `blob`, `javascript`, anything else | cancelled |
 
-- **Payment mode** begins when a page of `checkout.steampowered.com`, or of `store.steampowered.com` below `/checkout`, is open. It ends when a page of our hosts outside of those is open. *Why:* payment providers are on foreign hosts and must return into the same session. *The risk:* in this mode the page can go anywhere on https, so the host is always shown.
+- **Payment mode** begins when a page of `checkout.steampowered.com`, or of `store.steampowered.com` below `/checkout`, is open. It ends when a page of our hosts outside of those is open. *Why:* payment providers are on foreign hosts and must return into the same session. *The risk:* in this mode the page can go anywhere on https, so the host is always shown. If the address of the open page cannot be read, the note says so and warns against typing; the strip is never empty while a page is open.
 - **Frames:** `https`, `about:blank` and `about:srcdoc`; everything else is cancelled. The community pages may put `steam:` into frames [M], so this event must be handled too.
 - **New windows:** never. One of our hosts opens in the same view, any other follows the table.
 - **Open in browser:** only by a click in our strip, only `https`, by `ShellExecuteW` with exactly the address that was checked. Off while a page of `login.steampowered.com` is open: such an address can carry a part of the sign-in [G].
-- **This PC is no web host.** Store, community and chat pages may look for a running Steam at `127.0.0.1:27060` and `localhost:27062` [M]. While fasteam is parked, stock Steam can be listening there. So requests to `localhost`, `127.0.0.0/8` and `[::1]`, from pages and frames, are answered with an error (`WebResourceRequested`). WebSockets may pass this filter [G]; the README says so.
+- **This PC is no web host.** Store, community and chat pages may look for a running Steam at `127.0.0.1:27060` and `localhost:27062` [M]. While fasteam is parked, stock Steam can be listening there. So requests to `localhost`, `127.0.0.0/8` and `[::1]`, from pages and frames, are answered with an error (`WebResourceRequested`). WebSockets may pass this filter [G], and the browser can still open a bare connection, without a request, for a navigation that is then stopped [M]; the README says both.
 
-**`steam:` addresses:** every one is cancelled, in `NavigationStarting`, `FrameNavigationStarting` and `LaunchingExternalUriScheme`. *Why:* Windows would start stock Steam, which is a takeover, or a game. After a click on one of our hosts we look at it ourselves:
+**`steam:` addresses:** every one is cancelled, in `NavigationStarting`, `FrameNavigationStarting` and `LaunchingExternalUriScheme`. *Why:* Windows would start stock Steam, which is a takeover, or a game. After a click on one of our hosts we look at it ourselves. A click in a foreign frame on such a page counts too, because the event of a navigation does not say which frame started it; it can only reach what the table lists, and starts nothing.
 
 | Address | Action |
 |---|---|

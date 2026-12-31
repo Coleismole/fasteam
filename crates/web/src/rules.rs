@@ -33,8 +33,10 @@ pub struct Address {
 
 impl Address {
     pub fn parse(text: &str) -> Option<Address> {
-        // A backslash counts as a slash in a browser. It has no place in an address.
-        if !text.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+        // Before the query a backslash counts as a slash in a browser, which turns it into one. In
+        // the query and behind it, it is a sign like any other, and the browser leaves it there.
+        let front = text.split(['?', '#']).next().unwrap_or_default();
+        if front.contains('\\') || !text.bytes().all(|b| b.is_ascii_graphic()) {
             return None;
         }
         let rest = strip_scheme(text, "https://")?;
@@ -99,7 +101,18 @@ fn host_ok(host: &str) -> bool {
     };
     let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
     // Longer names do not exist, and they would fill the window.
-    port_ok && (1..=253).contains(&name.len()) && !name.starts_with('.') && name.bytes().all(plain)
+    port_ok
+        && (1..=253).contains(&name.len())
+        && !name.starts_with('.')
+        && name.bytes().all(plain)
+        && (!ends_in_number(name) || name.parse::<Ipv4Addr>().is_ok())
+}
+
+/// A browser reads such a name as an IPv4 address: `0x7f.1` is this PC.
+fn ends_in_number(name: &str) -> bool {
+    let name = name.trim_end_matches('.');
+    let last = name.rsplit('.').next().unwrap_or_default();
+    last.starts_with("0x") || last.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Whether an address of any scheme leads to this PC. Pages look there for a running Steam.
@@ -112,7 +125,8 @@ pub fn is_this_pc(address: &str) -> bool {
     if let Some(rest) = host.strip_prefix('[') {
         let ip = rest.split(']').next().unwrap_or_default();
         return ip.parse::<Ipv6Addr>().is_ok_and(|ip| {
-            let v4 = ip.to_ipv4_mapped();
+            // Both ways to write an IPv4 address in it: `::ffff:127.0.0.1` and `::127.0.0.1`.
+            let v4 = ip.to_ipv4();
             ip.is_loopback() || ip.is_unspecified() || v4.is_some_and(is_local)
         });
     }
@@ -145,6 +159,8 @@ pub enum Verdict {
 #[derive(Default)]
 pub struct Guard {
     shown: Option<Address>,
+    /// A page is open, but its address is none that we understand.
+    unknown: bool,
     payment: bool,
 }
 
@@ -152,6 +168,7 @@ impl Guard {
     /// Another page is open now.
     pub fn opened(&mut self, address: &str) {
         self.shown = Address::parse(address);
+        self.unknown = self.shown.is_none();
         // A foreign page changes nothing: it is either a payment provider or cannot be open.
         if let Some(page) = self.shown.as_ref().filter(|page| page.is_ours()) {
             self.payment = page.is_checkout();
@@ -160,6 +177,17 @@ impl Guard {
 
     pub fn shown(&self) -> Option<&Address> {
         self.shown.as_ref()
+    }
+
+    /// What the user must know about the open page before typing anything into it.
+    pub fn warning(&self) -> Option<String> {
+        if self.unknown {
+            let text = "fasteam cannot tell whose page this is. Do not type anything into it.";
+            return Some(text.to_owned());
+        }
+        let foreign = self.shown.as_ref().filter(|page| !page.is_ours())?;
+        let host = foreign.host();
+        Some(format!("This page belongs to {host}, not to Steam."))
     }
 
     pub fn payment(&self) -> bool {
@@ -192,6 +220,8 @@ impl Guard {
     }
 
     /// Anything that is not https. Windows must never see it: `steam:` would start stock Steam.
+    /// The event does not say which frame started a navigation, so a click in a foreign frame counts
+    /// as one on the page around it. It can only reach what `steam` lists, and starts nothing.
     pub fn external(&self, address: &str, click: bool) -> Verdict {
         match strip_scheme(address, "steam:") {
             Some(rest) if click && self.on_our_page() => self.steam(rest),
@@ -407,6 +437,73 @@ mod tests {
     }
 
     #[test]
+    fn backslashes() {
+        // The browser keeps them there, and a page can add them without a navigation.
+        for tail in ["?\\", "#\\", "?q=a\\b", "x?a#\\@example.com/"] {
+            let ours = format!("{STORE}{tail}");
+            assert_eq!(word(&at(STORE).page(&ours, false)), "allow", "{ours}");
+            let mut guard = at(CHECKOUT);
+            guard.opened(&format!("https://pay.example/{tail}"));
+            assert_eq!(guard.shown().map(Address::host), Some("pay.example"));
+            assert!(guard.payment() && guard.warning().unwrap().contains("pay.example"));
+        }
+        for bad in [
+            "https://pay.example\\?x",
+            "https://pay.example/\\#x",
+            "https:\\\\pay.example/",
+        ] {
+            assert!(Address::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn warnings() {
+        assert!(Guard::default().warning().is_none());
+        let mut guard = at(CHECKOUT);
+        assert!(guard.warning().is_none());
+        for unknown in ["", "about:blank", "https://pay.example/\u{e9}"] {
+            guard.opened(unknown);
+            assert!(guard.shown().is_none() && guard.payment());
+            let text = guard.warning().unwrap();
+            assert!(text.contains("cannot tell whose page"), "{unknown:?}");
+        }
+        guard.opened(STORE);
+        assert!(guard.warning().is_none());
+    }
+
+    #[test]
+    fn numbers_as_hosts() {
+        for untidy in [
+            "0x7f.1",
+            "0X7F.1:8080",
+            "2130706433",
+            "127.1",
+            "0177.0.0.1",
+            "127.0.0.1.",
+            "example.1",
+            "example.0x1",
+            "256.1.1.1",
+            "[::127.0.0.1]",
+            "[::ffff:127.0.0.1]",
+        ] {
+            let address = format!("https://{untidy}/");
+            assert_eq!(word(&at(STORE).page(&address, true)), "cancel", "{untidy}");
+            let steam = format!("steam://openurl/{address}");
+            let verdict = at(STORE).page(&steam, true);
+            assert_eq!(word(&verdict), "needs steam", "{untidy}");
+        }
+        for good in [
+            "93.184.216.34",
+            "1.example",
+            "0x7f.example",
+            "127.1.example",
+        ] {
+            let verdict = at(STORE).page(&format!("steam://openurl/https://{good}/"), true);
+            assert_eq!(word(&verdict), format!("offer {good}"));
+        }
+    }
+
+    #[test]
     fn long_addresses() {
         let long = |host: &str| format!("https://{host}/{}", "a".repeat(3_000));
         let guard = at(STORE);
@@ -570,6 +667,7 @@ mod tests {
             "http://[::1]:27060/",
             "http://[::]/",
             "http://[::ffff:127.0.0.1]/",
+            "http://[::7f00:1]/",
             "http://user@127.0.0.1/",
         ] {
             assert!(is_this_pc(local), "{local}");
