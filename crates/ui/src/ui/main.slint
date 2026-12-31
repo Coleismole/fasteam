@@ -251,6 +251,14 @@ export component MainWindow inherits Window {
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            Aim.held = event.repeat && (event.text == Key.Return || event.text == Key.Space);
+            reject
+        }
+        capture-key-released(event) => {
+            Aim.held = false;
+            reject
+        }
         key-pressed(event) => {
             if !event.modifiers.control || event.modifiers.alt {
                 return reject;

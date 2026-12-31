@@ -28,6 +28,17 @@ export component Portrait inherits Rectangle {
 
 // What fasteam announces, and the way to change it.
 component OwnState inherits VerticalLayout {
+    // The control that has the focus: the menu, or one of the buttons from 1 on.
+    in-out property <int> inside: -1;
+
+    function focused(control: int, gained: bool) {
+        if gained {
+            inside = control;
+        } else if inside == control {
+            inside = -1;
+        }
+    }
+
     spacing: 8px;
 
     HorizontalLayout {
@@ -46,14 +57,27 @@ component OwnState inherits VerticalLayout {
             choices: ["Online", "Invisible", "Offline"];
             current: Friends.state - 1;
             chosen(index) => { Friends.choose-state(index + 1); }
+            changed has-focus => { focused(0, self.has-focus); }
         }
     }
     if Friends.can-choose && Friends.state == 0: HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        AimedButton { text: "Online"; chosen => { Friends.choose-state(1); } }
-        AimedButton { text: "Invisible"; chosen => { Friends.choose-state(2); } }
-        AimedButton { text: "Offline"; chosen => { Friends.choose-state(3); } }
+        AimedButton {
+            text: "Online";
+            chosen => { Friends.choose-state(1); }
+            changed has-focus => { focused(1, self.has-focus); }
+        }
+        AimedButton {
+            text: "Invisible";
+            chosen => { Friends.choose-state(2); }
+            changed has-focus => { focused(2, self.has-focus); }
+        }
+        AimedButton {
+            text: "Offline";
+            chosen => { Friends.choose-state(3); }
+            changed has-focus => { focused(3, self.has-focus); }
+        }
     }
 }
 
@@ -65,6 +89,16 @@ component FriendRow inherits Rectangle {
     callback clicked();
     callback opened();
     callback menu(x: length, y: length);
+    // The button has got or lost the focus, or it is gone.
+    callback aimed(gained: bool);
+    callback left();
+
+    property <bool> request: friend.request;
+    changed request => {
+        if !request {
+            root.left();
+        }
+    }
 
     height: 48px;
     clip: true;
@@ -75,8 +109,11 @@ component FriendRow inherits Rectangle {
     accessible-item-selectable: true;
     accessible-item-selected: selected;
     accessible-action-default => {
-        Friends.select(index);
-        Friends.open();
+        // Like a click, not on somebody who has just come.
+        Aim.pressed();
+        if Friends.clicked(index) {
+            Friends.open();
+        }
     }
 
     Rectangle {
@@ -155,6 +192,7 @@ component FriendRow inherits Rectangle {
                 text: "Open in web view";
                 accessible-description: friend.label;
                 chosen => { Friends.open-requests(); }
+                changed has-focus => { root.aimed(self.has-focus); }
             }
         }
     }
@@ -170,6 +208,19 @@ component FriendRows inherits ListView {
 
     property <int> last: Friends.rows.length - 1;
     out property <int> page: max(1, floor(self.visible-height / 48px));
+
+    // The row whose button has the focus, or -1.
+    property <int> inside: -1;
+
+    // Without that button no key would work.
+    function leave() {
+        if inside >= 0 {
+            inside = -1;
+            root.clicked();
+        }
+    }
+
+    changed last => { leave(); }
 
     protected function go(row: int) {
         if last >= 0 {
@@ -209,6 +260,7 @@ component FriendRows inherits ListView {
     changed content-y => {
         Friends.scroll-y = self.content-y;
         tell();
+        leave();
     }
 
     for friend[index] in Friends.rows: FriendRow {
@@ -225,6 +277,18 @@ component FriendRows inherits ListView {
             root.clicked();
             if Friends.clicked(index) {
                 root.menu({ x: x, y: self.absolute-position.y - root.absolute-position.y + y });
+            }
+        }
+        aimed(gained) => {
+            if gained {
+                inside = index;
+            } else if inside == index {
+                inside = -1;
+            }
+        }
+        left => {
+            if inside == index {
+                leave();
             }
         }
         opened => {
@@ -336,6 +400,15 @@ export component FriendsPage inherits VerticalLayout {
     }
 
     changed find => { take-focus(); }
+
+    // What stands beside the own state.
+    property <int> choice: !Friends.can-choose ? 0 : Friends.state == 0 ? 1 : 2;
+    changed choice => {
+        if own-state.inside >= 0 {
+            own-state.inside = -1;
+            list.focus();
+        }
+    }
     init => {
         if Friends.find {
             take-focus();
@@ -350,7 +423,7 @@ export component FriendsPage inherits VerticalLayout {
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 12px;
-        OwnState { }
+        own-state := OwnState { }
     }
     HorizontalLayout {
         vertical-stretch: 1;

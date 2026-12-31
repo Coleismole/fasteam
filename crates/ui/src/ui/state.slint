@@ -37,6 +37,8 @@ export global Main {
 // Guards against the second click of a double click, and against a click that was aimed at what
 // stood there a moment ago. Only the mouse has a place, so keys never ask here.
 export global Aim {
+    // Enter or the space key is still down and repeats itself.
+    in-out property <bool> held;
     callback pressed();
     // False if something has moved shortly before the mouse button went down, or since then.
     callback steady() -> bool;
@@ -321,6 +323,8 @@ export global Chat {
     callback composed();
     callback enter(repeat: bool, composing: bool);
     callback send();
+    // Whether nothing of a text would go out.
+    pure callback blank(text: string) -> bool;
     // False if the text is too long and has to go back to what it was.
     callback edited(text: string) -> bool;
 }

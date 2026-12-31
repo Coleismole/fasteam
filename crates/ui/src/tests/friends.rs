@@ -454,6 +454,11 @@ pub fn chat_failed(t: &Test) {
     t.chat(12, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
 }
 
+/// A message that was pushed stands beside the failure.
+pub fn chat_retry(t: &Test) {
+    t.chat(12, 0, vec![line(now() - 60, false, "Are you there?")]);
+}
+
 pub fn store_closed(t: &Test) {
     t.press(Key::Escape);
     t.control("4");
@@ -482,6 +487,10 @@ pub fn store_payment(t: &Test) {
         web: WebState::Payment,
         ..ONLINE
     });
+}
+
+pub fn store_paying(t: &Test) {
+    t.click(&t.button("Community"));
 }
 
 fn failed(t: &Test, web_why: WebWhy) {
@@ -685,6 +694,50 @@ fn a_click_never_hits_who_has_just_come() {
 }
 
 #[test]
+fn a_click_at_the_end_of_a_shorter_list_hits_nobody_else() {
+    let test = start("friends-aim-end");
+    let names: Vec<String> = (1..=60).map(|n| format!("Friend {n:02}")).collect();
+    let rows: Vec<FriendRow> = (1..).zip(&names).map(|(id, n)| friend(id, n)).collect();
+    test.people(&rows);
+    test.press(Key::End);
+    let current = || test.app.window.global::<Friends>().get_current();
+    let row = test.row(56).absolute_position();
+    let place = LogicalPosition::new(row.x + 120.0, row.y + 20.0);
+    test.hurry.set(true);
+    // The last one goes, and all others move down by a row.
+    test.person(&FriendRow {
+        relation: Relation::None,
+        ..rows[59]
+    });
+    for _ in 0..2 {
+        test.mouse(place, PointerEventButton::Left, true);
+        test.mouse(place, PointerEventButton::Left, false);
+        test.settle();
+    }
+    assert_eq!(current(), -1);
+    assert!(!test.chat_open());
+}
+
+#[test]
+fn a_screen_reader_does_not_open_who_has_just_come() {
+    let test = start("friends-aim-reader");
+    test.people(&[friend(1, "Ada"), friend(2, "Bea")]);
+    // A click long ago.
+    test.click(&test.row(1));
+    test.person(&friend(3, "Aaron"));
+    test.hurry.set(true);
+    test.person(&friend(4, "Aaa"));
+    test.row(0).invoke_accessible_default_action();
+    test.settle();
+    assert!(!test.chat_open());
+    test.hurry.set(false);
+    test.settle();
+    test.row(0).invoke_accessible_default_action();
+    test.settle();
+    assert_eq!(test.app.chat_friend(), Some(4));
+}
+
+#[test]
 fn ways_into_a_chat_and_out() {
     let test = start("friends-open");
     test.people(&all_kinds());
@@ -767,6 +820,27 @@ fn the_menu_of_a_row() {
     test.press(Key::DownArrow);
     test.press(Key::Return);
     assert!(test.sent() == [UiMsg::Look(Look::Chat(2))]);
+}
+
+#[test]
+fn a_name_that_nobody_can_see_is_missing() {
+    let test = start("friends-invisible");
+    let names = [
+        "\u{200b}",
+        "\u{3164}",
+        "\u{2800}",
+        "\u{feff}\u{200d}",
+        "\u{ad} \u{e0020}",
+    ];
+    let mut rows: Vec<FriendRow> = (1..).zip(names).map(|(id, n)| friend(id, n)).collect();
+    rows.push(FriendRow {
+        nick: "\u{200b}",
+        ..friend(9, "a\u{200d}b")
+    });
+    test.people(&rows);
+    let mut want = vec!["a\u{200d}b"];
+    want.extend([text::UNKNOWN; 5]);
+    assert_eq!(test.names(), want);
 }
 
 #[test]
@@ -1158,9 +1232,230 @@ fn a_refused_text_stays_with_its_reason() {
     let fox = test.names().iter().position(|n| n == "Marble Fox").unwrap();
     let state = |row| -> String { test.app.people.row_data(row).unwrap().state.into() };
     assert_eq!(state(fox), "Your last message may not have arrived");
+    // Not before the messages are there, and with them the text.
     test.event(Event::Show(Show::Chat(2)));
     test.press(Key::Escape);
+    assert_eq!(state(fox), "Your last message may not have arrived");
+    test.event(Event::Show(Show::Chat(2)));
+    test.chat(
+        2,
+        CHAT_RESET | CHAT_COMPLETE,
+        vec![line(1_000, false, "hello")],
+    );
+    test.press(Key::Escape);
     assert_eq!(state(fox), "Playing Amber Orchard");
+}
+
+#[test]
+fn a_text_from_before_the_history_stands_at_its_end() {
+    let test = start("chat-before");
+    test.people(&all_kinds());
+    test.event(Event::Show(Show::Chat(2)));
+    test.write("early");
+    test.press(Key::Return);
+    assert_eq!(test.texts(), [(1, 2, "early".to_owned())]);
+    // A load that has failed says nothing about the place.
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.said(1, 2, SayWhy::Limited);
+    let history = || (0..50).map(|n| line(1_000 + n, false, "old"));
+    test.chat(2, CHAT_RESET, history().take(30).collect());
+    test.chat(2, CHAT_COMPLETE, history().skip(30).collect());
+    let refused = format!("early | {}", text::said(SayWhy::Limited, 0));
+    assert_eq!(test.lines().len(), 52);
+    assert_eq!(test.lines().last(), Some(&refused));
+    let label = format!("You: early. {}", text::said(SayWhy::Limited, 0));
+    let row = test.find(AccessibleRole::ListItem, &label).unwrap();
+    assert!(row.absolute_position().y < test.size.1 as f32 - 60.0);
+    // What comes later stands below it.
+    test.chat(2, 0, vec![line(5_000, false, "later")]);
+    assert_eq!(test.lines()[51..], [refused, "later".to_owned()]);
+}
+
+#[test]
+fn send_waits_for_the_end_of_a_word() {
+    let test = chatting("chat-ime-send");
+    test.write("ab");
+    assert!(test.enabled_button("Send"));
+    test.compose("\u{b0b4}", false);
+    assert!(!test.enabled_button("Send"));
+    test.click(&test.button("Send"));
+    assert!(test.texts().is_empty(), "sent a part");
+    test.compose("", false);
+    test.compose("\u{b0b4}", true);
+    test.settle();
+    test.click(&test.button("Send"));
+    assert_eq!(test.texts(), [(1, 2, "ab\u{b0b4}".to_owned())]);
+    test.said(1, 2, SayWhy::Sent);
+    // Nothing would go out.
+    test.write("  ");
+    assert!(!test.enabled_button("Send"));
+    test.write("x");
+    assert!(test.enabled_button("Send"));
+}
+
+// ---- keys ----
+
+impl Test {
+    /// Key by key to a button, and a key on it.
+    fn press_after(&self, step: Key, count: usize, key: Key) {
+        (0..count).for_each(|_| self.press(step));
+        self.press(key);
+    }
+
+    /// The keys of `key` while it is held down for a while.
+    fn hold(&self, key: Key) {
+        for _ in 0..5 {
+            let text = key.into();
+            self.screen
+                .dispatch_event(WindowEvent::KeyPressRepeated { text });
+            self.settle();
+        }
+        let text = key.into();
+        self.screen
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    fn push(&self, key: Key) {
+        let text = key.into();
+        self.screen.dispatch_event(WindowEvent::KeyPressed { text });
+        self.settle();
+    }
+}
+
+#[test]
+fn the_keys_work_after_a_choice_of_the_state() {
+    let test = start("focus-choice");
+    let unset = Social {
+        own: Presence::Unset,
+        shown: Shown::Nothing,
+        ..ONLINE
+    };
+    test.social(unset);
+    test.people(&all_kinds());
+    // Notices, web chat, the tabs, and the first choice.
+    test.press_after(Key::Tab, 4, Key::Return);
+    assert!(test.sent() == [UiMsg::Own(Own::State(Presence::Online))]);
+    test.social(ONLINE);
+    let current = || test.app.window.global::<Friends>().get_current();
+    test.press(Key::DownArrow);
+    assert_eq!(current(), 0);
+    // The menu goes away, too.
+    test.press_after(Key::Tab, 4, Key::Tab);
+    test.press(Key::Backtab);
+    test.social(Social { can: 0, ..ONLINE });
+    test.press(Key::DownArrow);
+    assert_eq!(current(), 1);
+    test.control("6");
+    assert_eq!(test.tab(), Tab::About);
+}
+
+#[test]
+fn the_keys_work_after_a_request_is_gone() {
+    let test = start("focus-request");
+    test.people(&all_kinds());
+    test.sent();
+    // The button of the row in sight stands before the list itself.
+    test.press(Key::DownArrow);
+    test.press(Key::Backtab);
+    test.press(Key::Return);
+    let requests = UiMsg::Web {
+        page: WebPage::Requests,
+        id: 0,
+    };
+    assert!(test.sent() == [requests]);
+    test.person(&friend(1, "Quiet Heron"));
+    test.press(Key::End);
+    assert_eq!(test.app.window.global::<Friends>().get_current(), 13);
+    test.control("6");
+    assert_eq!(test.tab(), Tab::About);
+}
+
+#[test]
+fn the_keys_work_after_a_button_of_the_chat() {
+    let test = chatting("focus-chat");
+    let one = |flags| test.chat(2, flags | CHAT_COMPLETE, vec![line(5_000, false, "x")]);
+    one(CHAT_RESET | CHAT_OLDER);
+    test.press_after(Key::Backtab, 2, Key::Return);
+    assert!(test.sent().contains(&UiMsg::Older { friend: 2 }));
+    one(0);
+    test.write("a");
+    assert_eq!(test.field(), "a");
+    test.press(Key::Escape);
+    assert!(!test.chat_open(), "after the older ones");
+
+    test.event(Event::Show(Show::Chat(12)));
+    test.chat(12, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.sent();
+    test.press_after(Key::Backtab, 1, Key::Return);
+    assert!(test.sent() == [UiMsg::Look(Look::Chat(12))]);
+    test.chat(12, CHAT_RESET | CHAT_COMPLETE, Vec::new());
+    test.write("b");
+    assert_eq!(test.field(), "b");
+    test.press(Key::Escape);
+    assert!(!test.chat_open(), "after a second try");
+}
+
+#[test]
+fn the_keys_work_after_a_row_with_a_button_has_scrolled_away() {
+    let test = chatting("focus-copy");
+    test.write("no");
+    test.press(Key::Return);
+    test.said(1, 2, SayWhy::Failed);
+    let many = (0..60).map(|n| line(5_000 + n, false, "x")).collect();
+    test.press(Key::Backtab);
+    *test.clipboard.borrow_mut() = None;
+    test.press(Key::Return);
+    assert_eq!(test.clipboard.borrow().as_deref(), Some("no"));
+    test.chat(2, 0, many);
+    test.write("a");
+    assert_eq!(test.field(), "a");
+}
+
+#[test]
+fn the_keys_work_after_the_web_window_has_closed() {
+    let test = start("focus-front");
+    test.control("4");
+    let web = |web| test.social(Social { web, ..ONLINE });
+    web(WebState::Open);
+    test.sent();
+    // Before the first of the tabs stands the last button of the page.
+    test.press_after(Key::Backtab, 2, Key::Return);
+    assert!(test.sent() == [UiMsg::WebFront]);
+    web(WebState::Closed);
+    test.control("6");
+    assert_eq!(test.tab(), Tab::About);
+}
+
+#[test]
+fn a_held_key_does_not_press_what_comes_under_it() {
+    let test = start("held");
+    test.people(&all_kinds());
+    // Without a field Back has the focus.
+    test.social(Social { can: 0, ..ONLINE });
+    (0..3).for_each(|_| test.press(Key::DownArrow));
+    test.push(Key::Return);
+    test.hold(Key::Return);
+    assert!(test.chat_open(), "closed by the key that has opened it");
+    test.press(Key::Return);
+    assert!(!test.chat_open());
+
+    // The tab Store, and its first button.
+    test.press_after(Key::Tab, 3, Key::RightArrow);
+    test.press(Key::RightArrow);
+    test.sent();
+    test.push(Key::Return);
+    assert_eq!(test.tab(), Tab::Store);
+    test.hold(Key::Return);
+    let pages = || {
+        let sent = test.sent().into_iter();
+        sent.filter(|m| matches!(m, UiMsg::Web { .. })).count()
+    };
+    assert_eq!(pages(), 0);
+    for key in [Key::Return, Key::Space] {
+        test.push(key);
+        test.hold(key);
+        assert_eq!(pages(), 1);
+    }
 }
 
 // ---- reading ----
@@ -1333,7 +1628,198 @@ fn a_new_line_is_said_aloud_and_a_new_state_is_not() {
     assert_eq!(said(), "Marble Fox: news");
 }
 
+#[test]
+fn every_new_line_is_said_aloud() {
+    let test = chatting("chat-aloud-all");
+    let said = || test.app.window.global::<Chat>().get_said();
+    test.chat(
+        2,
+        0,
+        vec![line(5_000, false, "one"), line(5_001, false, "two")],
+    );
+    assert_eq!(said(), "Marble Fox: one\ntwo");
+    test.chat(2, 0, vec![line(5_002, false, "ok")]);
+    let first = said();
+    test.chat(2, 0, vec![line(5_003, false, "ok")]);
+    assert_ne!(said(), first, "a screen reader sees no change");
+    assert_eq!(said().trim(), first.trim());
+}
+
+#[test]
+fn a_name_that_comes_later_stands_in_the_lines() {
+    let test = start("chat-name");
+    test.event(Event::Show(Show::Chat(2)));
+    test.chat(
+        2,
+        CHAT_RESET | CHAT_COMPLETE,
+        vec![line(1_000, false, "hello")],
+    );
+    assert!(test.has_label(AccessibleRole::ListItem, "Unknown, 00:16: hello"));
+    test.people(&all_kinds());
+    assert!(test.has_label(AccessibleRole::ListItem, "Marble Fox, 00:16: hello"));
+}
+
+#[test]
+fn today_ends_at_midnight() {
+    let test = chatting("chat-midnight");
+    test.chat(2, 0, vec![line(now(), false, "x")]);
+    let today = i64::from(now()) / 86_400;
+    let has = |label| test.has_label(AccessibleRole::ListItem, label);
+    assert!(has("Today"));
+    // As it was drawn a day ago, when this was not today.
+    test.app.lines.set_today(today - 1);
+    test.settle();
+    assert!(!has("Today"));
+    test.write("a");
+    assert!(has("Today"));
+}
+
+#[test]
+fn a_failed_history_stays_failed_beside_other_lines() {
+    let test = start("chat-failed-line");
+    test.people(&all_kinds());
+    // Also without a field.
+    for social in [ONLINE, Social { can: 0, ..ONLINE }] {
+        test.social(social);
+        test.event(Event::Show(Show::Chat(2)));
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+        test.chat(2, 0, vec![line(5_000, false, "pushed")]);
+        assert!(test.has_text(text::CHAT_FAILED));
+        test.sent();
+        test.click(&test.button("Try again"));
+        assert!(test.sent().contains(&UiMsg::Look(Look::Chat(2))));
+        assert!(!test.has_text(text::CHAT_FAILED));
+        let history = vec![line(4_000, false, "x"), line(5_000, false, "pushed")];
+        test.chat(2, CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE, history);
+        assert!(test.find(AccessibleRole::Button, "Try again").is_none());
+        test.click(&test.button("Load earlier messages"));
+        test.chat(2, CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+        assert!(test.has_text(text::CHAT_FAILED));
+        assert!(test.find(AccessibleRole::Button, "Try again").is_none());
+        test.press(Key::Escape);
+    }
+}
+
+#[test]
+fn a_reload_keeps_the_place() {
+    let test = chatting("chat-place");
+    let lines = |to: u32| (0..to).map(|n| line(60_000 + n * 60, false, &format!("line {n}")));
+    let load = |to: u32| {
+        test.chat(2, CHAT_RESET, lines(to).take(30).collect());
+        test.chat(2, CHAT_COMPLETE, lines(to).skip(30).collect());
+    };
+    load(60);
+    (0..2).for_each(|_| test.press(Key::PageUp));
+    let place = || {
+        let items = test.with_role(AccessibleRole::ListItem).into_iter();
+        let mut items = items.filter(|i| i.accessible_label().unwrap().ends_with(": line 30"));
+        items.next().map(|i| i.absolute_position().y)
+    };
+    let before = place();
+    assert!(before.is_some());
+    load(62);
+    assert_eq!(place(), before);
+    // Another beginning has no such place.
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines(62).skip(5).collect());
+    assert!(test.app.window.global::<Chat>().get_at_end());
+}
+
 // ---- what counts as seen ----
+
+impl Test {
+    fn seen(&self) -> usize {
+        let sent = self.sent().into_iter();
+        sent.filter(|m| matches!(m, UiMsg::Seen { .. })).count()
+    }
+
+    fn connection(&self, there: bool) {
+        self.ready(if there { Logon::In } else { Logon::Connecting });
+        self.stage(if there { Stage::In } else { Stage::Connecting });
+    }
+}
+
+#[test]
+fn a_reconnect_without_a_library_reads_nothing() {
+    let test = Test::new("seen-no-library");
+    test.connection(true);
+    test.social(ONLINE);
+    test.unread(&[]);
+    test.people(&all_kinds());
+    test.event(Event::Show(Show::Chat(2)));
+    let load = |time| {
+        let lines = vec![line(time, false, "x")];
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines);
+    };
+    load(1_000);
+    test.sent();
+    test.connection(false);
+    test.connection(true);
+    test.unread(&[(2, 1)]);
+    load(5_000);
+    assert_eq!(test.seen(), 0, "nobody was there");
+    test.write("a");
+    assert_eq!(test.seen(), 1);
+}
+
+#[test]
+fn an_opened_chat_is_not_new_for_ever() {
+    let test = chatting("seen-later");
+    let load = |time| {
+        test.unread(&[(2, 1)]);
+        let lines = vec![line(time, false, "x")];
+        test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines);
+    };
+    for (wait, seen) in [(3_600, 0), (5, 1)] {
+        test.press(Key::Escape);
+        test.unread(&[]);
+        test.connection(false);
+        test.event(Event::Show(Show::Chat(2)));
+        mock_elapsed_time(Duration::from_secs(wait));
+        test.connection(true);
+        load(5_000);
+        assert_eq!(test.seen(), seen, "after {wait} s");
+        test.write("a");
+        assert_eq!(test.seen(), 1 - seen);
+    }
+    // The connection is lost while the messages are on their way.
+    test.press(Key::Escape);
+    test.event(Event::Show(Show::Chat(2)));
+    test.connection(false);
+    test.connection(true);
+    load(6_000);
+    assert_eq!(test.seen(), 0);
+}
+
+#[test]
+fn an_opened_chat_does_not_wait_for_the_counts() {
+    let test = Test::new("seen-no-counts");
+    test.library(variety());
+    test.social(ONLINE);
+    test.people(&all_kinds());
+    test.event(Event::Show(Show::Chat(2)));
+    let lines = vec![line(1_000, false, "x")];
+    test.chat(2, CHAT_RESET | CHAT_COMPLETE, lines);
+    assert_eq!(test.seen(), 1, "opened by the user");
+    test.chat(2, 0, vec![line(5_000, false, "later")]);
+    test.unread(&[(2, 1)]);
+    assert_eq!(test.seen(), 0, "nobody was there");
+    test.write("a");
+    assert_eq!(test.seen(), 1);
+}
+
+#[test]
+fn older_messages_that_fail_do_not_keep_new_ones_unread() {
+    let test = chatting("seen-older");
+    let lines = vec![line(1_000, false, "x")];
+    test.chat(2, CHAT_RESET | CHAT_OLDER | CHAT_COMPLETE, lines);
+    test.click(&test.button("Load earlier messages"));
+    test.chat(2, CHAT_COMPLETE | CHAT_FAILED, Vec::new());
+    test.chat(2, 0, vec![line(5_000, false, "new")]);
+    test.unread(&[(2, 1)]);
+    assert_eq!(test.seen(), 0);
+    test.write("a");
+    assert_eq!(test.seen(), 1);
+}
 
 #[test]
 fn seen_needs_the_user() {
@@ -1533,6 +2019,19 @@ fn every_door_opens_its_page() {
         .find(AccessibleRole::Button, "Bring to front")
         .is_none());
 
+    // The host only shows that page then, and here stands why.
+    let why = text::denied(Denial::Payment);
+    assert!(!test.has_text(why));
+    test.click(&test.button("Community"));
+    assert!(test.sent() == web(WebPage::Community, 0));
+    assert!(test.has_text(why));
+    test.social(ONLINE);
+    assert!(!test.has_text(why), "it is closed");
+    test.social(Social {
+        web: WebState::Payment,
+        ..ONLINE
+    });
+
     // From the web window: the page of a game, and nothing starts by itself.
     test.event(Event::Show(Show::Game(3)));
     assert_eq!(test.tab(), Tab::Games);
@@ -1540,6 +2039,7 @@ fn every_door_opens_its_page() {
     assert!(test.sent() == [UiMsg::Watch(fasteam_ipc::Watch::App(3))]);
     test.click(&test.button("Store page"));
     assert!(test.sent() == web(WebPage::StoreApp, 3));
+    assert!(test.has_text(why));
     test.click(&test.button("Workshop"));
     assert!(test.sent() == web(WebPage::Workshop, 3));
     // Of a game that he does not have.
@@ -1547,6 +2047,22 @@ fn every_door_opens_its_page() {
     assert!(test.find(AccessibleRole::Button, "Store page").is_none());
     test.event(Event::Show(Show::Friends));
     assert_eq!(test.tab(), Tab::Friends);
+}
+
+#[test]
+fn the_last_page_is_forgotten_with_the_user() {
+    let test = start("store-next-user");
+    test.control("4");
+    test.sent();
+    test.hurry.set(true);
+    let click = || {
+        test.button("Store").invoke_accessible_default_action();
+        let sent = test.sent().into_iter();
+        sent.filter(|m| matches!(m, UiMsg::Web { .. })).count()
+    };
+    assert_eq!((click(), click()), (1, 0));
+    test.stage(Stage::Out);
+    assert_eq!(click(), 1);
 }
 
 #[test]

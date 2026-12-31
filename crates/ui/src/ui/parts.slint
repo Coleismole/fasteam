@@ -40,9 +40,10 @@ export component AimedButton inherits Button {
             Aim.pressed();
         }
     }
-    // A key or a screen reader clicks without pressing.
+    // A key or a screen reader clicks without pressing. The key may have been meant for what stood
+    // here before.
     clicked => {
-        if !self.pressed || Aim.steady() {
+        if self.pressed ? Aim.steady() : !Aim.held {
             root.chosen();
         }
     }
@@ -163,6 +164,7 @@ export component PickBox inherits Rectangle {
     // The one that counts, from 0 on. Only `chosen` can lead to another one.
     in property <int> current;
     callback chosen(index: int);
+    out property <bool> has-focus: button.has-focus;
 
     property <string> value: root.current >= 0 && root.current < root.choices.length
         ? root.choices[root.current] : "";
