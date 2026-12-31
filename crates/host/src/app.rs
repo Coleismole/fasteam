@@ -488,8 +488,8 @@ impl App {
             web_link::WM_WEB => match w {
                 web_link::MESSAGE => self.web_messages(),
                 web_link::CLEANED => {
-                    self.web.cleaned(self.keep_web());
-                    self.web_changed();
+                    let opened = self.web.cleaned(self.keep_web());
+                    self.web_opened(opened);
                 }
                 _ => {}
             },
@@ -911,7 +911,12 @@ impl App {
 
     fn open_web(&mut self, page: Page, id: u32) {
         let opened = self.web.open(page, id, self.keep_web());
-        if opened && page == Page::News {
+        self.web_opened(opened.then_some(page));
+    }
+
+    /// `page`: what the web program was given just now.
+    fn web_opened(&mut self, page: Option<Page>) {
+        if page == Some(Page::News) {
             self.shared.social(|desk| desk.change(|s| s.news = false));
         }
         self.web_changed();

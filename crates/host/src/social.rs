@@ -250,6 +250,11 @@ impl SocialDesk {
         true
     }
 
+    /// For a window that has dropped its counts.
+    pub fn repeat_unread(&mut self) {
+        self.post(HostMsg::Unread(self.unread.clone()));
+    }
+
     pub fn has_unread(&self) -> bool {
         !self.unread.is_empty()
     }
@@ -822,6 +827,8 @@ impl Target {
 // --- The friends list ---
 
 const LIST_PAUSE: Duration = Duration::from_secs(2);
+/// Between two hand-overs of single rows. Each one wakes three threads and the window.
+const CHANGES_PAUSE: Duration = Duration::from_secs(2);
 const COUNT_PAUSE: Duration = Duration::from_secs(10);
 const LIST_PATIENCE: Duration = Duration::from_secs(30);
 /// Above this many changes the whole list is cheaper.
@@ -837,6 +844,8 @@ pub struct ListPlan {
     patience: Option<Instant>,
     last: Option<Instant>,
     changed: Vec<u32>,
+    /// When rows were last handed over.
+    handed: Option<Instant>,
 }
 
 impl ListPlan {
@@ -899,12 +908,14 @@ impl ListPlan {
         self.watched && self.patience.take().is_some()
     }
 
-    /// Rows to read. None while the whole list is about to be read.
-    pub fn take_changed(&mut self) -> Vec<u32> {
-        match self.due {
-            Some(_) => Vec::new(),
-            None => take(&mut self.changed),
+    /// Rows to read. None while the whole list is about to be read, or soon after the last ones.
+    pub fn take_changed(&mut self, now: Instant) -> Vec<u32> {
+        let rested = self.handed.is_none_or(|at| at + CHANGES_PAUSE <= now);
+        if self.due.is_some() || self.changed.is_empty() || !rested {
+            return Vec::new();
         }
+        self.handed = Some(now);
+        take(&mut self.changed)
     }
 }
 
@@ -1398,7 +1409,7 @@ mod tests {
         plan.row_changed(1, now);
         plan.all_changed(false, now);
         assert!(
-            !plan.is_due(now) && plan.take_changed().is_empty(),
+            !plan.is_due(now) && plan.take_changed(now).is_empty(),
             "nobody looks"
         );
         plan.look(now);
@@ -1407,15 +1418,16 @@ mod tests {
         for id in [1, 2, 1] {
             plan.row_changed(id, now);
         }
-        assert_eq!(plan.take_changed(), [1, 2]);
+        assert_eq!(plan.take_changed(now), [1, 2], "the first ones at once");
         for id in 0..32 {
             plan.row_changed(id, now);
         }
-        assert_eq!(plan.take_changed().len(), 32);
+        assert!(plan.take_changed(now + SECOND).is_empty(), "too soon");
+        assert_eq!(plan.take_changed(now + 2 * SECOND).len(), 32);
         for id in 0..33 {
             plan.row_changed(id, now);
         }
-        assert!(plan.take_changed().is_empty());
+        assert!(plan.take_changed(now + 9 * SECOND).is_empty());
         assert!(!plan.is_due(now + SECOND) && plan.is_due(now + 2 * SECOND));
 
         // Only to count requests.

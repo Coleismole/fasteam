@@ -30,6 +30,8 @@ const CHAT_MS: u32 = 250;
 const SLICE: Duration = Duration::from_millis(8);
 /// Until we give up the link for this sign-in, or a history for which there is none.
 const LINK_LIMIT: Duration = Duration::from_secs(10);
+/// Between two histories that are loaded because messages were lost.
+const RELOAD_PAUSE: Duration = Duration::from_secs(2);
 /// A text must not go out long after the key was pressed.
 const SAY_AGE: Duration = Duration::from_secs(10);
 /// How long a Quit or a sign-out waits for the fate of a text.
@@ -101,6 +103,9 @@ pub struct Friends {
     /// Since when the first page of the chat waits to be asked for.
     history_due: Option<Instant>,
     older_due: bool,
+    /// One of the lines of the chat may be missing.
+    reload_due: bool,
+    reloaded: Option<Instant>,
     sessions_due: bool,
     requests: Vec<Request>,
 }
@@ -131,6 +136,8 @@ impl Friends {
             chat: None,
             history_due: None,
             older_due: false,
+            reload_due: false,
+            reloaded: None,
             sessions_due: false,
             requests: Vec::new(),
         }
@@ -144,6 +151,11 @@ impl Friends {
     fn has_history(&self) -> bool {
         let history = |request: &Request| matches!(request.what, What::History { .. });
         self.requests.iter().any(history)
+    }
+
+    fn has_sessions(&self) -> bool {
+        let sessions = |request: &Request| matches!(request.what, What::Sessions);
+        self.requests.iter().any(sessions)
     }
 
     /// After every step of the core.
@@ -167,6 +179,7 @@ impl Friends {
         self.chat = None;
         self.history_due = None;
         self.older_due = false;
+        self.reload_due = false;
     }
 }
 
@@ -283,6 +296,11 @@ impl CoreThread {
         if self.friends.was_in && !is_in {
             self.end_social_sign_in();
         }
+        if is_in && !self.friends.was_in {
+            // The window has dropped its counts with the last sign-in.
+            lock(&self.shared.social).repeat_unread();
+            self.post(SOCIAL_CHANGED);
+        }
         self.friends.was_in = is_in;
     }
 
@@ -332,9 +350,10 @@ impl CoreThread {
         }
         self.ask_for_chats(core, now)?;
         self.follow_requests(core)?;
-        self.hear_pushes(core)?;
         if is_on {
-            self.read_changed(core)?;
+            // Not while we stop: what comes then would be left for the next account.
+            self.hear_pushes(core, now)?;
+            self.read_changed(core, now)?;
             self.announce_state(core, now)?;
         }
         if self.friends.link == LinkState::Ready && self.is_free_for(READ) {
@@ -372,7 +391,7 @@ impl CoreThread {
         now: Instant,
     ) -> Result<(), CoreError> {
         match order {
-            Order::Look(look) => self.look(look, window, now),
+            Order::Look(look) => self.look(core, look, window, now),
             Order::State(state) => self.choose(state),
             Order::Say {
                 request,
@@ -404,7 +423,9 @@ impl CoreThread {
         Ok(())
     }
 
-    fn look(&mut self, look: Look, window: u32, now: Instant) {
+    fn look(&mut self, core: &mut dyn Core, look: Look, window: u32, now: Instant) {
+        // Its answer must not fill another chat.
+        self.forget_history(core);
         let friends = &mut self.friends;
         friends.reading = None;
         friends.close_chat();
@@ -583,11 +604,11 @@ impl CoreThread {
         first
     }
 
-    fn read_changed(&mut self, core: &mut dyn Core) -> Result<(), CoreError> {
+    fn read_changed(&mut self, core: &mut dyn Core, now: Instant) -> Result<(), CoreError> {
         if self.friends.reading.is_some() {
             return Ok(());
         }
-        let changed = self.friends.plan.take_changed();
+        let changed = self.friends.plan.take_changed(now);
         if changed.is_empty() || !self.begins_with(LIST) {
             return Ok(());
         }
@@ -606,7 +627,9 @@ impl CoreThread {
 
     fn ask_for_chats(&mut self, core: &mut dyn Core, now: Instant) -> Result<(), CoreError> {
         let ready = self.is_online() && self.friends.link == LinkState::Ready;
-        if ready && self.friends.sessions_due && self.begins_with(SESSIONS) {
+        // The core has room for a few requests only, and a text needs some of it.
+        let due = self.friends.sessions_due && !self.friends.has_sessions();
+        if ready && due && self.begins_with(SESSIONS) {
             if let Some(ticket) = core.ask(Ask::Sessions)? {
                 self.friends.sessions_due = false;
                 self.friends.counts.asked();
@@ -712,7 +735,10 @@ impl CoreThread {
             failed(code);
         }
         match (request.what, reply) {
-            (What::Sessions, Reply::Sessions(sessions)) => self.friends.counts.answered(&sessions),
+            // Not for an account that is leaving.
+            (What::Sessions, Reply::Sessions(sessions)) if self.friends.was_in => {
+                self.friends.counts.answered(&sessions);
+            }
             (What::Sessions, _) => {}
             (What::History { older }, Reply::History { lines, more }) => {
                 let Some(chat) = &mut self.friends.chat else {
@@ -814,7 +840,7 @@ impl CoreThread {
 
     // --- What the server sends by itself ---
 
-    fn hear_pushes(&mut self, core: &mut dyn Core) -> Result<(), CoreError> {
+    fn hear_pushes(&mut self, core: &mut dyn Core, now: Instant) -> Result<(), CoreError> {
         if self.friends.link != LinkState::Ready {
             return Ok(());
         }
@@ -850,10 +876,16 @@ impl CoreThread {
         if gap {
             log!(Warn, "social.gap");
             self.friends.sessions_due = true;
-            // One of its lines may be missing.
-            if let Some(chat) = &mut self.friends.chat {
+            self.friends.reload_due = self.friends.chat.is_some();
+        }
+        let friends = &mut self.friends;
+        let rested = friends.reloaded.is_none_or(|at| at + RELOAD_PAUSE <= now);
+        if friends.reload_due && rested {
+            friends.reload_due = false;
+            friends.reloaded = Some(now);
+            if let Some(chat) = &mut friends.chat {
                 chat.reload();
-                self.friends.history_due = Some(Instant::now());
+                friends.history_due = Some(now);
             }
         }
         Ok(())
@@ -1241,5 +1273,167 @@ mod tests {
         rig.thread.end_social(&mut rig.core, true);
         assert!(rig.thread.shared.settings().own == Presence::Offline);
         assert!(rig.core.states == [Shown::Invisible, Shown::Offline]);
+    }
+
+    fn message(friend: u32) -> Push {
+        let text = Secret::from_vec(b"x".to_vec());
+        Push::Message {
+            friend,
+            line: line(text),
+            quiet: false,
+        }
+    }
+
+    fn line(text: Secret) -> Line {
+        Line {
+            time: 100,
+            ordinal: 0,
+            from_me: false,
+            kind: LineKind::Text,
+            goes_on: false,
+            text,
+        }
+    }
+
+    /// Numbers of the open requests of this kind.
+    fn open(rig: &Rig, kind: fn(&Ask) -> bool) -> Vec<u64> {
+        let open = rig.core.open.iter().filter(|(_, ask)| kind(ask));
+        open.map(|(id, _)| *id).collect()
+    }
+
+    fn is_history(ask: &Ask) -> bool {
+        matches!(ask, Ask::History { .. })
+    }
+
+    fn is_sessions(ask: &Ask) -> bool {
+        matches!(ask, Ask::Sessions)
+    }
+
+    fn has_news(rig: &Rig) -> bool {
+        let mut news = false;
+        rig.thread.shared.social(|desk| {
+            desk.change(|s| news = s.news);
+        });
+        news
+    }
+
+    #[test]
+    fn what_comes_during_a_sign_out_is_not_kept() {
+        let mut rig = rig("late", Presence::Invisible);
+        rig.core.gives_tickets = true;
+        rig.tick(vec![]);
+        put(&mut rig, say(Instant::now()));
+        rig.tick(vec![]);
+        rig.thread.bits |= SIGN_OUT;
+        rig.tick(vec![]);
+        assert!(matches!(rig.thread.phase, Phase::Stopping { .. }));
+        rig.core.pushed = vec![message(77), Push::News];
+        let sessions = open(&rig, is_sessions)[0];
+        let unread = vec![fasteam_core::Session {
+            friend: 78,
+            unread: 2,
+        }];
+        rig.core.replies.push((sessions, Reply::Sessions(unread)));
+        let text = open(&rig, |ask| matches!(ask, Ask::Say { .. }))[0];
+        rig.tick(vec![CoreEvent::News]);
+        // The fate of the text is still learnt.
+        let sent = Reply::Said {
+            time: 1,
+            ordinal: 0,
+            text: None,
+        };
+        rig.core.replies.push((text, sent));
+        rig.tick(vec![]);
+        assert_eq!(fate(&rig), Some(SayWhy::Sent as u8));
+        rig.tick(vec![]);
+        rig.tick(vec![CoreEvent::Logon(Logon::Out)]);
+        rig.tick(vec![]);
+        assert!(matches!(rig.thread.phase, Phase::Idle));
+        assert_eq!(rig.thread.friends.counts.list(), []);
+        assert!(!rig.thread.shared.social(|desk| desk.has_unread()));
+        assert!(!has_news(&rig) && rig.thread.shared.take_notice().is_none());
+    }
+
+    #[test]
+    fn a_choice_that_waits_is_not_stored_for_the_next_account() {
+        let mut rig = rig("forgotten-choice", Presence::Invisible);
+        put(&mut rig, Order::State(Presence::Online));
+        rig.tick(vec![CoreEvent::ConnectFailed {
+            result: 27,
+            retrying: Some(false),
+        }]);
+        assert!(!rig.thread.shared.auth().is_in());
+        assert!(rig.thread.shared.settings().own == Presence::Unset);
+        assert!(rig.thread.friends.own.choice() == Presence::Unset);
+    }
+
+    #[test]
+    fn gaps_do_not_use_up_the_requests() {
+        let mut rig = rig("gaps", Presence::Invisible);
+        rig.core.gives_tickets = true;
+        put(&mut rig, Order::Look(Look::Chat(5)));
+        rig.tick(vec![]);
+        let gap = |rig: &mut Rig| {
+            rig.core.pushed.push(Push::Gap);
+            rig.tick(vec![]);
+            rig.tick(vec![]);
+            let histories = open(rig, is_history);
+            assert_eq!((open(rig, is_sessions).len(), histories.len()), (1, 1));
+            histories[0]
+        };
+        let first = gap(&mut rig);
+        for _ in 0..8 {
+            assert_eq!(gap(&mut rig), first, "it has time to be answered");
+        }
+        // The last gap is not forgotten.
+        let sessions = open(&rig, is_sessions)[0];
+        rig.core
+            .replies
+            .push((sessions, Reply::Sessions(Vec::new())));
+        rig.thread.friends.reloaded = Instant::now().checked_sub(RELOAD_PAUSE);
+        for _ in 0..3 {
+            rig.tick(vec![]);
+        }
+        assert!(open(&rig, is_history)[0] > first && open(&rig, is_sessions)[0] > sessions);
+    }
+
+    #[test]
+    fn an_old_history_never_fills_another_chat() {
+        let mut rig = rig("other-chat", Presence::Invisible);
+        rig.core.gives_tickets = true;
+        put(&mut rig, Order::Look(Look::Chat(5)));
+        rig.tick(vec![]);
+        let old = open(&rig, is_history)[0];
+        // Now it cannot be asked for, and the answer to the last one is there.
+        rig.thread.friends.link = LinkState::Off;
+        let lines = vec![line(Secret::from_vec(b"x".to_vec()))];
+        rig.core
+            .replies
+            .push((old, Reply::History { lines, more: false }));
+        put(&mut rig, Order::Look(Look::Chat(6)));
+        rig.tick(vec![]);
+        let chat = rig.thread.friends.chat.as_ref().unwrap();
+        assert!(chat.friend == 6 && !chat.loaded);
+    }
+
+    #[test]
+    fn a_new_sign_in_repeats_the_counts() {
+        let mut rig = rig("repeat", Presence::Unset);
+        let shared = rig.thread.shared;
+        let unread = || {
+            let out = shared.fetch_social(shared.social(|desk| desk.window()));
+            let is = |item: &&crate::social::Out| matches!(item, crate::social::Out::Msg(HostMsg::Unread(list)) if list.is_empty());
+            out.iter().filter(is).count()
+        };
+        unread();
+        rig.tick(vec![]);
+        assert_eq!(unread(), 0);
+        rig.thread
+            .set_auth(CoreAuth::Out(fasteam_ipc::Note::None, 0));
+        rig.thread.work_on_social(&mut rig.core);
+        unread();
+        rig.tick(vec![]);
+        assert!(shared.auth().is_in());
+        assert_eq!(unread(), 1, "empty and unchanged");
     }
 }

@@ -295,7 +295,7 @@ impl WebLink {
         }
     }
 
-    /// Whether the page was asked for. A payment page is never replaced: then the window only
+    /// Whether the program was given this page, or was started for it. A payment page is never replaced: then the window only
     /// comes to the front.
     pub fn open(&mut self, page: Page, id: u32, keep: bool) -> bool {
         if self.is_payment() {
@@ -304,30 +304,32 @@ impl WebLink {
         }
         if let Some(view) = &mut self.view {
             view.page = (page, id);
-            if view.greeted {
-                view.send(ToWeb::Open { page, id });
-                self.bring_front(keep);
+            if !view.greeted {
+                return true;
             }
-            return true;
+            let sent = view.send(ToWeb::Open { page, id });
+            self.bring_front(keep);
+            return sent;
         }
         self.clean(keep);
         if self.ending.is_some() {
             self.next = Some((page, id));
             self.state = (WebState::Starting, WebWhy::None);
-            return true;
+            return false;
         }
         match self.start(page, id, keep) {
             Ok(view) => {
                 self.view = Some(view);
                 self.state = (WebState::Starting, WebWhy::None);
+                true
             }
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0) as u32;
                 log!(Error, "web.start_failed", code = Os(code));
                 self.set_failed(WebWhy::Create);
+                false
             }
         }
-        true
     }
 
     /// Loads nothing. Without a window that has said hello there is nothing to do.
@@ -510,25 +512,24 @@ impl WebLink {
         }
     }
 
-    /// After `CLEANED`.
-    pub fn cleaned(&mut self, keep: bool) {
-        let Some(ending) = self.ending.take() else {
-            return;
-        };
+    /// After `CLEANED`. Returns the page of a click that has waited for it, if it was opened.
+    pub fn cleaned(&mut self, keep: bool) -> Option<Page> {
+        let ending = self.ending.take()?;
         // Posting the message was the last thing it did.
         self.leftover = !ending.thread.join().unwrap_or(false);
         drop(ending.job);
         if self.leftover {
             self.next = None;
-            return self.set_failed(WebWhy::Disk);
+            self.set_failed(WebWhy::Disk);
+            return None;
         }
         // The user may have changed his mind about the kept folder meanwhile.
         self.clean(keep);
-        if self.ending.is_none() {
-            if let Some((page, id)) = self.next.take() {
-                self.open(page, id, keep);
-            }
+        if self.ending.is_some() {
+            return None;
         }
+        let (page, id) = self.next.take()?;
+        self.open(page, id, keep).then_some(page)
     }
 
     // --- The end of this process ---

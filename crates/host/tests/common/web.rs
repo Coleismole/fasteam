@@ -5,15 +5,17 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use fasteam_ipc::{
     read_to_web, write_from_web, FromWeb, Page, Show, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
 
 use super::window::wire;
-use super::{wait_for, Mock, Proc, LONG};
+use super::{close_window, wait_for, Mock, Proc, LONG};
 
 pub const EXE_NAME: &str = "fasteam-web.exe";
 
@@ -176,6 +178,24 @@ pub fn wait_web(mock: &Mock) -> Web {
 pub fn forget_web(mock: &Mock) {
     for end in ["pid", "seen", "child", "do"] {
         let _ = fs::remove_file(file(&mock.instance(), end));
+    }
+}
+
+/// Closes the window of the real program, as the user does it.
+#[track_caller]
+pub fn close_real_view(mock: &Mock) {
+    let class: Vec<u16> = "fasteam.web\0".encode_utf16().collect();
+    let end = format!("--instance={}", mock.instance());
+    let mut hwnd = null_mut();
+    loop {
+        hwnd = unsafe { FindWindowExW(null_mut(), hwnd, class.as_ptr(), null()) };
+        assert!(!hwnd.is_null(), "no window of the web program");
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // Other tests may run at the same time.
+        if Proc::open(pid).is_some_and(|proc| proc.command_line().contains(&end)) {
+            return close_window(hwnd);
+        }
     }
 }
 

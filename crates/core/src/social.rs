@@ -110,7 +110,9 @@ pub enum Push {
 }
 
 /// One open request. Give it back with `Core::answer` or `Core::forget`.
-pub struct Ticket(pub(crate) u64);
+///
+/// The number is of use only for tests with a core of their own.
+pub struct Ticket(pub u64);
 
 // Slots of the engine, in the form of the three getters in real.rs.
 pub(crate) const GET_FRIENDS_IFACE: usize = 13;

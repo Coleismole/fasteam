@@ -432,8 +432,15 @@ impl Mock {
 
     /// Returns of the waits of `fs-core`.
     pub fn core_wakes(&self) -> u32 {
-        self.send(message(control::MSG_QUERY), control::QUERY_WAKES)
-            .expect("answer") as u32
+        self.wakes().1
+    }
+
+    /// The same of `fs-main` and `fs-core`.
+    pub fn wakes(&self) -> (u32, u32) {
+        let both = self
+            .send(message(control::MSG_QUERY), control::QUERY_WAKES)
+            .expect("answer");
+        ((both >> 32) as u32, both as u32)
     }
 
     #[track_caller]

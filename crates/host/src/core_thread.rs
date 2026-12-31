@@ -1083,6 +1083,10 @@ impl CoreThread {
         self.phase = Phase::Idle;
         self.drop_content();
         self.stop(core);
+        if matches!(auth, CoreAuth::Out(..)) {
+            // Or a choice that still waits would be stored for the next account.
+            self.set_auth(auth.clone());
+        }
         self.end_social(core, false);
         if self.logon() != Logon::Out {
             let _ = core.begin_log_off();
@@ -1515,7 +1519,7 @@ impl CoreThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Ticket};
+    use fasteam_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Reply, Ticket};
     use fasteam_ipc::{FriendRow, Mood, Relation, Row, Shown, SocialReach, Trust};
     use std::path::PathBuf;
 
@@ -1547,6 +1551,12 @@ mod tests {
         pub link: Result<(), CoreError>,
         pub texts: u32,
         pub states: Vec<Shown>,
+        /// Requests stay open until there is a reply.
+        pub gives_tickets: bool,
+        tickets: u64,
+        pub open: Vec<(u64, Ask)>,
+        pub replies: Vec<(u64, Reply)>,
+        pub pushed: Vec<Push>,
         #[cfg(feature = "attended")]
         pub test_app: Option<u32>,
     }
@@ -1573,6 +1583,11 @@ mod tests {
                 link: Ok(()),
                 texts: 0,
                 states: Vec::new(),
+                gives_tickets: false,
+                tickets: 0,
+                open: Vec::new(),
+                replies: Vec::new(),
+                pushed: Vec::new(),
                 #[cfg(feature = "attended")]
                 test_app: None,
             }
@@ -1691,13 +1706,31 @@ mod tests {
         }
         fn ask(&mut self, ask: Ask) -> Result<Option<Ticket>, CoreError> {
             self.texts += u32::from(matches!(ask, Ask::Say { .. }));
-            // Without a ticket nothing was sent, as far as the host can know.
-            self.link.map(|()| None)
+            self.link?;
+            if !self.gives_tickets {
+                // Nothing was sent, as far as the host can know.
+                return Ok(None);
+            }
+            self.tickets += 1;
+            self.open.push((self.tickets, ask));
+            Ok(Some(Ticket(self.tickets)))
+        }
+        fn answer(&mut self, ticket: &Ticket) -> Result<Option<Reply>, CoreError> {
+            let at = self.replies.iter().position(|(id, _)| *id == ticket.0);
+            let reply = at.map(|at| self.replies.remove(at).1);
+            if reply.is_some() {
+                self.open.retain(|(id, _)| *id != ticket.0);
+            }
+            Ok(reply)
+        }
+        fn forget(&mut self, ticket: Ticket) {
+            self.open.retain(|(id, _)| *id != ticket.0);
         }
         fn mark_read(&mut self, _: u32, _: u32) -> Result<(), CoreError> {
             Ok(())
         }
-        fn pushes(&mut self, _: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
+        fn pushes(&mut self, on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
+            self.pushed.drain(..).for_each(on);
             Ok(())
         }
         fn close(self: Box<Self>) -> CloseReport {

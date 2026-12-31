@@ -285,7 +285,13 @@ pub fn row_state(job: &Entry) -> Option<&'static str> {
 
 /// What fasteam announces about its user. What others see, it does not know.
 pub fn own_state(social: &Social) -> &'static str {
-    if social.can & MAY_ANNOUNCE == 0 {
+    let seen = matches!(social.shown, Shown::Online | Shown::Away | Shown::Snooze);
+    if social.can & MAY_ANNOUNCE == 0 && seen {
+        // An error has ended friends and chat, but not the sign-in.
+        return "fasteam still shows you as online or away, but friends and chat have stopped. To \
+                be shown as offline, quit fasteam or sign out.";
+    }
+    if social.can & MAY_ANNOUNCE == 0 && social.shown != Shown::Invisible {
         return "fasteam shows nothing about you. Choosing a state is still switched off, or does \
                 not work with this Steam version.";
     }
@@ -559,7 +565,15 @@ mod tests {
             ),
         ] {
             assert_eq!(text(MAY_ANNOUNCE, own, shown), want);
-            assert!(text(0, own, shown).contains("still switched off"));
+            // After an error he may still be announced, and nothing can be chosen any more.
+            let stopped = text(0, own, shown);
+            match shown {
+                Shown::Online | Shown::Away | Shown::Snooze => {
+                    assert!(stopped.contains("still shows you as online"));
+                }
+                Shown::Invisible => assert_eq!(stopped, want),
+                _ => assert!(stopped.contains("still switched off")),
+            }
         }
     }
 

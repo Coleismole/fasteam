@@ -985,6 +985,22 @@ fn the_tray_stays_quiet() {
     mock.quit();
 }
 
+/// As in the benchmark, but the window does not answer.
+fn an_open_chat_stays_quiet() {
+    let extra = ",apps=20,friends=300,friend_churn=5,chat_every_ms=5000";
+    let (mock, _host, window) = begin_invisible(extra);
+    window.look(Look::Chat(friend(1)));
+    window.wait_chat("history", |_, end| end & CHAT_COMPLETE != 0);
+    wait_risk_gone(&mock);
+    let before = mock.wakes();
+    std::thread::sleep(20 * SECOND);
+    let after = mock.wakes();
+    let (main, core) = (after.0 - before.0, after.1 - before.1);
+    println!("an_open_chat_stays_quiet: fs-main {main}, fs-core {core} in 20 s");
+    assert!(main + core <= 100, "{main} and {core} in 20 s");
+    mock.quit();
+}
+
 // --- Web program ---
 
 #[track_caller]
@@ -1224,6 +1240,39 @@ fn a_payment_page_is_not_ended_by_us() {
     }
 }
 
+/// Nothing but `Focus` goes out, and the mark for news stays until its page is really open.
+fn a_payment_page_is_not_replaced() {
+    let (mock, _host, window) = begin(",news_ms=1000");
+    window.wait_social("news", |s| s.news);
+    let web = open_view(&mock, &window, Page::Cart, 0);
+    web.wait_seen("open:3:0 ");
+    window.open(Page::News, 0);
+    web.wait_seen("open:3:0 focus ");
+    window.send(&UiMsg::WebFront);
+    web.wait_seen("open:3:0 focus focus ");
+    window.open(Page::Store, 0);
+    web.wait_seen("open:3:0 focus focus focus ");
+    let social = window.social().unwrap();
+    assert!(social.news && social.web == WebState::Payment);
+
+    // A click that waits and comes to nothing.
+    let reader = block(&web_folder(&mock).join("EBWebView").join("Cookies"));
+    web.order("close");
+    wait_web_state(&window, WebState::Failed, WebWhy::Disk);
+    window.open(Page::News, 0);
+    wait_web_state(&window, WebState::Starting, WebWhy::None);
+    wait_web_state(&window, WebState::Failed, WebWhy::Disk);
+    assert!(window.social().unwrap().news);
+    // And one that waits and is opened.
+    forget_web(&mock);
+    window.open(Page::News, 0);
+    wait_web_state(&window, WebState::Starting, WebWhy::None);
+    drop(reader);
+    wait_web(&mock).wait_seen("open:10:0 ");
+    window.wait_social("no news", |s| !s.news);
+    mock.quit();
+}
+
 fn a_folder_in_use_blocks_the_next_view() {
     let mock = product("");
     let (_host, window) = start(&mock);
@@ -1307,6 +1356,14 @@ fn the_real_web_program() {
     wait_for("denial", LONG, || {
         (window.denials(Denial::Payment) == 1).then_some(())
     });
+    // We never leave that page. The user does.
+    window.open(Page::Store, 0);
+    std::thread::sleep(SECOND);
+    let web = window.social().unwrap().web;
+    assert!(web == WebState::Payment);
+    close_real_view(&mock);
+    wait_web_state(&window, WebState::Closed, WebWhy::None);
+    wait_no_view(&mock);
     window.open(Page::Store, 0);
     wait_web_state(&window, WebState::Open, WebWhy::None);
     window.send(&UiMsg::SignOut);
@@ -1317,7 +1374,7 @@ fn the_real_web_program() {
     wait_web_state(&window, WebState::Open, WebWhy::None);
     window.send(&UiMsg::Quit);
     assert_eq!(host.exit_code(LONG), Some(0));
-    assert_eq!(count(&mock, "web.ended code=0 "), 2);
+    assert_eq!(count(&mock, "web.ended code=0 "), 3);
     assert!(!web_folder(&mock).exists());
     mock.assert_logs_clean();
 }
@@ -1548,6 +1605,7 @@ fn main() {
         less_reach,
         a_choice_belongs_to_one_account,
         a_folder_in_use_blocks_the_next_view,
+        a_payment_page_is_not_replaced,
         without_a_choice_nothing_is_announced,
         a_choice_to_hide_is_sent_at_once,
         who_says_goodbye,
@@ -1562,6 +1620,7 @@ fn main() {
         a_killed_window_with_an_open_text,
         ends_with_open_requests,
         the_tray_stays_quiet,
+        an_open_chat_stays_quiet,
         a_view,
         a_kept_web_sign_in,
         the_real_web_program,
