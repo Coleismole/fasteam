@@ -321,7 +321,10 @@ impl App {
                 }
                 self.open_wanted();
             }
-            E::Failed => self.fail(WebWhy::Create),
+            E::Failed(code) => {
+                log!(Error, "web.create_failed", code = Os(code));
+                self.fail(WebWhy::Create);
+            }
             E::Crashed => self.fail(WebWhy::Crashed),
             E::Gone => {
                 if self.closing.get() {

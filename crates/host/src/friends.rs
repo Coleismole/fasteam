@@ -25,7 +25,7 @@ use crate::social::{
 };
 
 /// While a chat is open or a request has no answer.
-const CHAT_MS: u32 = 250;
+const CHAT_MS: u32 = 300;
 /// Longest time without a step of the core.
 const SLICE: Duration = Duration::from_millis(8);
 /// Until we give up the link for this sign-in, or a history for which there is none.

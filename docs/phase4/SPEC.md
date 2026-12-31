@@ -336,7 +336,7 @@ handlers: extern "system" fn(*mut Buffer, i32) -> u8, both return 0
 - `fs-core` makes all calls. Command bit `SOCIAL = 1024`. `Shared` gains a FIFO of 8 orders from the window with its number, and one slot for output. Texts in it are `Secret`.
 - **What the window gets by itself:** after every greeting `Social` and `Unread`; both again at each change, and `Unread` also after each new sign-in, even if it is empty and unchanged: the window drops its counts at the end of a sign-in. A `Show` for a window that has to be opened first waits for its greeting. `Social` for a change of the web view comes from `fs-main`, everything else in it from `fs-core`: one struct behind one mutex, always sent complete.
 - Order per tick: ..., content, then at most **one** order, one slice of the list, the open requests, the pushes.
-- Tick **250 ms** while a chat is open in a greeted window or a request is open, else 1100 ms. No new timer and no new thread. A message in the tray is noticed at most about 1.1 s late.
+- Tick **300 ms** while a chat is open in a greeted window or a request is open, else 1100 ms. No new timer and no new thread. A message in the tray is noticed at most about 1.1 s late.
 - `Risk::Social` is written before the first use of each group in a process (list, link, each kind of request, announcing) and cleared 10 s later or at a normal stop. A second use inside that time only extends it. The mark of another group of calls (`SignIn`, `Library`, `SignOut`, `Content`) is never overwritten; the call waits. A `Say` that has waited 10 s is answered with `TooFast` and not sent: a text must not go out long after the key. Found at start: reach is `None` for this run.
 - An `Err` from any social call: reach `None` for this run, link closed, everything open answered with `Failed`. Nothing else stops. One log line.
 
@@ -583,7 +583,7 @@ Subscribing in the Workshop is a matter of the page. Whether our core then loads
 ## 10. Logging (all owners)
 **Never:** SteamID or account id, name, nickname, number of a picture, text, length of a text, number of friends, requests, messages or unread ones, the chosen or shown state, page or its id, address, host, title, the setting for notices.
 
-Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`, `web.start_failed code`, `settings.failed op code` (codes of Windows). `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
+Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`, `web.start_failed code`, `web.create_failed code`, `settings.failed op code` (codes of Windows). `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
 
 ## 11. Mock (owner 2)
 Reach is `Full` although the trust is `Unknown`. Everything is in memory. Friend ids are built from a number at run time.
