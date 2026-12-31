@@ -1,5 +1,6 @@
-//! Cover pictures: a small cache in memory, a larger one on disk, and one worker thread that fills
-//! them. The pictures come from a server, so nothing about them is trusted.
+//! Pictures of games and of friends: a small cache in memory, for games a larger one on disk, and
+//! one worker thread that fills them. The pictures come from a server, so nothing about them is
+//! trusted.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -20,15 +21,39 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-/// Size in the list, in logical pixels.
-const SIZE: (f32, f32) = (60.0, 90.0);
-/// More device pixels are not worth their memory.
-const MAX_SIZE: (u32, u32) = (120, 180);
+/// What the pictures of games and those of friends do not share.
+pub struct Kind {
+    /// Size in the list, in logical pixels.
+    size: (f32, f32),
+    /// More device pixels are not worth their memory, or are not in the file.
+    max_size: (u32, u32),
+    max_file: usize,
+    max_source: (usize, usize),
+    site: Site,
+    thread: &'static str,
+}
+
+pub static COVERS: Kind = Kind {
+    size: (60.0, 90.0),
+    max_size: (120, 180),
+    max_file: 1024 * 1024,
+    max_source: (1200, 1800),
+    site: Site::Covers,
+    thread: "fs-cover",
+};
+
+pub static AVATARS: Kind = Kind {
+    size: (32.0, 32.0),
+    max_size: (64, 64),
+    max_file: 64 * 1024,
+    max_source: (256, 256),
+    site: Site::Avatars,
+    thread: "fs-avatar",
+};
+
 const MEMORY_LIMIT: usize = 4 * 1024 * 1024;
 const DISK_LIMIT: u64 = 128 * 1024 * 1024;
 const MAX_WAITING: usize = 32;
-const MAX_FILE: usize = 1024 * 1024;
-const MAX_SOURCE: (usize, usize) = (1200, 1800);
 /// How long "there is no cover" holds.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long the network is left alone after it failed.
@@ -43,14 +68,19 @@ pub struct Cover<'a> {
 
 struct Job {
     key: String,
+    /// Of the app, or `avatar_id`.
     id: u32,
-    art: String,
-    art_time: u32,
+    source: Source,
     size: (u32, u32),
 }
 
+enum Source {
+    Cover { art: String, art_time: u32 },
+    Avatar([u8; 20]),
+}
+
 /// RGB, three bytes per pixel.
-struct Picture {
+pub struct Picture {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -74,6 +104,8 @@ pub struct Done {
 
 pub enum Fetched {
     File(Secret),
+    /// Made up for a test window.
+    Made(Picture),
     Missing,
     Failed,
 }
@@ -81,22 +113,48 @@ pub enum Fetched {
 /// Gets one address path from the picture server.
 pub type Fetch = Box<dyn FnMut(String) -> Fetched + Send>;
 
-/// The picture server. Contacts nobody before the first call.
-pub fn download() -> Fetch {
+/// A picture server. Contacts nobody before the first call.
+pub fn download(kind: &'static Kind) -> Fetch {
     let mut client = None;
     Box::new(move |path| {
         if client.is_none() {
-            client = Client::new(Site::Covers).ok();
+            client = Client::new(kind.site).ok();
         }
         let Some(client) = &mut client else {
             return Fetched::Failed;
         };
-        match client.get(&Secret::from_vec(path.into_bytes()), MAX_FILE) {
+        match client.get(&Secret::from_vec(path.into_bytes()), kind.max_file) {
             Ok(reply) if reply.status == 200 => Fetched::File(reply.body),
             Ok(reply) if reply.status == 404 => Fetched::Missing,
             Err(NetError::TooBig) => Fetched::Missing,
             Ok(_) | Err(_) => Fetched::Failed,
         }
+    })
+}
+
+/// Pictures of friends for a test window, which must contact nobody. The same number always gives
+/// the same pattern.
+pub fn made_up() -> Fetch {
+    const SIZE: u32 = 64;
+    Box::new(|path| {
+        let digits: Vec<u8> = path.bytes().filter(u8::is_ascii_hexdigit).collect();
+        let digit = |at: usize| digits.get(at).map_or(0, |d| d % 16);
+        let color = [0, 1, 2].map(|at| 60 + digit(at) * 8);
+        let mut pixels = Vec::new();
+        for at in 0..SIZE * SIZE {
+            // Five by five fields, the right half as the left one.
+            let (x, y) = (
+                (at % SIZE * 5 / SIZE) as usize,
+                (at / SIZE * 5 / SIZE) as usize,
+            );
+            let on = digit(3 + y * 3 + x.min(4 - x)) % 2 == 0;
+            pixels.extend(if on { color } else { [225, 225, 225] });
+        }
+        Fetched::Made(Picture {
+            width: SIZE,
+            height: SIZE,
+            pixels,
+        })
     })
 }
 
@@ -151,8 +209,10 @@ impl Memory {
 }
 
 pub struct Covers {
+    kind: &'static Kind,
     memory: RefCell<Memory>,
     size: Cell<(u32, u32)>,
+    /// `None` keeps everything in memory.
     folder: Option<PathBuf>,
     /// Handed to the worker when it starts, which is when there is something to do.
     start: Cell<Option<Start>>,
@@ -167,14 +227,16 @@ struct Start {
 impl Covers {
     /// Without `fetch` only the disk is used. `post` brings a result back to the UI thread.
     pub fn new(
+        kind: &'static Kind,
         folder: Option<PathBuf>,
         fetch: Option<Fetch>,
         post: impl Fn(Done) + Send + 'static,
     ) -> Self {
         let post = Box::new(post);
         Covers {
+            kind,
             memory: RefCell::default(),
-            size: Cell::new(target_size(1.0)),
+            size: Cell::new(target_size(kind, 1.0)),
             folder,
             start: Cell::new(Some(Start { fetch, post })),
             shared: Arc::default(),
@@ -183,7 +245,7 @@ impl Covers {
 
     /// Covers of another size are loaded again when they are drawn.
     pub fn set_scale(&self, scale: f32) {
-        self.size.set(target_size(scale));
+        self.size.set(target_size(self.kind, scale));
     }
 
     /// The cover if it is in memory. Otherwise it is requested, unless there is none.
@@ -191,8 +253,23 @@ impl Covers {
         if self.folder.is_none() || !art_path_ok(cover.art) {
             return None;
         }
-        let size = self.size.get();
         let key = cover_key(cover.id, cover.art, cover.art_time);
+        self.find(key, cover.id, || Source::Cover {
+            art: cover.art.to_owned(),
+            art_time: cover.art_time,
+        })
+    }
+
+    /// The same for the picture of a friend. Zeros mean that there is none.
+    pub fn avatar(&self, number: &[u8; 20]) -> Option<Image> {
+        if *number == [0; 20] {
+            return None;
+        }
+        self.find(hex(number), avatar_id(number), || Source::Avatar(*number))
+    }
+
+    fn find(&self, key: String, id: u32, source: impl FnOnce() -> Source) -> Option<Image> {
+        let size = self.size.get();
         let memory = &mut *self.memory.borrow_mut();
         memory.clock += 1;
         if let Some(kept) = memory.kept.get_mut(&key).filter(|kept| kept.size == size) {
@@ -208,9 +285,8 @@ impl Covers {
         if memory.waiting.insert(key.clone()) {
             let dropped = self.shared.add(Job {
                 key,
-                id: cover.id,
-                art: cover.art.to_owned(),
-                art_time: cover.art_time,
+                id,
+                source: source(),
                 size,
             });
             if let Some(job) = dropped {
@@ -221,7 +297,7 @@ impl Covers {
         None
     }
 
-    /// Drops all requests for other apps.
+    /// Drops all requests for others.
     pub fn keep_only(&self, ids: &[u32]) {
         let mut memory = self.memory.borrow_mut();
         self.shared.lock().jobs.retain(|job| {
@@ -267,18 +343,19 @@ impl Covers {
     }
 
     fn start_worker(&self) {
-        let (Some(start), Some(folder)) = (self.start.take(), self.folder.clone()) else {
+        let Some(start) = self.start.take() else {
             return;
         };
         self.shared.started.store(1, Relaxed);
         let mut worker = Worker {
-            folder,
+            kind: self.kind,
+            folder: self.folder.clone(),
             fetch: start.fetch,
             offline_until: None,
             shared: self.shared.clone(),
             disk_limit: DISK_LIMIT,
         };
-        let thread = thread::Builder::new().name("fs-cover".to_owned());
+        let thread = thread::Builder::new().name(self.kind.thread.to_owned());
         // Without the thread there are only tiles.
         let _ = thread.spawn(move || worker.run(&start.post));
     }
@@ -289,7 +366,8 @@ impl Covers {
         self.shared.lock().stop = true;
         self.shared.wake.notify_one();
         drop(self.shared.trying());
-        if self.shared.started.load(Relaxed) != 0 {
+        // Without a folder they are pictures of friends, and nobody may read how many there are.
+        if self.shared.started.load(Relaxed) != 0 && self.folder.is_some() {
             let count = |n: &AtomicU32| Count(n.load(Relaxed));
             log!(
                 Info,
@@ -302,9 +380,21 @@ impl Covers {
     }
 }
 
-fn target_size(scale: f32) -> (u32, u32) {
+fn target_size(kind: &Kind, scale: f32) -> (u32, u32) {
     let pixels = |size: f32, max| ((size * scale).round() as u32).clamp(1, max);
-    (pixels(SIZE.0, MAX_SIZE.0), pixels(SIZE.1, MAX_SIZE.1))
+    (
+        pixels(kind.size.0, kind.max_size.0),
+        pixels(kind.size.1, kind.max_size.1),
+    )
+}
+
+/// Stands for a picture in `keep_only` and `Done`. Two pictures with the same one do no harm.
+pub fn avatar_id(number: &[u8; 20]) -> u32 {
+    u32::from_le_bytes([number[0], number[1], number[2], number[3]])
+}
+
+fn hex(number: &[u8; 20]) -> String {
+    number.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 // ---- both threads ----
@@ -378,7 +468,8 @@ impl Shared {
 // ---- worker ----
 
 struct Worker {
-    folder: PathBuf,
+    kind: &'static Kind,
+    folder: Option<PathBuf>,
     fetch: Option<Fetch>,
     offline_until: Option<Instant>,
     shared: Arc<Shared>,
@@ -387,9 +478,11 @@ struct Worker {
 
 impl Worker {
     fn run(&mut self, post: &dyn Fn(Done)) {
-        // A wipe that was interrupted.
-        let _ = fs::remove_dir_all(trash(&self.folder));
-        prune(&self.folder, self.disk_limit);
+        if let Some(folder) = &self.folder {
+            // A wipe that was interrupted.
+            let _ = fs::remove_dir_all(trash(folder));
+            prune(folder, self.disk_limit);
+        }
         loop {
             match self.shared.next() {
                 Order::Stop => return,
@@ -413,19 +506,59 @@ impl Worker {
     }
 
     fn wipe(&self) {
-        let trash = trash(&self.folder);
+        let Some(folder) = &self.folder else { return };
+        let trash = trash(folder);
         let _ = fs::remove_dir_all(&trash);
-        let _ = fs::rename(&self.folder, &trash);
+        let _ = fs::rename(folder, &trash);
         let _ = fs::remove_dir_all(&trash);
-        let _ = fs::remove_dir_all(&self.folder);
+        let _ = fs::remove_dir_all(folder);
     }
 
     fn load(&mut self, job: &Job) -> Outcome {
-        let file = |ending: &str| self.folder.join(format!("{}.{ending}", job.key));
+        match self.folder.clone() {
+            Some(folder) => self.load_with_disk(job, &folder),
+            None => match self.ask(job) {
+                None | Some(Fetched::Missing) => Outcome::Missing,
+                Some(Fetched::Failed) => Outcome::Failed,
+                Some(Fetched::Made(picture)) => Outcome::Loaded(picture),
+                Some(Fetched::File(bytes)) => self.decode(bytes.as_bytes(), job.size),
+            },
+        }
+    }
+
+    fn decode(&self, bytes: &[u8], size: (u32, u32)) -> Outcome {
+        match decode(bytes, size, self.kind.max_source) {
+            Some(picture) => Outcome::Loaded(picture),
+            None => {
+                self.shared.broken.fetch_add(1, Relaxed);
+                Outcome::Missing
+            }
+        }
+    }
+
+    /// `None` if there is nobody to ask or nothing to ask for.
+    fn ask(&mut self, job: &Job) -> Option<Fetched> {
+        let address = address(job)?;
+        let fetch = self.fetch.as_mut()?;
+        if self
+            .offline_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            return Some(Fetched::Failed);
+        }
+        let fetched = fetch(address);
+        if matches!(fetched, Fetched::Failed) {
+            self.offline_until = Some(Instant::now() + PAUSE);
+        }
+        Some(fetched)
+    }
+
+    fn load_with_disk(&mut self, job: &Job, folder: &Path) -> Outcome {
+        let file = |ending: &str| folder.join(format!("{}.{ending}", job.key));
         let (good, part, none) = (file("jpg"), file("part"), file("404"));
 
-        if let Some(bytes) = read_small(&good) {
-            if let Some(picture) = decode(&bytes, job.size) {
+        if let Some(bytes) = read_small(&good, self.kind.max_file) {
+            if let Some(picture) = decode(&bytes, job.size, self.kind.max_source) {
                 return Outcome::Loaded(picture);
             }
             self.shared.broken.fetch_add(1, Relaxed);
@@ -435,30 +568,16 @@ impl Worker {
             return Outcome::Missing;
         }
 
-        // The address is built from this, so it is checked right here once more.
-        if !art_path_ok(&job.art) {
-            return Outcome::Missing;
-        }
-        let Some(fetch) = &mut self.fetch else {
-            return Outcome::Missing;
-        };
-        if self
-            .offline_until
-            .is_some_and(|until| Instant::now() < until)
-        {
-            return Outcome::Failed;
-        }
-        let bytes = match fetch(address(job)) {
-            Fetched::File(bytes) => bytes,
-            Fetched::Missing => {
-                let _ = fs::create_dir_all(&self.folder);
+        let bytes = match self.ask(job) {
+            None => return Outcome::Missing,
+            Some(Fetched::File(bytes)) => bytes,
+            Some(Fetched::Made(picture)) => return Outcome::Loaded(picture),
+            Some(Fetched::Missing) => {
+                let _ = fs::create_dir_all(folder);
                 let _ = fs::write(&none, []);
                 return Outcome::Missing;
             }
-            Fetched::Failed => {
-                self.offline_until = Some(Instant::now() + PAUSE);
-                return Outcome::Failed;
-            }
+            Some(Fetched::Failed) => return Outcome::Failed,
         };
 
         let _trying = self.shared.trying();
@@ -467,22 +586,16 @@ impl Worker {
         }
         // If the decoder takes the process down, this file stays and keeps us from trying again.
         // So without the file there is no try.
-        let written =
-            fs::create_dir_all(&self.folder).and_then(|()| fs::write(&part, bytes.as_bytes()));
+        let written = fs::create_dir_all(folder).and_then(|()| fs::write(&part, bytes.as_bytes()));
         if written.is_err() {
             let _ = fs::remove_file(&part);
             return Outcome::Failed;
         }
-        match decode(bytes.as_bytes(), job.size) {
-            Some(picture) => {
-                let _ = fs::rename(&part, &good);
-                Outcome::Loaded(picture)
-            }
-            None => {
-                self.shared.broken.fetch_add(1, Relaxed);
-                Outcome::Missing
-            }
+        let outcome = self.decode(bytes.as_bytes(), job.size);
+        if matches!(outcome, Outcome::Loaded(_)) {
+            let _ = fs::rename(&part, &good);
         }
+        outcome
     }
 }
 
@@ -491,18 +604,26 @@ fn trash(folder: &Path) -> PathBuf {
     folder.with_extension("old")
 }
 
-fn address(job: &Job) -> String {
-    let path = format!("/store_item_assets/steam/apps/{}/{}", job.id, job.art);
-    match job.art_time {
+/// `None` if the path is not one that we ask for. It was checked before, and here once more.
+fn address(job: &Job) -> Option<String> {
+    let (art, art_time) = match &job.source {
+        Source::Avatar(number) => return Some(format!("/{}_medium.jpg", hex(number))),
+        Source::Cover { art, art_time } => (art, *art_time),
+    };
+    if !art_path_ok(art) {
+        return None;
+    }
+    let path = format!("/store_item_assets/steam/apps/{}/{art}", job.id);
+    Some(match art_time {
         0 => path,
         time => format!("{path}?t={time}"),
-    }
+    })
 }
 
 /// `None` also for a file that is larger than any we write.
-fn read_small(path: &Path) -> Option<Vec<u8>> {
+fn read_small(path: &Path, max: usize) -> Option<Vec<u8>> {
     let size = fs::metadata(path).ok()?.len();
-    (size <= MAX_FILE as u64).then(|| fs::read(path).ok())?
+    (size <= max as u64).then(|| fs::read(path).ok())?
 }
 
 /// Whether the file is there and less than a day old.
@@ -542,19 +663,19 @@ fn prune(folder: &Path, limit: u64) {
 }
 
 /// `None` if it is not a JPEG, too large or broken.
-fn decode(jpeg: &[u8], size: (u32, u32)) -> Option<Picture> {
+fn decode(jpeg: &[u8], size: (u32, u32), max: (usize, usize)) -> Option<Picture> {
     if !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) {
         return None;
     }
     let options = DecoderOptions::default()
         .set_use_unsafe(false)
-        .set_max_width(MAX_SOURCE.0)
-        .set_max_height(MAX_SOURCE.1)
+        .set_max_width(max.0)
+        .set_max_height(max.1)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
     decoder.decode_headers().ok()?;
     let (width, height) = decoder.output_dimensions()?;
-    if width == 0 || height == 0 || width > MAX_SOURCE.0 || height > MAX_SOURCE.1 {
+    if width == 0 || height == 0 || width > max.0 || height > max.1 {
         return None;
     }
     let pixels = decoder.decode().ok()?;
@@ -694,7 +815,8 @@ pub mod tests {
 
     fn worker(folder: PathBuf, fetch: Option<Fetch>) -> Worker {
         Worker {
-            folder,
+            kind: &COVERS,
+            folder: Some(folder),
             fetch,
             offline_until: None,
             shared: Arc::default(),
@@ -702,12 +824,18 @@ pub mod tests {
         }
     }
 
+    fn source(art: &str, art_time: u32) -> Source {
+        Source::Cover {
+            art: art.to_owned(),
+            art_time,
+        }
+    }
+
     fn job(id: u32) -> Job {
         Job {
             key: cover_key(id, ART, 5),
             id,
-            art: ART.to_owned(),
-            art_time: 5,
+            source: source(ART, 5),
             size: (60, 90),
         }
     }
@@ -734,6 +862,10 @@ pub mod tests {
         matches!(outcome, Outcome::Loaded(_))
     }
 
+    fn cover_of(jpeg: &[u8], size: (u32, u32)) -> Option<Picture> {
+        decode(jpeg, size, COVERS.max_source)
+    }
+
     /// Position of the height and width in the frame header.
     fn frame_size_at(jpeg: &[u8]) -> usize {
         let marker = |bytes: &[u8]| bytes[0] == 0xFF && matches!(bytes[1], 0xC0..=0xC2);
@@ -743,12 +875,12 @@ pub mod tests {
     #[test]
     fn decoding_makes_the_wanted_size() {
         for size in [(60, 90), (90, 135), (120, 180)] {
-            let picture = decode(JPEG, size).unwrap();
+            let picture = cover_of(JPEG, size).unwrap();
             assert_eq!((picture.width, picture.height), size);
             assert_eq!(picture.pixels.len(), (size.0 * size.1 * 3) as usize);
         }
         // Another shape is cut, and nothing is made larger.
-        let picture = decode(JPEG, (90, 90)).unwrap();
+        let picture = cover_of(JPEG, (90, 90)).unwrap();
         assert_eq!((picture.width, picture.height), (90, 90));
         let picture = shrink(&[7; 20 * 10 * 3], 20, 10, (60, 90));
         assert_eq!((picture.width, picture.height), (7, 10));
@@ -758,9 +890,9 @@ pub mod tests {
     #[test]
     fn broken_and_oversized_files_are_refused() {
         let size = (60, 90);
-        assert!(decode(&[], size).is_none());
-        assert!(decode(b"\x89PNG\r\n\x1a\n and more", size).is_none());
-        assert!(decode(&JPEG[..200], size).is_none());
+        assert!(cover_of(&[], size).is_none());
+        assert!(cover_of(b"\x89PNG\r\n\x1a\n and more", size).is_none());
+        assert!(cover_of(&JPEG[..200], size).is_none());
 
         let at = frame_size_at(JPEG);
         for (height, width) in [
@@ -773,7 +905,7 @@ pub mod tests {
             let mut bytes = JPEG.to_vec();
             bytes[at..at + 2].copy_from_slice(&height.to_be_bytes());
             bytes[at + 2..at + 4].copy_from_slice(&width.to_be_bytes());
-            assert!(decode(&bytes, size).is_none(), "{width} x {height}");
+            assert!(cover_of(&bytes, size).is_none(), "{width} x {height}");
         }
         // Any damage gives a picture of the right size or none, but no panic.
         let mut seed = 1u32;
@@ -785,7 +917,7 @@ pub mod tests {
                 bytes[at] ^= (seed >> 24) as u8;
             }
             bytes.truncate(bytes.len() - seed as usize % 500);
-            if let Some(picture) = decode(&bytes, size) {
+            if let Some(picture) = cover_of(&bytes, size) {
                 assert_eq!(
                     picture.pixels.len(),
                     (picture.width * picture.height * 3) as usize
@@ -830,10 +962,11 @@ pub mod tests {
         assert_eq!(names.len(), 1);
         assert_eq!(
             address(&Job {
-                art_time: 0,
+                source: source(ART, 0),
                 ..job(3)
-            }),
-            &want[..want.len() - 4]
+            })
+            .unwrap(),
+            want[..want.len() - 4]
         );
     }
 
@@ -912,11 +1045,11 @@ pub mod tests {
         let folder = Folder::new("path");
         let mut worker = worker(folder.covers(), Some(Box::new(no_request)));
         let bad = Job {
-            art: "../x.jpg".to_owned(),
+            source: source("../x.jpg", 5),
             ..job(1)
         };
         assert!(matches!(worker.load(&bad), Outcome::Missing));
-        let covers = Covers::new(Some(folder.covers()), None, |_| {});
+        let covers = Covers::new(&COVERS, Some(folder.covers()), None, |_| {});
         let bad = Cover {
             art: "../x.jpg",
             ..cover(1)
@@ -972,7 +1105,7 @@ pub mod tests {
 
     /// No worker: the tests look at the queue.
     fn idle_covers(folder: &Folder) -> Covers {
-        let covers = Covers::new(Some(folder.covers()), None, |_| {});
+        let covers = Covers::new(&COVERS, Some(folder.covers()), None, |_| {});
         covers.start.take();
         covers
     }
@@ -1037,7 +1170,7 @@ pub mod tests {
         let trash = folder.0.join("covers.old");
         put(&trash, 2, "jpg", JPEG);
         let (post, results) = channel();
-        let covers = Covers::new(Some(folder.covers()), None, move |done| {
+        let covers = Covers::new(&COVERS, Some(folder.covers()), None, move |done| {
             post.send(done).unwrap();
         });
         covers.get(&cover(1));
@@ -1058,8 +1191,60 @@ pub mod tests {
     #[test]
     fn nothing_to_wipe_starts_no_thread() {
         let folder = Folder::new("no-wipe");
-        let covers = Covers::new(Some(folder.covers()), None, |_| {});
+        let covers = Covers::new(&COVERS, Some(folder.covers()), None, |_| {});
         covers.wipe();
         assert_eq!(covers.shared.started.load(Relaxed), 0);
+    }
+
+    fn avatars(fetch: Option<Fetch>) -> (Covers, Receiver<Done>) {
+        let (post, results) = channel();
+        let covers = Covers::new(&AVATARS, None, fetch, move |done| {
+            let _ = post.send(done);
+        });
+        (covers, results)
+    }
+
+    #[test]
+    fn pictures_of_friends_stay_in_memory() {
+        let (fetch, addresses) = server(good);
+        let (covers, results) = avatars(fetch);
+        assert!(covers.avatar(&[0; 20]).is_none());
+        assert_eq!(covers.shared.started.load(Relaxed), 0, "zeros mean none");
+
+        let number: [u8; 20] = std::array::from_fn(|n| n as u8 + 1);
+        assert!(covers.avatar(&number).is_none());
+        let done = results.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(done.id, avatar_id(&number));
+        // Our picture has 300 x 450 pixels, which is more than any of these can have.
+        assert!(matches!(done.outcome, Outcome::Missing));
+        let want = "/0102030405060708090a0b0c0d0e0f1011121314_medium.jpg";
+        assert_eq!(addresses.recv().unwrap(), want);
+        covers.finished(done);
+        assert!(covers.avatar(&number).is_none());
+        assert!(
+            addresses.try_recv().is_err(),
+            "asked again for a broken one"
+        );
+        covers.wipe();
+        covers.stop();
+    }
+
+    #[test]
+    fn a_test_window_makes_its_pictures_up() {
+        let (covers, results) = avatars(Some(made_up()));
+        let mut seen = Vec::new();
+        for first in [1, 2] {
+            let mut number = [7; 20];
+            number[0] = first * 16 + 3;
+            covers.avatar(&number);
+            covers.finished(results.recv_timeout(Duration::from_secs(20)).unwrap());
+            let image = covers.avatar(&number).unwrap();
+            seen.push(image.to_rgb8().unwrap().as_bytes().to_vec());
+        }
+        assert_ne!(seen[0], seen[1]);
+        // The next user must not see them.
+        covers.wipe();
+        assert!(covers.memory.borrow().kept.is_empty());
+        covers.stop();
     }
 }

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use fasteam_auth::{Input, Start, Step, Vault};
 use fasteam_core::{KeyWatch, Site};
 use fasteam_ipc::{
-    control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, ParkReason, Snapshot, UiMsg,
-    BUILD_ID, PROTO,
+    control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Own, Page, ParkReason, Show,
+    Snapshot, UiMsg, BUILD_ID, PROTO,
 };
 use fasteam_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, TerminateProcess, WaitForSingleObject, INFINITE,
 };
-use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_SELECT};
+use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     EndMenu, EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic,
@@ -33,25 +33,36 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::account::{Account, CoreAuth};
 use crate::args::{self, Args};
+#[cfg(feature = "attended")]
+use crate::core_thread::social_test::{WebScript, WebStep};
 use crate::core_thread::{self, End, Setup, Shared, SiteResult};
 use crate::desk::Change;
 use crate::library::LoadResult;
+use crate::settings::Keeper;
 use crate::sign_in::{self, SignIn};
-use crate::spawn::{self, wide, SuccessorMark};
+use crate::social::{Order, Target};
+use crate::spawn::{self, wide, Environment, SuccessorMark};
 use crate::tray::{self, Tray};
 use crate::ui_link::{Incoming, Outgoing, UiLink, WM_UI};
+use crate::web_link::{self, WebLink};
 use crate::{HostMutex, PRODUCT};
 
 const TIMER_WATCHDOG: usize = 1;
 const TIMER_HELLO: usize = 2;
 const TIMER_QUIT_ANSWER: usize = 3;
 const TIMER_REFRESH: usize = 4;
+const TIMER_WEB_HELLO: usize = 5;
+const TIMER_WEB_WAIT: usize = 6;
+#[cfg(feature = "attended")]
+const TIMER_WEB_TEST: usize = 7;
 
 const TAKEOVER_LIMIT_MS: u32 = 5_000;
 const QUIT_LIMIT_MS: u32 = 10_000;
 /// For the core to deny a Quit or to begin to stop.
 const QUIT_ANSWER_LIMIT_MS: u32 = 10_000;
 const HELLO_LIMIT_MS: u32 = 10_000;
+/// How long a click waits for the end of the last web view.
+const WEB_WAIT_LIMIT_MS: u32 = 10_000;
 const SESSION_END_LIMIT_MS: u32 = 4_000;
 const UI_BYE_LIMIT: Duration = Duration::from_secs(2);
 
@@ -60,6 +71,7 @@ const UI_EXIT_MISMATCH: u32 = 4;
 
 const TEXT_GAME_RUNNING: &str = "A game is running. Close it first, then quit.";
 const TEXT_UNINSTALLING: &str = "A game is being uninstalled. Quit when it has finished.";
+const TEXT_PAYMENT: &str = "A payment page is open. Finish or close it first.";
 const TEXT_NOT_RESPONDING: &str =
     "The Steam core is not responding. Choose Quit again to force it. \
      A running game may stop working.";
@@ -101,10 +113,20 @@ struct App {
     tray: Tray,
     key_watch: Option<KeyWatch>,
     link: Option<UiLink>,
+    web: WebLink,
+    /// What the next window has to open.
+    show: Option<Show>,
+    /// What a click on the last balloon opens.
+    target: Target,
     account: Account,
     sign_in: SignIn,
+    /// The clocks for the web program that run.
+    web_silent: bool,
+    web_waiting: bool,
     /// The core thread was asked to read the library for the current window.
     library_on: bool,
+    #[cfg(feature = "attended")]
+    web_script: Option<WebScript>,
     watchdog: bool,
     quit_wanted: bool,
     /// The clock for the answer to a Quit runs.
@@ -115,7 +137,12 @@ struct App {
 }
 
 /// Returns after a normal end. A parked successor has been started by then if one is needed.
-pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result<()> {
+pub fn run(
+    args: Args,
+    instance: Option<String>,
+    mutex: HostMutex,
+    environment: Environment,
+) -> io::Result<()> {
     let id = |name| unsafe { RegisterWindowMessageW(wide(name).as_ptr()) };
     IDS.get_or_init(|| MessageIds {
         show: id(control::MSG_SHOW),
@@ -135,14 +162,22 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         Some(_) => None,
     };
     let sign_in = SignIn::new(hwnd, &mode);
+    let data = data_dir(instance.as_deref());
+    let mock = args.mock.as_ref().map(|mock| &mock.spec);
+    let own = mock.and_then(|spec| spec.presence);
+    shared.load_settings(Keeper::new(data.clone()), own);
+    let selftest = mock.is_some_and(|spec| spec.web_selftest);
+    let web = WebLink::new(hwnd, instance.clone(), selftest, environment, data.clone());
     let setup = Setup {
         mode,
         site,
         parked: args.parked,
-        vault: data_dir(instance.as_deref()).map(Vault::new),
+        vault: data.map(Vault::new),
         no_library: args.no_library,
         revoke_only: args.revoke_only,
         content_test: args.content_test,
+        no_announce: args.no_announce,
+        social_test: args.social_test,
     };
     core_thread::start(shared, hwnd, setup)?;
 
@@ -155,9 +190,16 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         snapshot,
         key_watch,
         link: None,
+        web,
+        show: None,
+        target: Target::None,
         account: Account::new(),
         sign_in,
+        web_silent: false,
+        web_waiting: false,
         library_on: false,
+        #[cfg(feature = "attended")]
+        web_script: None,
         watchdog: false,
         quit_wanted: false,
         quit_pending: false,
@@ -165,9 +207,13 @@ pub fn run(args: Args, instance: Option<String>, mutex: HostMutex) -> io::Result
         finished: false,
         args,
     };
+    app.web.clean(shared.settings().keep_web);
+    app.web_changed();
     if !app.args.tray {
         app.show_ui();
     }
+    #[cfg(feature = "attended")]
+    app.begin_web_test();
     // The first state may have been posted before there was an app to handle it.
     app.core_changed();
     app.auth_changed();
@@ -228,7 +274,7 @@ fn watch_key(site: &SiteResult) -> Option<KeyWatch> {
 
 fn message_loop() {
     loop {
-        let (handles, count, ui) = with_app(|app| app.wait_handles());
+        let (handles, count) = with_app(|app| app.wait_handles());
         let woke = unsafe {
             MsgWaitForMultipleObjectsEx(
                 count,
@@ -241,9 +287,12 @@ fn message_loop() {
         WAKES.fetch_add(1, SeqCst);
         if woke < count {
             // WAIT_OBJECT_0 is 0, so this is the index of the handle.
+            let handle = handles[woke as usize];
             with_app(|app| {
-                if ui && woke == 0 {
+                if app.link.as_ref().map(UiLink::process) == Some(handle) {
                     app.ui_exited();
+                } else if app.web.process() == Some(handle) {
+                    app.web_exited();
                 } else {
                     app.key_changed();
                 }
@@ -281,6 +330,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         core_thread::WM_CORE,
         sign_in::WM_AUTH,
         tray::WM_TRAY,
+        web_link::WM_WEB,
         ids.show,
         ids.quit,
         ids.taskbar_created,
@@ -344,6 +394,13 @@ fn query(what: WPARAM) -> LRESULT {
         control::QUERY_SNAPSHOT => u64::from_le_bytes(shared.snapshot().to_bytes()),
         control::QUERY_LIBRARY => LIBRARY_SENT.load(SeqCst).into(),
         control::QUERY_DOWNLOADS => shared.downloads.load(SeqCst).into(),
+        control::QUERY_SOCIAL => {
+            let web = match shared.web.load(SeqCst) {
+                true => control::SOCIAL_WEB,
+                false => 0,
+            };
+            (shared.social(|desk| desk.query()) | web) as u64
+        }
         _ => 0,
     };
     answer as LRESULT
@@ -354,16 +411,16 @@ fn is_parked(shared: &Shared) -> bool {
 }
 
 impl App {
-    fn wait_handles(&self) -> ([HANDLE; 2], u32, bool) {
+    fn wait_handles(&self) -> ([HANDLE; 3], u32) {
         let ui = self.link.as_ref().map(UiLink::process);
         let key = self.key_watch.as_ref().map(KeyWatch::handle);
-        let mut handles = [null_mut(); 2];
+        let mut handles = [null_mut(); 3];
         let mut count = 0;
-        for handle in ui.into_iter().chain(key) {
+        for handle in ui.into_iter().chain(key).chain(self.web.process()) {
             handles[count] = handle;
             count += 1;
         }
-        (handles, count as u32, ui.is_some())
+        (handles, count as u32)
     }
 
     fn on_message(&mut self, ids: &MessageIds, msg: u32, w: WPARAM, l: LPARAM) {
@@ -385,6 +442,10 @@ impl App {
                 TIMER_HELLO => self.hello_expired(),
                 TIMER_QUIT_ANSWER => self.quit_answer_expired(),
                 TIMER_REFRESH => self.refresh_expired(),
+                TIMER_WEB_HELLO => self.web_hello_expired(),
+                TIMER_WEB_WAIT => self.web_wait_expired(),
+                #[cfg(feature = "attended")]
+                TIMER_WEB_TEST => self.follow_web_test(),
                 _ => {}
             },
             WM_UI => self.ui_messages(),
@@ -397,6 +458,17 @@ impl App {
                     self.send_ui(HostMsg::Denied(denial(l)));
                 }
                 core_thread::CONTENT_CHANGED => self.content_changed(),
+                core_thread::SOCIAL_CHANGED => self.social_changed(),
+                core_thread::SOCIAL_NOTICE => self.give_notice(),
+                core_thread::SOCIAL_ENDED => {
+                    self.target = Target::None;
+                    self.social_changed();
+                }
+                core_thread::SIGNED_OUT => {
+                    self.web.end_view(self.keep_web());
+                    self.clean_web();
+                }
+                core_thread::OTHER_ACCOUNT => self.clean_web(),
                 core_thread::FINISHED => {
                     self.finished = true;
                     // An open menu would keep us in its own message loop.
@@ -413,7 +485,19 @@ impl App {
                 }
                 _ => {}
             },
-            tray::WM_TRAY if matches!(low_word(l), NIN_SELECT | NIN_KEYSELECT) => self.show_ui(),
+            web_link::WM_WEB => match w {
+                web_link::MESSAGE => self.web_messages(),
+                web_link::CLEANED => {
+                    self.web.cleaned(self.keep_web());
+                    self.web_changed();
+                }
+                _ => {}
+            },
+            tray::WM_TRAY => match low_word(l) {
+                NIN_SELECT | NIN_KEYSELECT => self.show_ui(),
+                NIN_BALLOONUSERCLICK => self.balloon_clicked(),
+                _ => {}
+            },
             _ if msg == ids.show => self.show_ui(),
             _ if msg == ids.taskbar_created => self.tray.add(),
             _ => {}
@@ -470,6 +554,11 @@ impl App {
     }
 
     fn quit(&mut self) {
+        // At a takeover the page ends anyway, and a forced end is never denied.
+        let stops = self.shared.snapshot().state == CoreState::Stopping;
+        if self.web.is_payment() && !self.quit_unanswered && !stops {
+            return self.quit_denied(Denial::Payment);
+        }
         self.quit_wanted = true;
         if self.quit_unanswered {
             log!(Error, "host.quit_forced");
@@ -496,7 +585,7 @@ impl App {
         if pending {
             log!(Error, "host.quit_unanswered");
             self.quit_unanswered = true;
-            self.tray.balloon(TEXT_NOT_RESPONDING, true);
+            self.balloon(TEXT_NOT_RESPONDING, true);
         }
     }
 
@@ -506,9 +595,10 @@ impl App {
         self.quit_wanted = false;
         let text = match why {
             Denial::Busy => TEXT_UNINSTALLING,
+            Denial::Payment => TEXT_PAYMENT,
             _ => TEXT_GAME_RUNNING,
         };
-        self.tray.balloon(text, false);
+        self.balloon(text, false);
         self.send_ui(HostMsg::Denied(why));
     }
 
@@ -530,6 +620,7 @@ impl App {
     fn session_ends(&mut self) {
         self.quit_wanted = true;
         self.shared.send(core_thread::FORCE_QUIT);
+        self.web.say_bye();
         let event = self.shared.finished_event();
         let result = unsafe { WaitForSingleObject(event, SESSION_END_LIMIT_MS) };
         log!(Info, "host.session_end", closed = result == 0);
@@ -540,7 +631,9 @@ impl App {
     fn show_tip(&mut self) {
         let signed_in = self.account.core().is_in();
         let downloads = self.shared.downloads.load(SeqCst);
-        self.tray.update(&self.snapshot, signed_in, downloads);
+        let unread = self.shared.social(|desk| desk.has_unread());
+        self.tray
+            .update(&self.snapshot, signed_in, downloads, unread);
     }
 
     fn auth_changed(&mut self) {
@@ -597,7 +690,10 @@ impl App {
     /// Whether the sign-in service may be used now. This checks the state of the core thread, not
     /// only what the last message said about it.
     fn may_start(&self) -> bool {
-        self.shared.snapshot().state == CoreState::Ready && self.shared.auth().may_start()
+        // A live test uses the saved sign-in only.
+        self.args.social_test.is_none()
+            && self.shared.snapshot().state == CoreState::Ready
+            && self.shared.auth().may_start()
     }
 
     fn start_attempt(&mut self, start: Start) {
@@ -670,6 +766,9 @@ impl App {
         if !ready || !self.shared.auth().may_sign_out() {
             return self.send_ui(HostMsg::Denied(Denial::NotNow));
         }
+        if self.web.is_payment() {
+            return self.send_ui(HostMsg::Denied(Denial::Payment));
+        }
         self.sign_in.cancel();
         self.account.clear_attempt();
         self.shared.send(core_thread::SIGN_OUT);
@@ -725,6 +824,202 @@ impl App {
         }
     }
 
+    // --- Friends ---
+
+    fn social_changed(&mut self) {
+        self.show_tip();
+        if self.shared.social(|desk| desk.announce()) {
+            self.send(Outgoing::Many);
+        }
+    }
+
+    fn give_notice(&mut self) {
+        let Some((notice, text)) = self.shared.take_notice() else {
+            return;
+        };
+        if !tray::accepts_notices() {
+            return;
+        }
+        self.target = self.target.and(notice);
+        self.tray
+            .notice(std::str::from_utf8(text.as_bytes()).unwrap_or_default());
+    }
+
+    /// Any other balloon. A click on it, or on an older one, only opens the window.
+    fn balloon(&mut self, text: &str, warning: bool) {
+        self.target = Target::None;
+        self.tray.balloon(text, warning);
+    }
+
+    fn balloon_clicked(&mut self) {
+        match std::mem::replace(&mut self.target, Target::None) {
+            Target::None => self.show_ui(),
+            Target::Chat(friend) => self.show_at(Show::Chat(friend)),
+            Target::Friends => self.show_at(Show::Friends),
+        }
+    }
+
+    /// Opens the window at this place, or brings it there.
+    fn show_at(&mut self, show: Show) {
+        self.show = Some(show);
+        self.show_ui();
+        self.pass_show_on();
+    }
+
+    /// As soon as the window has said hello.
+    fn pass_show_on(&mut self) {
+        let listens = |link: &UiLink| link.greeted && !link.refreshing;
+        if self.link.as_ref().is_some_and(listens) {
+            if let Some(show) = self.show.take() {
+                self.send_ui(HostMsg::Show(show));
+            }
+        }
+    }
+
+    fn own(&mut self, own: Own) {
+        match own {
+            Own::State(state) => {
+                self.shared.order(Order::State(state));
+                self.social_changed();
+            }
+            Own::Notices(notify) => {
+                self.shared.change_settings(|s| s.notify = notify);
+                self.social_changed();
+            }
+            // The old folder has to be gone first. Until then the switch shows off.
+            Own::KeepWeb(true) if !self.keep_web() && self.web.has_kept() => {
+                self.shared.social(|desk| desk.repeat_state());
+                self.clean_web();
+            }
+            Own::KeepWeb(keep) => {
+                self.shared.change_settings(|s| s.keep_web = keep);
+                self.clean_web();
+            }
+        }
+    }
+
+    // --- Web program ---
+
+    fn keep_web(&self) -> bool {
+        self.shared.settings().keep_web
+    }
+
+    fn clean_web(&mut self) {
+        self.web.clean(self.keep_web());
+        self.web_changed();
+    }
+
+    fn open_web(&mut self, page: Page, id: u32) {
+        let opened = self.web.open(page, id, self.keep_web());
+        if opened && page == Page::News {
+            self.shared.social(|desk| desk.change(|s| s.news = false));
+        }
+        self.web_changed();
+    }
+
+    /// Passes the state on and sets the clocks.
+    fn web_changed(&mut self) {
+        let clock = |timer, on: bool, ms| unsafe {
+            if on {
+                SetTimer(self.hwnd, timer, ms, None);
+            } else {
+                KillTimer(self.hwnd, timer);
+            }
+        };
+        let (silent, waiting) = (self.web.is_silent(), self.web.is_waiting());
+        if silent != self.web_silent {
+            clock(TIMER_WEB_HELLO, silent, HELLO_LIMIT_MS);
+        }
+        if waiting != self.web_waiting {
+            clock(TIMER_WEB_WAIT, waiting, WEB_WAIT_LIMIT_MS);
+        }
+        (self.web_silent, self.web_waiting) = (silent, waiting);
+        self.shared.web.store(self.web.is_there(), SeqCst);
+        let (state, why) = self.web.state();
+        self.shared.social(|desk| desk.set_web(state, why));
+        self.social_changed();
+    }
+
+    fn web_messages(&mut self) {
+        let show = self.web.messages(self.keep_web());
+        self.web_changed();
+        if let Some(show) = show {
+            self.show_at(show);
+        }
+    }
+
+    fn web_exited(&mut self) {
+        let show = self.web.exited(self.keep_web());
+        self.web_changed();
+        if let Some(show) = show {
+            self.show_at(show);
+        }
+    }
+
+    fn web_hello_expired(&mut self) {
+        self.web.hello_expired(self.keep_web());
+        self.web_changed();
+    }
+
+    fn web_wait_expired(&mut self) {
+        self.web.wait_expired();
+        self.web_changed();
+    }
+
+    #[cfg(feature = "attended")]
+    fn begin_web_test(&mut self) {
+        let opens = [args::SocialTest::Web, args::SocialTest::Handover];
+        if self
+            .args
+            .social_test
+            .is_some_and(|test| opens.contains(&test))
+            && self.keep_web()
+        {
+            // It would show pages with the sign-in of the owner.
+            log!(Warn, "probe.social.stopped", why = Code("kept-sign-in"));
+            return self.quit();
+        }
+        match self.args.social_test {
+            Some(args::SocialTest::Web) => {
+                self.web_script = Some(WebScript::new(self.args.mock.is_some()));
+                unsafe { SetTimer(self.hwnd, TIMER_WEB_TEST, 500, None) };
+            }
+            // A takeover has to end this one.
+            Some(args::SocialTest::Handover) => self.open_web(Page::Store, 0),
+            _ => {}
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    fn follow_web_test(&mut self) {
+        let (state, _) = self.web.state();
+        let is_there = self.web.is_there();
+        let Some(script) = &mut self.web_script else {
+            return;
+        };
+        match script.next(state, is_there) {
+            WebStep::Nothing => {}
+            WebStep::Open(page, id) => self.open_web(page, id),
+            WebStep::Measure => {
+                if let Some((in_job, mb)) = self.web.measure() {
+                    let mb = Count(mb);
+                    log!(Info, "probe.social.web", all_in_job = in_job, peak_mb = mb);
+                }
+            }
+            WebStep::End => {
+                self.web.end_view(self.keep_web());
+                self.web_changed();
+            }
+            WebStep::Kill => unsafe {
+                TerminateProcess(GetCurrentProcess(), 0);
+            },
+            WebStep::Quit => {
+                self.web_script = None;
+                self.quit();
+            }
+        }
+    }
+
     // --- Watchdog ---
 
     /// Does not extend a running clock.
@@ -759,6 +1054,11 @@ impl App {
         // Without us this window would only report that the core has stopped.
         self.drop_link();
         self.tray.remove();
+        // Without a wait for the program, but before the next process looks for the folder.
+        self.web.finish(Instant::now());
+        if end == End::Quit {
+            self.web.delete_last(self.keep_web());
+        }
         if let End::Park(reason, detail) = end {
             // The successor must not find this window and hand over to a dying process.
             unsafe { DestroyWindow(self.hwnd) };
@@ -784,8 +1084,8 @@ impl App {
     // --- Window process ---
 
     fn show_ui(&mut self) {
-        // In a window the owner could remove the job of the script.
-        if self.args.content_test.is_some() {
+        // In a window the owner could disturb the script.
+        if self.args.has_script() {
             return;
         }
         if let Some(link) = &self.link {
@@ -805,12 +1105,14 @@ impl App {
                     AllowSetForegroundWindow(link.pid);
                     SetTimer(self.hwnd, TIMER_HELLO, HELLO_LIMIT_MS, None);
                 }
+                self.shared.set_window_pid(link.pid);
                 self.link = Some(link);
             }
             Err(e) => {
                 let code = e.raw_os_error().unwrap_or(0) as u32;
                 log!(Error, "ui.start_failed", code = Os(code));
-                self.tray.balloon(TEXT_NO_WINDOW, true);
+                self.show = None;
+                self.balloon(TEXT_NO_WINDOW, true);
             }
         }
     }
@@ -834,6 +1136,7 @@ impl App {
         self.stop_hello_timer();
         unsafe { KillTimer(self.hwnd, TIMER_REFRESH) };
         let link = self.link.take();
+        self.shared.set_window_pid(0);
         self.stop_library();
         self.shared.close_window();
         self.cancel_attempt();
@@ -879,6 +1182,8 @@ impl App {
                     self.send_state();
                     self.show_account();
                     self.shared.open_window();
+                    self.social_changed();
+                    self.pass_show_on();
                 }
                 Incoming::Msg(msg) if greeted => self.request(msg),
                 Incoming::Msg(_) | Incoming::Broken => self.protocol_error(),
@@ -926,12 +1231,29 @@ impl App {
                 app,
                 arg,
             }),
-            UiMsg::Look(_)
-            | UiMsg::Own(_)
-            | UiMsg::Say { .. }
-            | UiMsg::Seen { .. }
-            | UiMsg::Older { .. }
-            | UiMsg::Web { .. } => {}
+            UiMsg::Look(look) => self.shared.order(Order::Look(look)),
+            UiMsg::Own(own) => self.own(own),
+            UiMsg::Say {
+                request,
+                friend,
+                text,
+            } => {
+                self.shared.order(Order::Say {
+                    request,
+                    friend,
+                    text,
+                    at: Instant::now(),
+                });
+                // It may have been refused already.
+                self.social_changed();
+            }
+            UiMsg::Seen { friend } => self.shared.order(Order::Seen(friend)),
+            UiMsg::Older { friend } => self.shared.order(Order::Older(friend)),
+            UiMsg::Web { page, id } => self.open_web(page, id),
+            UiMsg::WebFront => {
+                self.web.bring_front(self.keep_web());
+                self.web_changed();
+            }
         }
     }
 
@@ -952,9 +1274,9 @@ impl App {
         unsafe { KillTimer(self.hwnd, TIMER_HELLO) };
     }
 
-    fn mismatch(&self) {
+    fn mismatch(&mut self) {
         log!(Error, "ui.mismatch");
-        self.tray.balloon(TEXT_MISMATCH, true);
+        self.balloon(TEXT_MISMATCH, true);
     }
 
     fn send_state(&mut self) {
@@ -984,6 +1306,9 @@ impl App {
     fn tear_down(mut self, mutex: HostMutex) {
         self.key_watch = None;
         let mut had_ui = false;
+        // Both get their goodbye now and share the time for it.
+        let deadline = Instant::now() + UI_BYE_LIMIT;
+        self.web.say_bye();
         if let Some(link) = self.link.take() {
             had_ui = link.refreshing || link.exit_code().is_none();
             link.send(Outgoing::Msg(HostMsg::Bye(match self.end() {
@@ -993,10 +1318,15 @@ impl App {
             link.exited_within(UI_BYE_LIMIT);
         }
         self.tray.remove();
+        // A successor deletes the folder, and must not find it in use.
+        self.web.finish(deadline);
         // Nobody read the queue while we waited for the window. After DestroyWindow a sender
         // learns that we are gone, but a Quit from before must still count.
         self.take_late_quit();
         let end = self.end();
+        if end == End::Quit {
+            self.web.delete_last(self.keep_web());
+        }
         // Before the mutex is free, so that `--quit` never finds a moment in which nothing seems to run.
         let mark = match end {
             End::Park(..) => self.mark_successor(),
@@ -1040,6 +1370,9 @@ impl App {
         }
         if self.args.no_library {
             args.push(args::NO_LIBRARY.to_owned());
+        }
+        if self.args.no_announce {
+            args.push(args::NO_ANNOUNCE.to_owned());
         }
         if !with_ui {
             args.push("--tray".to_owned());

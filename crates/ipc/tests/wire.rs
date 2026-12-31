@@ -353,6 +353,7 @@ fn ui_messages() -> Vec<UiMsg> {
         UiMsg::Older { friend: 10 },
         web_page(Page::Store, 0),
         web_page(Page::Profile, u32::MAX),
+        UiMsg::WebFront,
     ]
 }
 
@@ -932,11 +933,11 @@ fn random_buffers_never_panic() {
     let kinds = [
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
         0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8A, 0x8B, 0x10, 0x11, 0x11, 0x12,
-        0x13, 0x14, 0x14, 0x15, 0x16, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91,
+        0x13, 0x14, 0x14, 0x15, 0x16, 0x8C, 0x8D, 0x8E, 0x8F, 0x90, 0x91, 0x92,
     ];
     let lengths = [
         11, 8, 0, 1, 1, 17, 0, 20, 10, 1, 12, 1, 24, 5, 10, 10, 0, 0, 0, 4, 7, 4, 0, 0, 5, 13, 10,
-        1, 34, 33, 7, 6, 19, 13, 5, 5, 2, 11, 4, 4, 5,
+        1, 34, 33, 7, 6, 19, 13, 5, 5, 2, 11, 4, 4, 5, 0,
     ];
     let mut decoded = 0;
 
@@ -1017,7 +1018,7 @@ fn unknown_kinds_and_the_wrong_direction_are_rejected() {
             if !(0x01..=0x16).contains(&kind) {
                 assert!(host_rejects(&frame), "host kind {kind:#x}");
             }
-            if !(0x81..=0x91).contains(&kind) {
+            if !(0x81..=0x92).contains(&kind) {
                 assert!(ui_rejects(&frame), "ui kind {kind:#x}");
             }
         }

@@ -377,6 +377,8 @@ pub enum UiMsg {
         /// An app or a friend, 0 for a page that needs neither.
         id: u32,
     },
+    /// Only brings the web window to the front. Loads nothing and starts nothing.
+    WebFront,
 }
 
 /// The variant name only: messages carry sign-in data, the list of games and private
@@ -431,6 +433,7 @@ impl fmt::Debug for UiMsg {
             UiMsg::Seen { .. } => "Seen",
             UiMsg::Older { .. } => "Older",
             UiMsg::Web { .. } => "Web",
+            UiMsg::WebFront => "WebFront",
         })
     }
 }

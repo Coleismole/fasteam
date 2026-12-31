@@ -30,8 +30,9 @@ fn main() {
 
 struct Case {
     name: &'static str,
-    /// Measure an open window with a library instead of the tray.
-    signed_in: bool,
+    /// Empty for the tray. `--signed-in` measures an open window with a library, `--friends` one
+    /// with friends.
+    mode: &'static str,
     extra: &'static str,
     expect_fail: &'static str,
     exit: i32,
@@ -39,10 +40,10 @@ struct Case {
     says: &'static str,
 }
 
-const CASES: [Case; 18] = [
+const CASES: [Case; 25] = [
     Case {
         name: "healthy",
-        signed_in: false,
+        mode: "",
         extra: "games=0",
         expect_fail: "private",
         exit: 1,
@@ -50,7 +51,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "ballast",
-        signed_in: false,
+        mode: "",
         extra: "ballast_mb=64",
         expect_fail: "private",
         exit: 0,
@@ -58,7 +59,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "spin",
-        signed_in: false,
+        mode: "",
         extra: "spin_pct=20",
         expect_fail: "cpu",
         exit: 0,
@@ -66,7 +67,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "tick",
-        signed_in: false,
+        mode: "",
         extra: "tick_ms=50",
         expect_fail: "wakes",
         exit: 0,
@@ -75,7 +76,7 @@ const CASES: [Case; 18] = [
     // A thread without one of our names, and outside the loop counter.
     Case {
         name: "stray",
-        signed_in: false,
+        mode: "",
         extra: "stray_ms=50",
         expect_fail: "wakes",
         exit: 0,
@@ -83,7 +84,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "dies",
-        signed_in: false,
+        mode: "",
         extra: "die_ms=12000",
         expect_fail: "private",
         exit: 2,
@@ -91,7 +92,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "parked",
-        signed_in: false,
+        mode: "",
         extra: "parked=1",
         expect_fail: "private",
         exit: 2,
@@ -99,7 +100,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "unnamed",
-        signed_in: false,
+        mode: "",
         extra: "unnamed=1",
         expect_fail: "private",
         exit: 2,
@@ -107,7 +108,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "stuck",
-        signed_in: false,
+        mode: "",
         extra: "ignore_quit=1",
         expect_fail: "private",
         exit: 2,
@@ -115,7 +116,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "surprise",
-        signed_in: false,
+        mode: "",
         extra: "signed_in=1",
         expect_fail: "private",
         exit: 2,
@@ -124,7 +125,7 @@ const CASES: [Case; 18] = [
     // A download must not hide in the numbers of an idle host, and none may linger in the answer.
     Case {
         name: "download",
-        signed_in: false,
+        mode: "",
         extra: "job=1,size_mb=1000000",
         expect_fail: "private",
         exit: 2,
@@ -132,7 +133,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "download-ended",
-        signed_in: false,
+        mode: "",
         extra: "job=1,size_mb=100",
         expect_fail: "private",
         exit: 1,
@@ -140,7 +141,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "library-download",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300,job=1,size_mb=1000000",
         expect_fail: "cpu",
         exit: 2,
@@ -148,7 +149,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "library",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300",
         expect_fail: "cpu",
         exit: 1,
@@ -156,7 +157,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "library-spin",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300,spin_pct=20",
         expect_fail: "cpu",
         exit: 0,
@@ -164,7 +165,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "no-covers",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300,no_covers=1",
         expect_fail: "cpu",
         exit: 2,
@@ -172,7 +173,7 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "no-library",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300,no_library=1",
         expect_fail: "cpu",
         exit: 2,
@@ -180,11 +181,68 @@ const CASES: [Case; 18] = [
     },
     Case {
         name: "no-sign-in",
-        signed_in: true,
+        mode: "--signed-in",
         extra: "apps=300,signed_in=0",
         expect_fail: "cpu",
         exit: 2,
         says: "the core did not sign in in time",
+    },
+    // An idle host has no chat, no web view and no open request. The numbers are the `SOCIAL_` bits.
+    Case {
+        name: "chat-left",
+        mode: "",
+        extra: "social=2",
+        expect_fail: "private",
+        exit: 2,
+        says: "a chat is open",
+    },
+    Case {
+        name: "web-left",
+        mode: "",
+        extra: "social=4",
+        expect_fail: "private",
+        exit: 2,
+        says: "there is a web view or its folder",
+    },
+    Case {
+        name: "request-left",
+        mode: "",
+        extra: "social=16",
+        expect_fail: "private",
+        exit: 2,
+        says: "a request to Steam is open",
+    },
+    Case {
+        name: "friends",
+        mode: "--friends",
+        extra: "social=41",
+        expect_fail: "cpu",
+        exit: 1,
+        says: "expected failure of cpu: was NOT caught",
+    },
+    Case {
+        name: "friends-spin",
+        mode: "--friends",
+        extra: "social=41,spin_pct=20",
+        expect_fail: "cpu",
+        exit: 0,
+        says: "expected failure of cpu: was caught",
+    },
+    Case {
+        name: "no-list",
+        mode: "--friends",
+        extra: "social=40",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "the friends list did not arrive in time",
+    },
+    Case {
+        name: "not-announced",
+        mode: "--friends",
+        extra: "social=9",
+        expect_fail: "cpu",
+        exit: 2,
+        says: "the host announces no state",
     },
 ];
 
@@ -217,7 +275,7 @@ fn check(case: &Case, dir: &Path) -> Result<(), String> {
     let out = Command::new(env!("CARGO_BIN_EXE_fasteam-bench"))
         .args(["run", "--core", "mock", "--mock-extra", case.extra])
         .args(["--expect-fail", case.expect_fail])
-        .args(case.signed_in.then_some("--signed-in"))
+        .args(Some(case.mode).filter(|mode| !mode.is_empty()))
         .arg("--dir")
         .arg(dir)
         .arg("--json")
@@ -240,21 +298,22 @@ fn check(case: &Case, dir: &Path) -> Result<(), String> {
         };
     }
     let json = json.unwrap();
+    let signed_in = !case.mode.is_empty();
     let private = number(&json, "private_mb");
     let expected = match case.name {
         "ballast" => 64.0..80.0,
         // The window is part of it, with its 2 MB of pretended covers.
-        _ if case.signed_in => 2.0..12.0,
+        _ if signed_in => 2.0..12.0,
         _ => 0.1..5.0,
     };
     if !expected.contains(&private) {
         return fail(&format!("private_mb is {private}"));
     }
-    let state = if case.signed_in { "in" } else { "out" };
+    let state = if signed_in { "in" } else { "out" };
     if !json.contains(&format!("\"logon\": \"{state}\"")) {
         return fail("wrong logon in the JSON");
     }
-    if case.signed_in && !(1.0..20_000.0).contains(&number(&json, "ms_to_library")) {
+    if case.mode == "--signed-in" && !(1.0..20_000.0).contains(&number(&json, "ms_to_library")) {
         return fail("wrong time to the library");
     }
     if number(&json, "fs-core") <= 0.0 {
@@ -301,6 +360,8 @@ static SNAPSHOT: AtomicU64 = AtomicU64::new(0);
 static MSG_IDS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 /// When the pretended download ends.
 static DOWNLOAD_END: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// The answer to the question about friends, chat and web views.
+static SOCIAL: AtomicU32 = AtomicU32::new(0);
 static LIBRARY: AtomicU32 = AtomicU32::new(0);
 static NO_LIBRARY: AtomicU32 = AtomicU32::new(0);
 /// Tells the stand-in window to ignore the mouse wheel.
@@ -364,6 +425,7 @@ fn host(exe: &Path) {
         let time = Duration::from_millis(count("size_mb") as u64 * 10);
         DOWNLOAD_END.set(Instant::now() + time).unwrap();
     }
+    SOCIAL.store(count("social"), Ordering::SeqCst);
     NO_LIBRARY.store(count("no_library"), Ordering::SeqCst);
     if count("no_covers") == 1 {
         std::env::set_var(NO_COVERS, "1"); // inherited by the window
@@ -490,6 +552,7 @@ unsafe extern "system" fn on_message(w: HWND, msg: u32, a: WPARAM, b: LPARAM) ->
             control::QUERY_WAKES => {
                 ((main as u64) << 32 | WAKES_CORE.load(Ordering::SeqCst) as u64) as LRESULT
             }
+            control::QUERY_SOCIAL => SOCIAL.load(Ordering::SeqCst) as LRESULT,
             control::QUERY_LIBRARY => LIBRARY.load(Ordering::SeqCst) as LRESULT,
             control::QUERY_DOWNLOADS => match DOWNLOAD_END.get() {
                 Some(end) if Instant::now() < *end => 2,

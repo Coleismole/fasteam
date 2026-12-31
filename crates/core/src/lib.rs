@@ -18,6 +18,7 @@ mod probe;
 mod real;
 mod signature;
 mod social;
+mod social_wire;
 mod stock;
 #[cfg(test)]
 mod testing;
@@ -48,9 +49,9 @@ pub use mock_social::{mock_friend_id, MockChat, MockLink, MockSocialReach};
 pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
 #[cfg(feature = "attended")]
 pub use signature::suspect;
-#[cfg(feature = "attended")]
-pub use social::SocialTest;
 pub use social::{Ask, Push, Reply, Session, Ticket};
+#[cfg(feature = "attended")]
+pub use social::{SocialProbe, SocialTest};
 pub use stock::ProcessWatch;
 
 pub enum Mode {
@@ -290,6 +291,11 @@ pub trait Core {
     /// Opens gates for the rest of this run. Only for `--social-test`.
     #[cfg(feature = "attended")]
     fn social_test(&mut self, _test: SocialTest) {}
+    /// What the live tests of friends and chat record, up to now.
+    #[cfg(feature = "attended")]
+    fn social_probe(&mut self) -> SocialProbe {
+        SocialProbe::default()
+    }
     /// Makes this a run that tests orders for real: from now on `order` refuses every app but
     /// this one, and with `None` every app. The gates of this build do not count for it, all other
     /// checks do. False, and then every app is refused, if `find_test_app` could not have found it.

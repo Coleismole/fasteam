@@ -36,7 +36,7 @@ pub struct Table {
     text: String,
     apps: Vec<App>,
     pub unknown: u32,
-    utc_offset_min: i16,
+    pub utc_offset_min: i16,
 }
 
 #[derive(Default)]
@@ -211,7 +211,7 @@ pub struct Filter {
 
 /// Appends `text` as the search sees it: lower case, no accents or trademark signs, every other
 /// sign as one space.
-fn fold(text: &str, out: &mut String) {
+pub fn fold(text: &str, out: &mut String) {
     const NFKD: DecomposingNormalizerBorrowed<'static> = DecomposingNormalizerBorrowed::new_nfkd();
     let start = out.len();
     // Trademark signs go first: NFKD would make letters of them.
@@ -238,7 +238,7 @@ fn fold(text: &str, out: &mut String) {
 }
 
 /// Numbers inside the names compare as numbers.
-fn compare_names(a: &str, b: &str) -> Ordering {
+pub fn compare_names(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.as_bytes(), b.as_bytes());
     loop {
         let (left, right) = (digits(a), digits(b));
@@ -300,17 +300,39 @@ fn thousands(n: u32) -> String {
 
 /// `now` and `played` are Unix seconds.
 fn played_text(played: Option<u32>, now: u64, utc_offset_min: i16) -> String {
-    let day = |seconds: u64| (seconds as i64 + i64::from(utc_offset_min) * 60).div_euclid(86_400);
-    let played = match played {
-        None => return UNKNOWN.to_owned(),
-        Some(0) => return "Never".to_owned(),
-        Some(played) => day(played.into()),
-    };
-    match day(now) - played {
+    match played {
+        None => UNKNOWN.to_owned(),
+        Some(0) => "Never".to_owned(),
+        Some(played) => day_text(
+            day_of(played.into(), utc_offset_min),
+            day_of(now, utc_offset_min),
+        ),
+    }
+}
+
+/// Seconds since 1970 at this place.
+fn local(seconds: u64, utc_offset_min: i16) -> i64 {
+    seconds as i64 + i64::from(utc_offset_min) * 60
+}
+
+/// Days since 1 January 1970.
+pub fn day_of(seconds: u64, utc_offset_min: i16) -> i64 {
+    local(seconds, utc_offset_min).div_euclid(86_400)
+}
+
+pub fn day_text(day: i64, today: i64) -> String {
+    match today - day {
         0 => "Today".to_owned(),
         1 => "Yesterday".to_owned(),
-        _ => date_text(played),
+        _ => date_text(day),
     }
+}
+
+/// "14:05".
+pub fn clock_text(seconds: u32, utc_offset_min: i16) -> String {
+    let minutes = local(seconds.into(), utc_offset_min).div_euclid(60);
+    let minutes = minutes.rem_euclid(24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 /// `day` counts from 1 January 1970.
@@ -335,7 +357,7 @@ fn date_text(day: i64) -> String {
     format!("{day_of_month} {} {year}", MONTHS[month as usize])
 }
 
-fn first_letter(name: &str) -> String {
+pub fn first_letter(name: &str) -> String {
     match name.chars().find(|c| c.is_alphanumeric()) {
         Some(c) => c.to_uppercase().collect(),
         None => "?".to_owned(),
@@ -799,6 +821,19 @@ mod tests {
             (49_710, "7 Feb 2106"),
         ] {
             assert_eq!(date_text(day), want);
+        }
+    }
+
+    #[test]
+    fn times_of_the_day() {
+        for (seconds, offset, want) in [
+            (0, 0, "00:00"),
+            (0, -1, "23:59"),
+            (50_700, 60, "15:05"),
+            (86_399, 0, "23:59"),
+            (u32::MAX, 840, "20:28"),
+        ] {
+            assert_eq!(clock_text(seconds, offset), want);
         }
     }
 

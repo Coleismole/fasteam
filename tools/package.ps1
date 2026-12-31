@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Puts the two built programs, a readme and the licences into one zip and writes SHA256SUMS.
+  Puts the three built programs, a readme and the licences into one zip and writes SHA256SUMS.
 
 .DESCRIPTION
-  -BinDir holds fasteam.exe and fasteam-ui.exe. The zip name says "unsigned" unless both carry a
-  valid signature. Needs cargo, because the licence list comes from the locked dependency tree.
+  -BinDir holds fasteam.exe, fasteam-ui.exe and fasteam-web.exe. The zip name says "unsigned" unless
+  all of them carry a valid signature. Needs cargo, because the licence list comes from the locked dependency tree.
   Prints the zip path. Any problem exits 1 and leaves no zip.
 #>
 [CmdletBinding()]
@@ -14,7 +14,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$programs = 'fasteam.exe', 'fasteam-ui.exe'
+$programs = 'fasteam.exe', 'fasteam-ui.exe', 'fasteam-web.exe'
 $sizeLimit = 25MB
 $utf8 = New-Object Text.UTF8Encoding $false
 # cargo writes UTF-8. Windows PowerShell would otherwise read it with the OEM code page.
@@ -26,8 +26,10 @@ $readme = @'
 fasteam VERSION - development build
 ===================================
 
-A lightweight desktop client for Steam on Windows. This is a test version: it can sign in, show
-your library, install, update, verify and uninstall games, but not start them. It is meant for developers only.
+A lightweight desktop client for Steam on Windows. This is a test version: it can sign in, show your
+library, install, update, verify and uninstall games, and open Steam's web pages. Chat and showing you
+to your friends are switched off until tests have proven them. It cannot start games. It is meant for
+developers only.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve
@@ -42,17 +44,23 @@ READ THIS FIRST
 - While it runs, it stops updates that Steam starts by itself. Steam makes them when you open it.
 
 USE
-- Keep both programs in the same folder and start fasteam.exe. Quit from the icon near the clock.
+- Keep the three programs in the same folder and start fasteam.exe. Quit from the icon near the clock.
 - "fasteam.exe --quit" does the same from a command line.
 - To remove it, sign out, quit, and delete this folder and the folder "fasteam" in %LOCALAPPDATA%.
 
 YOUR DATA
 - The folder "fasteam" in %LOCALAPPDATA% holds your sign-in (encrypted for your Windows user, never
-  your password), cover pictures, and logs without names, ids or games. Signing out deletes the
-  sign-in and the covers.
-- fasteam sends sign-in requests to Valve's sign-in service, only after you ask for one, and asks
-  Valve's picture server for the covers of the games that you scroll past. The Steam core has its own
-  connection to Steam. Nothing is sent to anybody else.
+  your password), three settings, cover pictures, and logs without names, ids or games. Signing out
+  deletes the sign-in and the covers.
+- fasteam itself asks only Valve: its sign-in service, after you ask for that, and its picture servers
+  for the covers and the friends that you scroll past. The Steam core has its own connection to Steam.
+- fasteam shows nothing about you to your friends until you choose a state in the tab Friends.
+- Steam's web pages open in a window of their own with "Microsoft Edge WebView2", a part of Windows.
+  You sign in there separately. These pages can load parts from other companies, a purchase leads to
+  the pages of payment providers, and Microsoft checks addresses for dangerous sites (SmartScreen).
+  Cookies are deleted when you close that window, unless you choose to stay signed in there. Closing it
+  does not end that sign-in at Valve before it expires.
+- There is no telemetry and no server of ours.
 - Signing out does not remove the device "fasteam" from your account. Steam on this PC may use the
   same sign-in: if you remove the device in Steam Guard, Steam may ask you to sign in again.
 
@@ -74,6 +82,37 @@ LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE A
 NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+'@
+
+# Microsoft's loader inside fasteam-web.exe. The package that brings it along names only its own licence.
+$loaderText = @'
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 '@
 
 function Invoke-Cargo([string[]]$Arguments) {
@@ -151,7 +190,7 @@ function Assert-NoUserPath([string]$Path) {
 function New-ThirdPartyText {
     $target = 'x86_64-pc-windows-msvc'
     # "normal" without proc macros is what ends up inside the programs.
-    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'fasteam', '-p', 'fasteam-ui', '--target', $target,
+    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'fasteam', '-p', 'fasteam-ui', '-p', 'fasteam-web', '--target', $target,
         '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p}|{l}')
     $lines = @($tree | ForEach-Object { $_ -replace ' \(\*\)$', '' } |
             Where-Object { $_ -and $_ -notmatch '^fasteam[a-z-]* v[^ ]+ \(' } | Sort-Object -Unique)
@@ -199,15 +238,18 @@ function New-ThirdPartyText {
         }
         $row.Used = @(& $addText $text)
     }
+    if (-not ($lines -match '^webview2-com-sys ')) { throw 'webview2-com-sys is gone. Is the loader of WebView2 still inside?' }
+    $loader = & $addText ($loaderText -replace "`r", '')
     $rust = Read-RustNotices
     $rustTexts = @((& $addText $rust.Own), (& $addText "MIT License`n`nCopyright (c) The Rust Project Contributors`n`n$($mitText -replace "`r", '')"))
 
     $out = New-Object Collections.Generic.List[string]
-    $out.Add('Third-party software inside fasteam.exe and fasteam-ui.exe')
+    $out.Add('Third-party software inside fasteam.exe, fasteam-ui.exe and fasteam-web.exe')
     $out.Add('')
     $out.Add('Where a licence says "OR", any one of the choices applies. The numbers name the texts below.')
     $out.Add('')
     $out.Add("Rust standard library | MIT OR Apache-2.0, parts differ, see its first text | text $($rustTexts -join ', ')")
+    $out.Add("Microsoft WebView2 loader, in fasteam-web.exe | BSD-3-Clause | text $loader")
     foreach ($row in $rows) { $out.Add("$($row.Key) | $($row.Licence) | text $($row.Used -join ', ')") }
     $out.Add('')
     $out.Add('Packages that the Rust project lists for its standard library, with their authors. Not all of them')

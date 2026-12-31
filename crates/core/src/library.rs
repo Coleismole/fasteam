@@ -267,6 +267,17 @@ impl Library {
         Ok(AppRead::Listed)
     }
 
+    /// Empty if the core does not know it, or if this build cannot say.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn name(&self, id: u32) -> Result<String, CoreError> {
+        match self.data {
+            Some(_) => Ok(clean(&self.text(id, NAME)?)),
+            None => Ok(String::new()),
+        }
+    }
+
     /// One entry of the app data. All zero if the core does not have it.
     unsafe fn entry(&self, id: u32, key: &CStr, size: usize) -> Result<Buffer<u8>, CoreError> {
         let m = self.data.as_ref().ok_or(unavailable())?;

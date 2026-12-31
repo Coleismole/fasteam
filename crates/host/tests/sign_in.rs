@@ -28,7 +28,7 @@ fn saved_sign_in_and_library() {
         0,
         "nothing is read without a window"
     );
-    assert!(!risk_file(&mock).exists());
+    assert!(!has_mark(&mock));
 
     mock.show();
     let window = wait_window(&mock, None);
@@ -44,7 +44,7 @@ fn saved_sign_in_and_library() {
     let messages = window.messages();
     let at = |wanted: &HostMsg| messages.iter().position(|msg| msg == wanted);
     assert!(at(&HostMsg::LibNone(LibGap::Reading)) < at(&HostMsg::LibStart));
-    assert!(library_sent(&mock) && !risk_file(&mock).exists());
+    assert!(library_sent(&mock) && !has_mark(&mock));
 
     // Entries without details are looked up once more, ten seconds later, and only once.
     wait_for("second reading", LONG, || {
@@ -62,7 +62,7 @@ fn saved_sign_in_and_library() {
     mock.quit();
     assert_eq!(host.exit_code(LONG), Some(0));
     assert_eq!(next.messages().last(), Some(&HostMsg::Bye(ByeReason::Quit)));
-    assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+    assert!(session_file(&mock).exists() && !has_mark(&mock));
     mock.assert_logs_clean();
 }
 
@@ -94,7 +94,7 @@ fn unreadable_library() {
     window.wait("unavailable", gap(LibGap::Unavailable));
     window.wait_stage(Stage::In);
     assert!(!library_sent(&mock) && !window.has_library_data());
-    assert!(!risk_file(&mock).exists());
+    assert!(!has_mark(&mock));
     mock.quit();
 }
 
@@ -221,7 +221,7 @@ fn refused_sign_ins() {
         let view = window.wait_note(stage, note);
         assert_eq!((view.attempt, view.code), (0, result));
         assert_eq!(session_file(&mock).exists(), kept, "{result}");
-        assert!(!risk_file(&mock).exists());
+        assert!(!has_mark(&mock));
         if note == Note::Limited {
             // The core was told to wait, so the sign-in service is not asked either.
             window.send(&UiMsg::StartQr);
@@ -254,7 +254,7 @@ fn killed_during_logon() {
     assert_eq!(count(&mock, "core.log_on"), 0, "no automatic sign-in");
     window.send(&UiMsg::UseSaved);
     window.wait_stage(Stage::In);
-    assert!(!risk_file(&mock).exists());
+    assert!(!has_mark(&mock));
     mock.quit();
     assert_eq!(host.exit_code(LONG), Some(0));
 
@@ -269,9 +269,7 @@ fn slow_logon_is_no_crash() {
     let _host = mock.start_ready(&["--tray"]);
     wait_for("risk", LONG, || risk_file(&mock).exists().then_some(()));
     let start = Instant::now();
-    wait_for("end of the risk", LONG, || {
-        (!risk_file(&mock).exists()).then_some(())
-    });
+    wait_for("end of the risk", LONG, || (!has_mark(&mock)).then_some(()));
     assert!(start.elapsed() > 8 * SECOND);
     assert_eq!(mock.snapshot().map(|s| s.logon), Some(Logon::Connecting));
     mock.quit();
@@ -387,7 +385,7 @@ fn a_session_that_cannot_be_deleted() {
     // As soon as the other program is done, the file goes by itself.
     drop(reader);
     window.wait_note(Stage::Out, Note::None);
-    assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+    assert!(!session_file(&mock).exists() && !has_mark(&mock));
 
     // A new sign-in replaces one that could not be deleted, and is used at the next start.
     window.send(&UiMsg::StartQr);
@@ -436,7 +434,7 @@ fn qr_scenarios() {
         assert!(!mock.host_log_has("auth."), "nothing before the click");
         window.send(&UiMsg::StartQr);
         window.wait_load();
-        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        assert!(session_file(&mock).exists() && !has_mark(&mock));
 
         let mut views = views(&window);
         // A window can be faster than the first step of the core.
@@ -803,7 +801,7 @@ fn sign_out_in_the_tick_of_a_takeover() {
     assert_eq!(old.exit_code(TAKEOVER), Some(0));
     mock.wait_parked(&old, ParkReason::StockSteam, LONG);
     assert!(mock.host_log_has("core.takeover by_registry=false"));
-    assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+    assert!(!session_file(&mock).exists() && !has_mark(&mock));
     // The window must know before it ends, or the covers would stay.
     let last = views(&window).pop().map(|view| view.stage);
     assert!(last == Some(Stage::Out));
@@ -852,7 +850,7 @@ fn takeover_at_every_stage() {
         let bye = window.messages().pop();
         assert_eq!(bye, Some(HostMsg::Bye(ByeReason::Restarting)), "{what}");
         assert_eq!(session_file(&mock).exists(), stored, "{what}");
-        assert!(!risk_file(&mock).exists(), "{what}");
+        assert!(!has_mark(&mock), "{what}");
 
         if stored {
             // With Steam gone, one click brings everything back.
@@ -877,7 +875,7 @@ fn takeover_at_any_moment_of_a_sign_in() {
         window.send(&UiMsg::StartQr);
         std::thread::sleep(Duration::from_millis(400 + step * 60));
         let (_steam, _parked) = take_over(&mock, &old, &format!("step {step}"));
-        assert!(!risk_file(&mock).exists() && !mock.data().join("session.tmp").exists());
+        assert!(!has_mark(&mock) && !mock.data().join("session.tmp").exists());
         // Whatever the core was given is stored, too.
         assert!(session_file(&mock).exists() || !mock.host_log_has("core.log_on"));
         mock.quit();
@@ -941,7 +939,7 @@ fn foreign_downloads_are_cut_off() {
         assert_eq!(stages.last(), Some(&Stage::In));
         assert_eq!(count(&mock, "core.logon state=in"), 1);
         assert_eq!(count(&mock, "core.log_on"), 1);
-        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        assert!(session_file(&mock).exists() && !has_mark(&mock));
         mock.quit();
         assert_eq!(host.exit_code(LONG), Some(0));
         assert!(!mock.host_log_has("dl.stop"), "nothing to wait for");
@@ -954,7 +952,7 @@ fn without_reach_there_is_no_brake() {
     let mock = product(",signed_in=1,reach=none,foreign=1");
     let host = signed_in_tray(&mock);
     std::thread::sleep(FOREIGN_RUNS);
-    assert!(!risk_file(&mock).exists());
+    assert!(!has_mark(&mock));
     mock.quit();
     assert_eq!(host.exit_code(LONG), Some(0));
     assert_eq!(count(&mock, " dl.reach reach=none"), 1);
@@ -991,7 +989,7 @@ fn killed_after_the_first_hold() {
     assert_eq!(count(&mock, " dl.blocked"), 1);
     assert_eq!(count(&mock, " dl.reach reach=none"), 1);
     assert_eq!(count(&mock, " dl.held "), 0);
-    assert!(!risk_file(&mock).exists());
+    assert!(!has_mark(&mock));
     mock.quit();
     assert_eq!(host.exit_code(LONG), Some(0));
     assert!(!mock.host_log_has("dl.stop"));
@@ -1020,7 +1018,7 @@ fn quit_waits_for_a_foreign_download() {
         let log = mock.log("host.log");
         assert!(log.find(" dl.stop ") < log.find(" core.log_off "));
         assert!(log_off(&mock).1 && !mock.host_log_has("host.watchdog"));
-        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        assert!(session_file(&mock).exists() && !has_mark(&mock));
         mock.assert_logs_clean();
     }
 }
@@ -1040,7 +1038,7 @@ fn takeover_during_a_foreign_download() {
         assert!((1_500..2_000).contains(&ms) && !done, "{ms} {done}");
         assert_eq!(log_off(&mock).1, extra.is_empty());
         assert!(!mock.host_log_has("host.watchdog"));
-        assert!(session_file(&mock).exists() && !risk_file(&mock).exists());
+        assert!(session_file(&mock).exists() && !has_mark(&mock));
         mock.quit();
         mock.assert_logs_clean();
     }
@@ -1096,7 +1094,7 @@ fn sign_out_during_a_foreign_download() {
         }
         assert!(log_off(&mock).1, "{then}");
         assert!(!mock.host_log_has("host.watchdog"));
-        assert!(!session_file(&mock).exists() && !risk_file(&mock).exists());
+        assert!(!session_file(&mock).exists() && !has_mark(&mock));
         mock.assert_logs_clean();
     }
 }

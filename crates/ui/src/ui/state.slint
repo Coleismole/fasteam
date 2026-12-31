@@ -1,6 +1,6 @@
 // What the program tells the window, and what the window tells the program.
 
-export enum Tab { games, downloads, account, about }
+export enum Tab { games, friends, downloads, store, account, about }
 
 export enum Page { status, sign-in, working, qr, guard, held, library }
 
@@ -212,4 +212,139 @@ export global Ask {
     callback yes();
     callback no();
     callback folder-chosen();
+}
+
+export struct FriendItem {
+    name: string,
+    font: string,
+    // Also what somebody plays, or that a text was not sent.
+    state: string,
+    state-font: string,
+    // Stands in for a missing picture.
+    letter: string,
+    has-picture: bool,
+    picture: image,
+    unread: int,
+    // Not a friend yet.
+    request: bool,
+    // Shown as anything but offline.
+    here: bool,
+    label: string,
+}
+
+// The tab Friends without the chat.
+export global Friends {
+    in property <[FriendItem]> rows;
+    // Row of the selected friend, -1 if it is not visible.
+    in property <int> current: -1;
+    // Why there are no rows.
+    in property <string> empty-text;
+    in-out property <string> search;
+    // Ctrl+F was pressed, and the search field has not taken the focus yet.
+    in-out property <bool> find;
+    // Where the list stands, also while a chat hides it.
+    in-out property <length> scroll-y;
+    // What fasteam announces about the user.
+    in property <string> own;
+    in property <bool> can-choose;
+    // The choice: 0 none yet, 1 online, 2 invisible, 3 offline.
+    in property <int> state;
+    // Why there is less than everything. Empty if there is not.
+    in property <string> reach;
+    in property <bool> can-list;
+    in property <bool> can-chat;
+    // 0 off, 1 without a name, 2 with it.
+    in property <int> notices;
+    // Messages of all friends together. Empty for none.
+    in property <string> unread;
+
+    callback filter-edited();
+    // A click of the mouse on a row. False if somebody else stood there a moment ago.
+    callback clicked(row: int) -> bool;
+    callback select(row: int);
+    // The chat with the selected friend, or the page for a request.
+    callback open();
+    callback open-profile();
+    callback open-requests();
+    callback open-web-chat();
+    callback scrolled(first: int, count: int);
+    callback choose-state(state: int);
+    callback choose-notices(notices: int);
+}
+
+export enum RowKind { older, day, text }
+
+export struct ChatRow {
+    kind: RowKind,
+    text: string,
+    font: string,
+    // Too long to measure how wide it would like to be.
+    wide: bool,
+    time: string,
+    mine: bool,
+    // "Sending...", or why it was not sent.
+    state: string,
+    refused: bool,
+    busy: bool,
+    label: string,
+}
+
+export global Chat {
+    // One entry while a chat is open. Another chat is another page, with nothing left of the last.
+    in property <[int]> pages;
+    in property <FriendItem> head;
+    in property <[ChatRow]> rows;
+    in property <string> empty-text;
+    in property <bool> can-retry;
+    in property <bool> has-field;
+    // What stands in place of the field.
+    in property <string> no-field;
+    in-out property <string> text;
+    in property <string> counter;
+    in property <string> notice;
+    in property <bool> sending;
+    // The newest message, for a screen reader only.
+    in property <string> said;
+    // The end of the list is in sight, and has to stay there.
+    in-out property <bool> at-end: true;
+    // Counts how often the list has to go to its end.
+    in property <int> jump;
+    // A row that has to stay in sight when others come above it, or -1.
+    in-out property <int> keep-row: -1;
+
+    callback back();
+    callback older();
+    callback retry();
+    // The user has used a key, the mouse or the wheel.
+    callback input();
+    // An input method has ended a composition.
+    callback composed();
+    callback enter(repeat: bool, composing: bool);
+    callback send();
+    // False if the text is too long and has to go back to what it was.
+    callback edited(text: string) -> bool;
+}
+
+// The pages of Steam in the web window. The tab Store has most of them.
+export global Web {
+    // Empty while there is no web window.
+    in property <string> status;
+    in property <bool> failed;
+    in property <bool> can-front;
+    in-out property <bool> keep;
+    // Steam has other news.
+    in property <bool> news;
+
+    callback store();
+    callback cart();
+    callback community();
+    callback market();
+    callback workshop();
+    callback support();
+    callback news-page();
+    // Of the game whose page is open.
+    callback app-store();
+    callback app-workshop();
+    callback to-front();
+    callback set-keep(keep: bool);
 }

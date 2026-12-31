@@ -1,5 +1,5 @@
-//! The benchmark gate of SPEC 9 (Phase 1), 10 (Phase 2) and 11 (Phase 3). Exit codes: 0 pass, 1 over
-//! budget or a broken `pe` rule, 2 invalid measurement or wrong use.
+//! The benchmark gate of SPEC 9 (Phase 1), 10 (Phase 2), 11 (Phase 3) and 12 (Phase 4). Exit codes:
+//! 0 pass, 1 over budget or a broken `pe` rule, 2 invalid measurement or wrong use.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod budgets;
@@ -18,7 +18,8 @@ use effect::Measured;
 use scenario::{Options, Outcome, Report};
 
 const USAGE: &str = "\
-fasteam-bench run --dir <folder> --core mock|real [--signed-in] [--mock-extra <k=v,..>]
+fasteam-bench run --dir <folder> --core mock|real [--signed-in | --friends] [--announced]
+                  [--mock-extra <k=v,..>]
                   [--expect-fail private|commit|cpu|wakes] [--json <file>]
 fasteam-bench window-effect --dir <folder> [--json <file>]   (starts Valve's core)
 fasteam-bench no-steam --dir <folder>
@@ -71,8 +72,13 @@ fn parse(args: &[String]) -> Option<Command> {
         (None, None, None, None, None);
     let mut rest = rest.to_vec();
     let count = rest.len();
-    rest.retain(|arg| arg != "--signed-in");
-    let signed_in = rest.len() < count;
+    let mut take = |flag: &str| {
+        let before = rest.len();
+        rest.retain(|arg| arg != flag);
+        rest.len() < before
+    };
+    let (signed_in, friends) = (take("--signed-in"), take("--friends"));
+    let announced = take("--announced");
     let (pairs, odd) = rest.as_chunks::<2>();
     if !odd.is_empty() {
         return None;
@@ -97,19 +103,29 @@ fn parse(args: &[String]) -> Option<Command> {
             if core == CoreKind::Real && (mock_extra.is_some() || expect_fail.is_some()) {
                 return None;
             }
+            // The friends of the mock are made up. Announcing needs somebody who is signed in.
+            if friends && (signed_in || core == CoreKind::Real)
+                || announced && !(signed_in && core == CoreKind::Real)
+            {
+                return None;
+            }
             let options = Options {
                 dir,
                 core,
                 signed_in,
+                friends,
+                announced,
                 mock_extra,
                 expect_fail,
             };
             Some(Command::Run { options, json })
         }
         // It has no `--core`, because it only makes sense with the real one.
-        "window-effect" if core.is_none() && !signed_in && mock_extra.is_none() => expect_fail
-            .is_none()
-            .then_some(Command::WindowEffect { dir, json }),
+        "window-effect" if core.is_none() && rest.len() == count && mock_extra.is_none() => {
+            expect_fail
+                .is_none()
+                .then_some(Command::WindowEffect { dir, json })
+        }
         "no-steam" if count == 2 => Some(Command::NoSteam { dir }),
         _ => None,
     }
@@ -153,10 +169,9 @@ fn check_files(files: &[PathBuf]) -> Result<bool, String> {
     let mut good = true;
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let program = pe::Program::of(&name).ok_or(format!("{name} is none of our programs"))?;
         let bytes = std::fs::read(file).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let broken = pe::check(&bytes, pe::Program::of(&name), &|dll| {
-            system32.join(dll).is_file()
-        });
+        let broken = pe::check(&bytes, program, &|dll| system32.join(dll).is_file());
         good &= broken.is_empty();
         println!("{name}: {}", if broken.is_empty() { "ok" } else { "FAIL" });
         for line in broken {
@@ -171,11 +186,11 @@ fn to_table(core: CoreKind, report: &Report) -> String {
         CoreKind::Mock => "Mock core: our own overhead only, without Valve's code\n".to_owned(),
         CoreKind::Real => "Real core\n".to_owned(),
     };
-    out += "scenario   private MB  commit MB  CPU %   wakes/s loop  switches/s ours  all threads  failed\n";
+    out += "scenario        private MB  commit MB  CPU %   wakes/s loop  switches/s ours  all threads  failed\n";
     for o in &report.outcomes {
         let t = &o.totals;
         out += &format!(
-            "{:<10} {:>10.2} {:>10.2} {:>6.3} {:>14.2} {:>16.2} {:>12.2}  {}\n",
+            "{:<15} {:>10.2} {:>10.2} {:>6.3} {:>14.2} {:>16.2} {:>12.2}  {}\n",
             o.scenario.name(),
             t.private_mb,
             t.commit_mb,
@@ -185,6 +200,10 @@ fn to_table(core: CoreKind, report: &Report) -> String {
             t.switches_all,
             failed_names(o).join(" "),
         );
+    }
+    for scenario in &report.not_measured {
+        let why = "NOT MEASURED, this PC has no WebView2 runtime";
+        out += &format!("{}: {why}\n", scenario.name());
     }
     for o in &report.outcomes {
         if let Some(ms) = o.ms_to_library {
@@ -294,7 +313,11 @@ fn to_json(core: CoreKind, report: &Report) -> String {
             t.wakes_loop
         )
     };
-    let limit = |v: Option<f64>| v.map_or("null".to_owned(), |v| v.to_string());
+    let finite = |v: &f64| v.is_finite();
+    let limit = |v: Option<f64>| {
+        v.filter(finite)
+            .map_or("null".to_owned(), |v| v.to_string())
+    };
     let scenarios: Vec<String> = report
         .outcomes
         .iter()
@@ -322,8 +345,8 @@ fn to_json(core: CoreKind, report: &Report) -> String {
                 o.logon.code(),
                 o.ms_to_library.map_or("null".to_owned(), |ms| ms.to_string()),
                 windows.join(",\n"),
-                l.private_mb,
-                l.commit_mb,
+                limit(Some(l.private_mb)),
+                limit(Some(l.commit_mb)),
                 limit(l.cpu_pct),
                 limit(l.wakes_threads),
                 limit(l.switches_all),
@@ -332,10 +355,16 @@ fn to_json(core: CoreKind, report: &Report) -> String {
             )
         })
         .collect();
+    let not_measured: Vec<String> = report
+        .not_measured
+        .iter()
+        .map(|scenario| format!("\"{}\"", scenario.name()))
+        .collect();
     format!(
-        "{}  \"trust\": \"{}\",\n  \"scenarios\": {{\n{}\n  }}\n}}\n",
+        "{}  \"trust\": \"{}\",\n  \"not_measured\": [{}],\n  \"scenarios\": {{\n{}\n  }}\n}}\n",
         json_head(core),
         report.trust.code(),
+        not_measured.join(", "),
         scenarios.join(",\n")
     )
 }
@@ -371,6 +400,8 @@ mod tests {
             "run --dir x --core mock --mock-extra spin_pct=5 --expect-fail cpu",
             "run --signed-in --dir x --core real --json out.json",
             "run --dir x --core mock --mock-extra churn=1 --expect-fail cpu --signed-in",
+            "run --dir x --core mock --friends --mock-extra friend_churn=2000 --expect-fail cpu",
+            "run --dir x --core real --signed-in --announced",
             "window-effect --dir x",
             "window-effect --json out.json --dir x",
             "no-steam --dir x",
@@ -386,6 +417,12 @@ mod tests {
             "run --dir x --core mock --expect-fail ram",
             "run --dir x --core real --mock-extra games=1",
             "run --dir --signed-in x",
+            "run --dir x --core mock --signed-in --friends",
+            "run --dir x --core real --friends",
+            "run --dir x --core real --announced",
+            "run --dir x --core mock --signed-in --announced",
+            "window-effect --dir x --friends",
+            "no-steam --dir x --announced",
             "window-effect",
             "window-effect --dir x --core mock",
             "window-effect --dir x --signed-in",

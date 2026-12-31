@@ -6,6 +6,7 @@
 #![allow(dead_code)] // each test program uses a part of this
 #![allow(clippy::print_stderr)] // logs of a failed test
 
+pub mod web;
 pub mod window;
 
 use std::ffi::OsStr;
