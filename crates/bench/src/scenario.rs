@@ -37,6 +37,8 @@ const LINK_PROVEN: bool = false;
 const WEB_END: Duration = Duration::from_secs(7);
 /// After the key, until the host has heard of the chat.
 const CHAT_CHECK: Duration = Duration::from_millis(1500);
+/// The window ignores what is pressed right after something has moved.
+const BUTTON_PAUSE: Duration = Duration::from_secs(1);
 /// Requests stand above the friends, and nobody can chat with them.
 const CHAT_TRIES: u32 = 40;
 const FRIENDS: u32 = 300;
@@ -735,9 +737,11 @@ fn open_chat(host: &Host) -> Result<(), String> {
     Err("no chat opened".into())
 }
 
-/// The first button of the Store tab has the focus when the tab opens.
+/// The first button of the Store tab has the focus when the tab opens, so another tab comes first.
 fn open_web(host: &Host) -> Result<(), String> {
+    host.open_tab(Tab::Friends)?;
     host.open_tab(Tab::Store)?;
+    std::thread::sleep(BUTTON_PAUSE);
     host.press(&[ENTER])?;
     host.wait_web()
 }
