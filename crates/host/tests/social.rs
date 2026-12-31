@@ -1039,11 +1039,11 @@ fn a_view() {
     window.open(Page::Market, 0);
     web.wait_seen("open:6:0 focus ");
     // Only to the front: the page must not be loaded again.
-    window.open(Page::Market, 0);
+    window.send(&UiMsg::WebFront);
     web.wait_seen("open:6:0 focus focus ");
-    // Another number is another page.
-    window.open(Page::StoreApp, 20);
-    web.wait_seen("focus focus open:2:20 focus ");
+    // A door loads its page, also the last one: the user may have gone on from there.
+    window.open(Page::Market, 0);
+    web.wait_seen("focus focus open:6:0 focus ");
     window.close();
     std::thread::sleep(SECOND);
     assert!(web.proc.alive());

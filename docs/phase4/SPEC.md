@@ -133,6 +133,7 @@ No type here derives `Debug`. Messages print their variant name only. `Denial` g
 | 0x8F | `Seen` | friend u32 |
 | 0x90 | `Older` | friend u32 |
 | 0x91 | `Web` | page u8, id u32 (needed for 2 and 5, allowed for 7, otherwise 0) |
+| 0x92 | `WebFront` | 0. Only brings the web window to the front |
 
 - **Packed row:** id u32, relation u8, mood u8, app u32, avatar 20 bytes, name length u8 (max 128), nick length u8 (max 128), game length u8 (max 64), name, nick, game. That is 33 bytes plus text. At most 2,500 rows per load. An avatar of zeros means none.
 - **Line:** time u32, ordinal u32, from_me u8, kind u8, goes_on u8, length u16, text. That is 13 bytes plus text. A long message is cut into parts at character borders; `goes_on` means that the next line belongs to the same message. Above 16 KiB it ends with "...".
@@ -333,7 +334,7 @@ handlers: extern "system" fn(*mut Buffer, i32) -> u8, both return 0
 
 ### 7.1 Threads, commands, ticks
 - `fs-core` makes all calls. Command bit `SOCIAL = 1024`. `Shared` gains a FIFO of 8 orders from the window with its number, and one slot for output. Texts in it are `Secret`.
-- **What the window gets by itself:** after every greeting `Social` and `Unread`; both again at each change. A `Show` for a window that has to be opened first waits for its greeting. `Social` for a change of the web view comes from `fs-main`, everything else in it from `fs-core`: one struct behind one mutex, always sent complete.
+- **What the window gets by itself:** after every greeting `Social` and `Unread`; both again at each change, and `Unread` also after each new sign-in, even if it is empty and unchanged: the window drops its counts at the end of a sign-in. A `Show` for a window that has to be opened first waits for its greeting. `Social` for a change of the web view comes from `fs-main`, everything else in it from `fs-core`: one struct behind one mutex, always sent complete.
 - Order per tick: ..., content, then at most **one** order, one slice of the list, the open requests, the pushes.
 - Tick **250 ms** while a chat is open in a greeted window or a request is open, else 1100 ms. No new timer and no new thread. A message in the tray is noticed at most about 1.1 s late.
 - `Risk::Social` is written before the first use of each group in a process (list, link, each kind of request, announcing) and cleared 10 s later or at a normal stop. A second use inside that time only extends it. The mark of another group of calls (`SignIn`, `Library`, `SignOut`, `Content`) is never overwritten; the call waits. A `Say` that has waited 10 s is answered with `TooFast` and not sent: a text must not go out long after the key. Found at start: reach is `None` for this run.
@@ -384,7 +385,7 @@ The choice is kept in `settings.bin`. At `Unset` nothing is sent, ever.
 - An order of a window that is gone, or one that waited while a Quit, takeover, sign-out or loss of `In` came, is dropped and wiped. A window that still exists gets `SignedOut`. A text never survives into another process.
 
 ### 7.5 Web program
-`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one. If page and number are those of the last `Open`, it sends only `Focus`: "Bring to front" must not load the page again.
+`web_link.rs`. At most one process. `Web` starts it, or sends `Open` and `Focus` to the running one, also for the page that was asked for last: the user may have gone on from there. `WebFront` sends only `Focus`, and nothing if no view runs. **In `Payment` every `Web` sends only `Focus`**: a click elsewhere in fasteam must not throw a payment away.
 
 - Start as for the window: our own folder, handle list, exactly two pipe ends, no address on the command line. `Hello` within 10 s with the same `proto` and `build`, else the program is ended: `Failed(Protocol)`.
 - **Environment:** a copy that the host made at the start of `main`, before Valve's code was loaded, without the variables that begin with `WEBVIEW2_`. *Why:* the core can add variables of its own to our process [G], and pages must not run in a program that carries them.
@@ -470,7 +471,7 @@ Inside Friends. Back and Escape return to the same row. It sends `Look(Chat)`.
 - **The line belongs to the friend whose chat stood there when the key was pressed.** The text in the field is dropped when another chat opens. For 500 ms after the page changed, Enter and Send do nothing. *Why:* a private text to the wrong person cannot be taken back.
 - A sent text stands in the list as "Sending..." until its `Said`. Then the line of the host replaces it. After a refusal it stays with the reason and the button **Copy**, never **Send again**.
 - While one text is open, Send is disabled, the field is not.
-- `Seen` is sent only when the chat was opened by the user, or he pressed a key, clicked or scrolled in it, and only if the newest line is visible. A line that arrives while nobody is there stays unread.
+- `Seen` is sent only when the chat was opened by the user, or he pressed a key, clicked or scrolled in it, and only if the newest line is visible. A line that arrives while nobody is there stays unread. "Opened" counts once: it ends when the history is complete, when the connection is lost, and 30 s after the click.
 
 | `SayWhy` | Text |
 |---|---|
@@ -581,7 +582,7 @@ Subscribing in the Workshop is a matter of the page. Whether our core then loads
 ## 10. Logging (all owners)
 **Never:** SteamID or account id, name, nickname, number of a picture, text, length of a text, number of friends, requests, messages or unread ones, the chosen or shown state, page or its id, address, host, title, the setting for notices.
 
-Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`. `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
+Events: `social.reach reach`, `social.list ms`, `social.link ok ms`, `social.gap`, `social.said result ms`, `social.failed op code`, `social.blocked`, `web.started ms`, `web.ended code ms`, `web.failed why`, `web.wiped ok ms`, `web.start_failed code`, `settings.failed op code` (codes of Windows). `social.said` never says to whom. No event for a push, a notice or an announced state: a log of them would show the user's day.
 
 ## 11. Mock (owner 2)
 Reach is `Full` although the trust is `Unknown`. Everything is in memory. Friend ids are built from a number at run time.

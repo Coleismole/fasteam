@@ -910,8 +910,8 @@ impl App {
     }
 
     fn open_web(&mut self, page: Page, id: u32) {
-        self.web.open(page, id, self.keep_web());
-        if page == Page::News {
+        let opened = self.web.open(page, id, self.keep_web());
+        if opened && page == Page::News {
             self.shared.social(|desk| desk.change(|s| s.news = false));
         }
         self.web_changed();
@@ -1250,6 +1250,10 @@ impl App {
             UiMsg::Seen { friend } => self.shared.order(Order::Seen(friend)),
             UiMsg::Older { friend } => self.shared.order(Order::Older(friend)),
             UiMsg::Web { page, id } => self.open_web(page, id),
+            UiMsg::WebFront => {
+                self.web.bring_front(self.keep_web());
+                self.web_changed();
+            }
         }
     }
 

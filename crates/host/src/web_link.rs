@@ -295,25 +295,26 @@ impl WebLink {
         }
     }
 
-    pub fn open(&mut self, page: Page, id: u32, keep: bool) {
+    /// Whether the page was asked for. A payment page is never replaced: then the window only
+    /// comes to the front.
+    pub fn open(&mut self, page: Page, id: u32, keep: bool) -> bool {
+        if self.is_payment() {
+            self.bring_front(keep);
+            return false;
+        }
         if let Some(view) = &mut self.view {
-            let is_same = std::mem::replace(&mut view.page, (page, id)) == (page, id);
+            view.page = (page, id);
             if view.greeted {
-                unsafe { AllowSetForegroundWindow(view.pid) };
-                // Bringing it to the front must not load the page again.
-                let opened = is_same || view.send(ToWeb::Open { page, id });
-                if !(opened && view.send(ToWeb::Focus)) {
-                    // It takes nothing any more.
-                    self.fail(WebWhy::Crashed, keep);
-                }
+                view.send(ToWeb::Open { page, id });
+                self.bring_front(keep);
             }
-            return;
+            return true;
         }
         self.clean(keep);
         if self.ending.is_some() {
             self.next = Some((page, id));
             self.state = (WebState::Starting, WebWhy::None);
-            return;
+            return true;
         }
         match self.start(page, id, keep) {
             Ok(view) => {
@@ -325,6 +326,19 @@ impl WebLink {
                 log!(Error, "web.start_failed", code = Os(code));
                 self.set_failed(WebWhy::Create);
             }
+        }
+        true
+    }
+
+    /// Loads nothing. Without a window that has said hello there is nothing to do.
+    pub fn bring_front(&mut self, keep: bool) {
+        let Some(view) = self.view.as_ref().filter(|view| view.greeted) else {
+            return;
+        };
+        unsafe { AllowSetForegroundWindow(view.pid) };
+        if !view.send(ToWeb::Focus) {
+            // It takes nothing any more.
+            self.fail(WebWhy::Crashed, keep);
         }
     }
 

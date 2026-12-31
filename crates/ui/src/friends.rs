@@ -503,11 +503,7 @@ impl App {
         web.on_app_store(on(|app| app.open_app_page(WebPage::StoreApp)));
         web.on_app_workshop(on(|app| app.open_app_page(WebPage::Workshop)));
         web.on_to_front(on(|app| {
-            // The host has no order for this alone: it opens a page and brings the window to the
-            // front. The last page is the best guess for what stands there.
-            let last = app.doors.borrow().web;
-            let (page, id) = last.map_or((WebPage::Store, 0), |(page, id, _)| (page, id));
-            app.open_web(page, id);
+            app.link.send(&UiMsg::WebFront);
         }));
         let app = Rc::downgrade(self);
         web.on_set_keep(move |keep| {

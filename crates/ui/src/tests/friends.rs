@@ -1522,7 +1522,7 @@ fn every_door_opens_its_page() {
     });
     assert!(test.has_text("A web window is open."));
     test.click(&test.button("Bring to front"));
-    assert!(test.sent() == web(WebPage::News, 0), "the last page");
+    assert!(test.sent() == [UiMsg::WebFront], "loads nothing");
     test.social(Social {
         web: WebState::Payment,
         ..ONLINE
