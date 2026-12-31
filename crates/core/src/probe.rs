@@ -12,7 +12,7 @@ use crate::guard::{self, Acf, Ask};
 use crate::library::Library;
 use crate::real::Obj;
 use crate::{AppRead, CoreError};
-use fasteam_ipc::{art_path_ok, Folder, Row, MINUTES_KNOWN};
+use fasteam_ipc::{art_path_ok, Folder, Row, Why, MINUTES_KNOWN};
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::fs;
@@ -146,8 +146,13 @@ pub struct ContentShares {
     /// Of the installed apps: the app data names the same folder as the app's own file.
     pub folder_named: u8,
     /// At least one app is installed without work to do, and for each of those an uninstall would
-    /// pass all checks of the disk.
+    /// pass all checks of the disk. Without the shared redistributables: other apps need them, so
+    /// that they can never go is right.
     pub all_removable: bool,
+    /// Why one of the others may not go.
+    pub refused_shared: bool,
+    pub refused_files: bool,
+    pub refused_folder: bool,
     /// At least one app that was read has a licence agreement, without its DLC.
     pub licence_found: bool,
     /// At least one app that was read has DLC. If not, the next one says nothing.
@@ -174,6 +179,7 @@ pub(crate) struct ContentTally {
     named: u32,
     ready: u32,
     removable: u32,
+    refused: [bool; 3],
     licence: bool,
     dlc: bool,
     dlc_licence: bool,
@@ -221,12 +227,17 @@ impl ContentTally {
         }
         self.longest = self.longest.max(start.elapsed());
 
-        if state & STATE_INSTALLED != 0 && state & guard::NO_UNINSTALL == 0 {
+        if state & STATE_INSTALLED != 0 && state & guard::NO_UNINSTALL == 0 && app != REDIST {
             self.ready += 1;
             let start = Instant::now();
             match ask.removable(app, true) {
                 Ok(()) => self.removable += 1,
-                Err(guard::No::Why(_)) => {}
+                Err(guard::No::Why(why)) => {
+                    let known = [Why::Shared, Why::Files, Why::Folder];
+                    for (refused, one) in self.refused.iter_mut().zip(known) {
+                        *refused |= why == one;
+                    }
+                }
                 Err(guard::No::Core(error)) => return Err(error),
             }
             self.longest_removable = self.longest_removable.max(start.elapsed());
@@ -247,6 +258,9 @@ impl ContentTally {
             manifests_whole: self.whole == self.installed,
             folder_named: percent(self.named, self.installed),
             all_removable: self.ready > 0 && self.removable == self.ready,
+            refused_shared: self.refused[0],
+            refused_files: self.refused[1],
+            refused_folder: self.refused[2],
             licence_found: self.licence,
             dlc_found: self.dlc,
             dlc_licence_found: self.dlc_licence,
@@ -397,6 +411,12 @@ impl Installed {
         let busy = u64::from(STATE_BEGUN | STATE_RUNNING | 8);
         let mut apps = self.apps.iter().filter(|((_, id), _)| Some(*id) != except);
         self.complete && apps.all(|(_, app)| app.state & busy == 0)
+    }
+
+    /// Leaves this folder of a game out of every comparison, wherever a folder of that name is.
+    pub fn forget_folder(&mut self, dir: &Path) {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy();
+        self.dirs.retain(|(_, n), _| *n != name.to_lowercase());
     }
 
     pub fn compare(&self, after: &Installed, test: Option<u32>) -> Changes {

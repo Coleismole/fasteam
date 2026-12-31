@@ -317,11 +317,29 @@ impl Script {
             redist_same = changes.redist_same,
             test_app = changes.test_app
         );
+        // The script has ended while the core still uninstalled.
+        if !changes.test_app {
+            self.look_for_file();
+        }
         // Without this note `clean` does nothing, so it stays as long as its app is there.
         let noted = self.app.is_some() && self.read_note().map(|(app, _)| app) == self.app;
         if changes.readable && !changes.test_app && noted {
             let _ = self.note.as_ref().map(fs::remove_file);
         }
+    }
+}
+
+impl Script {
+    /// After the uninstall: is our file still there? It is removed either way. `None` without one.
+    fn look_for_file(&mut self) -> Option<bool> {
+        let put = std::mem::take(&mut self.file_put);
+        let dir = self.dir.take().filter(|_| put)?;
+        let kept = dir.join(OUR_FILE).is_file();
+        log!(Info, "probe.content.file", kept = kept);
+        let _ = fs::remove_file(dir.join(OUR_FILE));
+        // Fails if anything else is left in there, and that is intended.
+        let _ = fs::remove_dir(&dir);
+        Some(kept)
     }
 }
 
@@ -350,7 +368,10 @@ impl CoreThread {
         // Never a new sign-in.
         let refused = matches!(self.shared.auth(), CoreAuth::Out(..) | CoreAuth::Held(..));
         if !script.started && !quits {
-            let late = script.online.is_none() && script.born.elapsed() > SIGN_IN_LIMIT;
+            // The second one is for a connection that was there and does not come back.
+            let age = script.born.elapsed();
+            let late = age > SIGN_IN_LIMIT + LIBRARY_LIMIT
+                || script.online.is_none() && age > SIGN_IN_LIMIT;
             if refused || late {
                 script.quit("sign-in");
             } else if self.content.off {
@@ -613,6 +634,10 @@ impl CoreThread {
                     on_disk = !facts.path.is_empty() && dir.is_dir(),
                     needed_pct = Count(self.content.needed_pct(facts.on_disk))
                 );
+                // It can have been there before, left by an older install of the same app.
+                if let Some(before) = script.before.as_mut().filter(|_| is_game_folder(&dir)) {
+                    before.forget_folder(&dir);
+                }
                 true
             }
             Do::PutFile => {
@@ -640,17 +665,9 @@ impl CoreThread {
                 true
             }
             Do::LookForFile => {
-                if let Some(dir) = script.dir.take().filter(|_| script.file_put) {
-                    let kept = dir.join(OUR_FILE).is_file();
-                    log!(Info, "probe.content.file", kept = kept);
-                    let _ = fs::remove_file(dir.join(OUR_FILE));
-                    // Fails if anything else is left in there, and that is intended.
-                    let _ = fs::remove_dir(&dir);
-                    if !kept {
-                        script.quit("file-gone");
-                    }
+                if script.look_for_file() == Some(false) {
+                    script.quit("file-gone");
                 }
-                script.file_put = false;
                 true
             }
             Do::Read => {
@@ -969,6 +986,45 @@ mod tests {
         rig.core.owned.clear();
         rig.tick(vec![]);
         assert_eq!(script(&mut rig).stopped, Some("library"));
+    }
+
+    #[test]
+    fn a_connection_that_does_not_come_back_ends_the_wait() {
+        let mut rig = rig("no-return", ContentTest::Hold);
+        script(&mut rig).settled = Duration::from_secs(3600);
+        rig.tick(vec![]);
+        assert!(script(&mut rig).online.is_some() && script(&mut rig).stopped.is_none());
+        rig.tick(vec![CoreEvent::Logon(Logon::Connecting)]);
+        script(&mut rig).born = Instant::now()
+            .checked_sub(SIGN_IN_LIMIT + LIBRARY_LIMIT * 2)
+            .unwrap();
+        rig.tick(vec![]);
+        assert_eq!(script(&mut rig).stopped, Some("sign-in"));
+    }
+
+    #[test]
+    fn our_file_is_removed_even_after_an_early_end() {
+        let mut rig = rig("early-end", ContentTest::Cycle);
+        rig.tick(vec![]);
+        let dir = rig.folder.join("lib/steamapps/common/T");
+        fs::write(dir.join(OUR_FILE), "").unwrap();
+        let script = script(&mut rig);
+        (script.dir, script.file_put) = (Some(dir.clone()), true);
+        script.quit("sign-in");
+        script.finish();
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_old_folder_of_the_test_app_is_no_other_app() {
+        let mut rig = rig("old-folder", ContentTest::Cycle);
+        rig.tick(vec![]);
+        go_on(&mut rig, &[Do::LookAtInstall, Do::Wait(Duration::MAX)]);
+        rig.tick(vec![]);
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(rig.folder.join("lib/steamapps/common/T/new"), "").unwrap();
+        let script = rig.thread.content.script.as_ref().unwrap();
+        assert_eq!(others_moved(&rig.core, script), None);
     }
 
     #[test]
