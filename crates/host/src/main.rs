@@ -8,9 +8,14 @@ mod content;
 mod core_thread;
 mod desk;
 mod library;
+// These two are not joined to the core thread yet: that waits for the merge of Phase 4.
+#[allow(dead_code)]
+mod play;
 #[cfg(feature = "attended")]
 mod probe;
 mod queue;
+#[allow(dead_code)]
+mod run_note;
 mod settings;
 mod sign_in;
 mod social;

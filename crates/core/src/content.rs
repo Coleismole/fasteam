@@ -848,7 +848,7 @@ const STATE_OPTIONAL_UPDATE: u32 = 0x10;
 /// Only other apps still need its files.
 pub(crate) const STATE_SHARED: u32 = 0x40;
 pub(crate) const STATE_RUNNING: u32 = 0x100;
-const STATE_PAUSED: u32 = 0x200;
+pub(crate) const STATE_PAUSED: u32 = 0x200;
 pub(crate) const STATE_STARTED: u32 = 0x400;
 pub(crate) const STATE_UNINSTALLING: u32 = 0x800;
 /// Something was begun and is not finished, if it is not installed.

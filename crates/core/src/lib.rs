@@ -5,14 +5,23 @@
 
 mod active_process;
 mod builds;
+// These four are not joined to `Core` yet: its trait changes only after Phase 4 is merged.
+#[allow(dead_code)]
+mod cloud;
 mod content;
 mod guard;
 mod library;
 mod mock;
 mod mock_apps;
 mod mock_content;
+#[allow(dead_code)]
+mod mock_play;
 mod mock_social;
 mod pe;
+#[allow(dead_code)]
+mod play;
+#[allow(dead_code)]
+mod play_rules;
 #[cfg(feature = "attended")]
 mod probe;
 mod real;
@@ -44,7 +53,13 @@ pub use content::{row_flags, Answer, Facts, Order, Progress};
 pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
 pub use mock_content::MockFail;
+pub use mock_play::{MockPlay, PlaySpec};
 pub use mock_social::{mock_friend_id, MockChat, MockLink, MockSocialReach};
+pub use play::{
+    Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, PlayFacts, Prepare,
+    Ready, Saved,
+};
+pub use play_rules::{Cloud, LaunchOption, PlayReach, PlayWhy, RunStep};
 #[cfg(feature = "attended")]
 pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
 #[cfg(feature = "attended")]
