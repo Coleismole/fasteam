@@ -34,6 +34,12 @@ pub struct PlaySpec {
     pub lose: &'static str,
     /// Length of a sync that the core itself makes when a game ends.
     pub own_sync: u32,
+    /// The same, but of another game.
+    pub other_sync: u32,
+    /// From `LaunchApp` to the start of the game.
+    pub start_ms: u32,
+    /// The number of games is that of the step before, so it comes after the notices.
+    pub late_number: bool,
     pub processes: u32,
     /// The cloud gets a newer file from another PC after each game.
     pub elsewhere: bool,
@@ -79,6 +85,9 @@ impl Default for PlaySpec {
             sync_ms: 200,
             lose: "none",
             own_sync: 0,
+            other_sync: 0,
+            start_ms: 100,
+            late_number: false,
             processes: 1,
             elsewhere: false,
             accounts: 1,
@@ -104,6 +113,9 @@ impl PlaySpec {
             "play_ms" => self.play_ms = number(86_400_000)?,
             "sync_ms" => self.sync_ms = number(86_400_000)?,
             "own_sync" => self.own_sync = number(86_400_000)?,
+            "other_sync" => self.other_sync = number(86_400_000)?,
+            "start_ms" => self.start_ms = number(86_400_000)?,
+            "late_number" => self.late_number = number(1)? == 1,
             "processes" => self.processes = number(2)?.max(1),
             "accounts" => self.accounts = number(9)?,
             "elsewhere" => self.elsewhere = number(1)? == 1,
@@ -219,6 +231,8 @@ struct State {
     events: Vec<PlayEvent>,
     jobs: VecDeque<Job>,
     games: Vec<Game>,
+    /// How many of them ran at the end of the step before.
+    before: u32,
     apps: HashMap<u32, Saves>,
     /// App, error and time of the answers to `launch`.
     results: Vec<(u32, i32, u64)>,
@@ -261,10 +275,18 @@ impl State {
     }
 
     fn runs(&self, app: u32) -> bool {
-        // Of a game that nobody was told about before our core has died, nobody can know.
+        // Of a game that nobody was told about before our core has died, nobody can know. One with
+        // the cloud off is on no list: its saves never leave this PC.
+        let listed = index(app) != CLOUD_OFF;
         self.games
             .iter()
-            .any(|game| game.app == app && game.running && (game.notices || !game.hidden))
+            .filter(|game| game.app == app && game.running)
+            .any(|game| !game.hidden || game.notices && listed)
+    }
+
+    fn count(&self) -> u32 {
+        let games = self.games.iter();
+        games.filter(|game| game.running && !game.hidden).count() as u32
     }
 
     fn syncing(&self, app: u32) -> bool {
@@ -293,6 +315,7 @@ impl State {
 
     fn pass(&mut self, ms: u64) {
         self.step += 1;
+        self.before = self.count();
         let end = self.now + ms;
         while let Some(at) = self.next().filter(|at| *at <= end) {
             self.now = at;
@@ -424,12 +447,17 @@ impl State {
             }
             _ => {}
         }
-        if self.spec.own_sync > 0 {
-            self.jobs.push_back(Job {
-                app,
-                order: None,
-                ends: Some(now + u64::from(self.spec.own_sync)),
-            });
+        for (app, ms) in [
+            (app, self.spec.own_sync),
+            (mock_app_id(THREE_OPTIONS), self.spec.other_sync),
+        ] {
+            if ms > 0 {
+                self.jobs.push_back(Job {
+                    app,
+                    order: None,
+                    ends: Some(now + u64::from(ms)),
+                });
+            }
         }
     }
 
@@ -447,9 +475,9 @@ impl State {
                 Some(ends) if ends <= now => {
                     self.jobs.pop_front();
                     self.end_job(app, order);
-                    let step = self.step;
-                    if let Some(over) = &mut self.saves(app).over {
-                        *over = step;
+                    // Every exit step had to wait for it.
+                    for saves in self.apps.values_mut() {
+                        saves.over = saves.over.map(|_| self.step);
                     }
                 }
                 Some(_) => break,
@@ -610,10 +638,13 @@ impl State {
         if self.runs(app) {
             self.fault("an order for a game that runs");
         }
-        if self.syncing(app) {
-            self.fault("an order behind another one of the same game");
+        if self.syncing(0) {
+            self.fault("an order behind another one");
         }
-        let step = self.step;
+        // One step for a notice that did not come, and one for a number that is late.
+        let last = self
+            .step
+            .saturating_sub(1 + u64::from(self.spec.late_number));
         let saves = self.saves(app);
         let mut faults = Vec::new();
         match order {
@@ -632,8 +663,7 @@ impl State {
                 if saves.install != Some(1) {
                     faults.push("an exit step without the install folder");
                 }
-                // One step for a notice that did not come.
-                if saves.over.is_some_and(|over| step > over + 1) {
+                if saves.over.is_some_and(|over| over < last) {
                     faults.push("an exit step that is late");
                 }
             }
@@ -686,7 +716,7 @@ impl State {
         };
         self.results.push((app, error, there));
         if matches!(how, "ok" | "no-notice" | "no-result") {
-            self.begin_game(app, 100);
+            self.begin_game(app, self.spec.start_ms.into());
         }
         self.results.len() as u64
     }
@@ -848,11 +878,10 @@ impl Known for Model {
     }
     fn games(&self) -> Option<u32> {
         let state = self.state();
-        let running = state
-            .games
-            .iter()
-            .filter(|game| game.running && !game.hidden);
-        Some(running.count() as u32)
+        Some(match state.spec.late_number {
+            true => state.before,
+            false => state.count(),
+        })
     }
     fn text(&self, app: u32, key: &CStr) -> Result<String, CoreError> {
         Ok(self.state().text(app, &key.to_string_lossy()))
@@ -960,6 +989,7 @@ impl MockPlay {
                 events: Vec::new(),
                 jobs: VecDeque::new(),
                 games: Vec::new(),
+                before: 0,
                 apps: HashMap::new(),
                 results: Vec::new(),
                 script: None,
@@ -1018,6 +1048,14 @@ impl MockPlay {
         self.model.state().broken = true;
     }
 
+    /// What the shipped program has until the live tests have passed.
+    pub fn shut_gates(&mut self) {
+        self.play = Play::with(Gates {
+            play: false,
+            read: false,
+        });
+    }
+
     /// The process has died, and a new one has its own core. The files stay as they are, and a game
     /// that runs goes on without anybody who knows of it.
     pub fn restart(&mut self) {
@@ -1027,6 +1065,7 @@ impl MockPlay {
         state.events.clear();
         state.results.clear();
         state.script = None;
+        state.before = 0;
         (state.broken, state.no_more_orders) = (false, false);
         let State { games, apps, .. } = &mut *state;
         games.retain(|game| game.running);
@@ -1077,6 +1116,19 @@ impl MockPlay {
         faults
     }
 
+    /// Something on this PC is newer than in the cloud.
+    pub fn is_only_here(&self, app: u32) -> bool {
+        let mut state = self.model.state();
+        let saves = state.saves(app);
+        let files = saves.here.iter();
+        let pairs: Vec<_> = files
+            .map(|(name, now)| (*now, saves.there.get(name).copied()))
+            .collect();
+        pairs
+            .iter()
+            .any(|(now, there)| there.is_none_or(|there| !state.follows(there, *now)))
+    }
+
     /// The cloud has everything that is on this PC.
     pub fn is_backed_up(&self, app: u32) -> bool {
         let mut state = self.model.state();
@@ -1102,6 +1154,9 @@ macro_rules! parts {
 }
 
 impl PlayCore for MockPlay {
+    fn watches_saves(&self) -> bool {
+        self.play.watches_saves()
+    }
     fn play_reach(&self) -> PlayReach {
         self.play.reach(true)
     }
@@ -1178,6 +1233,9 @@ mod tests {
             ("play_ms", "10"),
             ("sync_ms", "0"),
             ("own_sync", "5"),
+            ("other_sync", "5"),
+            ("start_ms", "5"),
+            ("late_number", "1"),
             ("processes", "2"),
             ("accounts", "0"),
             ("elsewhere", "1"),
@@ -1218,7 +1276,7 @@ mod tests {
         let late = faults(&[(Order::Up, 500)], false);
         assert_eq!(late, ["an exit step without a record"]);
         let twice = faults(&[(Order::Down, 0), (Order::Up, 500)], false);
-        assert_eq!(twice, ["an order behind another one of the same game"]);
+        assert_eq!(twice, ["an order behind another one"]);
         let gone = faults(&[(Order::Down, 500)], true);
         assert!(gone.contains(&"an exit step with a missing folder"));
         assert!(gone.contains(&"a save was deleted in the cloud"));

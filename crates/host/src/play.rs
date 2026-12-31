@@ -51,7 +51,7 @@ pub struct Seen<'a> {
     pub downloading: Option<u32>,
     /// A sign-in, a sign-out or an uninstall is under way.
     pub other_work: bool,
-    /// Only the account that is signed in has used Steam on this PC.
+    /// Only the account that is signed in has used Steam on this PC. False if that is not known.
     pub own_account: bool,
 }
 
@@ -139,6 +139,15 @@ struct Count {
 }
 
 impl Count {
+    fn add(&mut self, ended: bool) {
+        if !ended {
+            self.started += 1;
+        } else if self.ended < self.started {
+            // Any other end is the late notice of an earlier run.
+            self.ended += 1;
+        }
+    }
+
     fn over(self) -> bool {
         self.started > 0 && self.ended >= self.started
     }
@@ -160,7 +169,7 @@ enum Phase {
         open: OpenRun,
         taken: bool,
         count: Count,
-        /// The core has said that a game runs, and how often in a row that none does.
+        /// The core has said that a game runs, and since then how often in a row that none does.
         ran: bool,
         zeros: u32,
     },
@@ -179,6 +188,10 @@ enum Phase {
         after: After,
     },
     Saving {
+        /// When the order went out.
+        sent: u64,
+        /// How often in a row there was one game more than we know of.
+        strangers: u32,
         kind: CloudKind,
         up: bool,
         launched: bool,
@@ -193,6 +206,7 @@ struct Run {
     app: u32,
     option: u32,
     phase: Phase,
+    /// From `Closing` on this is the end of the game.
     since: u64,
     /// The click does not count any more, and why.
     cancelled: Option<PlayWhy>,
@@ -232,13 +246,16 @@ struct Try {
 pub struct Machine {
     note: Note,
     trouble: Trouble,
-    /// The note on the disk is older than ours. That is never dangerous: it then says less good
-    /// things about a save.
+    /// The note on the disk is older than ours. If we die now, the next process can miss a game
+    /// that was started past us, or offer a try that is not allowed any more. We can only write it
+    /// again in each tick.
     dirty: bool,
     run: Option<Run>,
     view: View,
     /// Games that somebody else has started, and how many of their processes run.
     foreign: Vec<(u32, u32)>,
+    /// How many of these games there were before the notices of this step.
+    foreign_before: usize,
     zeros: u32,
     /// The number of games without a run of ours.
     others: bool,
@@ -263,6 +280,7 @@ impl Machine {
             run: None,
             view: NOTHING,
             foreign: Vec::new(),
+            foreign_before: 0,
             zeros: 0,
             others: false,
             retry: None,
@@ -489,6 +507,10 @@ impl Machine {
         if !seen.online {
             return PlayWhy::Offline;
         }
+        // The note does not say whose save it is, and a change of account can move saves aside.
+        if !seen.own_account {
+            return PlayWhy::Account;
+        }
         if seen.games != Some(0) || !self.foreign.is_empty() {
             return PlayWhy::GameRuns;
         }
@@ -582,17 +604,25 @@ impl Machine {
 
     // ---- what happens to us ----
 
-    /// The user has signed out, or another account has come.
-    pub fn signed_out(&mut self, keep: &mut dyn Keep) {
+    /// The user has signed out, or another account has come. A run that is open ends here, or its
+    /// upload could be tried again for the wrong account. False if the disk does not know yet.
+    pub fn signed_out(&mut self, keep: &mut dyn Keep) -> bool {
         self.note.no_more_tries();
-        self.tries.clear();
+        self.core_ends(keep);
         self.save_note(keep);
+        !self.dirty
     }
 
     /// Stock Steam is there.
     pub fn take_over(&mut self, now: u64) {
         self.takeover.get_or_insert(now);
         self.cancel_for(PlayWhy::Cancelled);
+    }
+
+    /// Stock Steam has gone, and there is a new core. Not part of `core_ends`: the watchdog still
+    /// needs the time of the takeover then.
+    pub fn take_back(&mut self) {
+        self.takeover = None;
     }
 
     /// Windows ends the session, whatever we say.
@@ -680,7 +710,7 @@ impl Machine {
             _ => PlayWhy::Crashed,
         };
         self.said.push(Said::Lost);
-        self.end_unsaved(run.app, why, None, 0, keep);
+        self.end_unsaved(run.app, why, None, (0, 0), keep);
         self.tries.clear();
     }
 
@@ -692,6 +722,7 @@ impl Machine {
         if self.dirty {
             self.save_note(keep);
         }
+        self.foreign_before = self.foreign.len();
         let (begun, ended) = self.take_events(seen);
         self.list_foreign(begun, core, keep);
         if !seen.window {
@@ -699,6 +730,10 @@ impl Machine {
         }
         while let Some(run) = self.run.take() {
             let app = run.app;
+            let ended = match run.phase {
+                Phase::Closing { .. } | Phase::Saving { .. } => run.since,
+                _ => seen.now,
+            };
             match self.advance(run, seen, core, keep) {
                 Next::Stay(run) => {
                     self.run = Some(run);
@@ -711,7 +746,9 @@ impl Machine {
                     self.view = NOTHING;
                     self.finish_with(app, after);
                 }
-                Next::Unsaved(why, stage) => self.end_unsaved(app, why, stage, seen.now, keep),
+                Next::Unsaved(why, stage) => {
+                    self.end_unsaved(app, why, stage, (ended, seen.now), keep);
+                }
                 Next::Refused(why, code) => self.finish_with(app, Some((why, code))),
             }
         }
@@ -741,12 +778,13 @@ impl Machine {
         self.said.push(Said::End(why, code));
     }
 
+    /// The times are the end of the game, and now.
     fn end_unsaved(
         &mut self,
         app: u32,
         why: PlayWhy,
         stage: Option<Stage>,
-        now: u64,
+        (ended, now): (u64, u64),
         keep: &mut dyn Keep,
     ) {
         let old = self.note.get(app).map(|entry| entry.stage);
@@ -766,7 +804,7 @@ impl Machine {
             let offline = why == PlayWhy::Offline;
             self.tries.push(Try {
                 app,
-                ended: now,
+                ended,
                 next: if offline { now } else { now + TRIES[0] },
                 tried: usize::from(!offline),
             });
@@ -811,12 +849,7 @@ impl Machine {
                 PlayEvent::Synced { app, up, result } => self.take_result(app, up, result),
                 PlayEvent::Game { app, ended } => {
                     if let Some(count) = self.own_count(app) {
-                        let n = if ended {
-                            &mut count.ended
-                        } else {
-                            &mut count.started
-                        };
-                        *n += 1;
+                        count.add(ended);
                     } else if ended {
                         // Without a start that we have seen, this is an echo of a run that is over.
                         if let Some(at) = self.foreign.iter().position(|(of, _)| *of == app) {
@@ -972,6 +1005,10 @@ impl Machine {
 
     /// The note comes before the order: after a kill it must not say less than what was done.
     fn open(&mut self, mut run: Run, core: &mut dyn PlayCore, keep: &mut dyn Keep) -> Next {
+        // Other games may have come since the click, and the file has no room for one more.
+        if self.note.is_full() {
+            return Next::Refused(PlayWhy::Disk, 0);
+        }
         self.note.set(run.app, Stage::Opened, PlayWhy::Crashed);
         if !keep.write(&self.note) {
             self.note.remove(run.app);
@@ -1093,8 +1130,14 @@ impl Machine {
             Ok(Launch::Wait) => {}
             Err(_) => self.lose_core(false),
         }
-        ran |= count.started > 0 || seen.games.is_some_and(|games| games > 0);
-        zeros = if seen.games == Some(0) { zeros + 1 } else { 0 };
+        // A game of somebody else is not ours, also if the number still has it after its end.
+        let others = self.foreign.len().max(self.foreign_before);
+        ran |= count.started > 0 || seen.games.is_some_and(|games| games as usize > others);
+        // The number can be a step behind the notice, and before the start it is 0 anyway.
+        zeros = match seen.games {
+            Some(0) if ran => zeros + 1,
+            _ => 0,
+        };
         let none_runs = seen.games == Some(0) && !ran;
         // It is over already, with a notice or without one.
         let over = count.over() || ran && zeros >= 2;
@@ -1154,10 +1197,6 @@ impl Machine {
         let Some(open) = open else {
             return self.give_up(CloudKind::On, PlayWhy::Crashed);
         };
-        if self.takeover.is_some() && !seen.online {
-            // Stock Steam has the same files by now.
-            return self.give_up(open.kind(), PlayWhy::Offline);
-        }
         self.said.push(Said::Step(RunStep::Saving));
         run.since = seen.now;
         run.phase = Phase::Closing {
@@ -1205,6 +1244,10 @@ impl Machine {
             return self.give_up(kind, PlayWhy::CloudFailed);
         }
         let online = online && seen.online;
+        if launched && self.takeover.is_some() && !online {
+            // Stock Steam has the same files by now.
+            return self.give_up(kind, PlayWhy::Offline);
+        }
         let up = match core.run_close(open, online) {
             Ok(Closed::Wait(open)) => {
                 run.phase = Phase::Closing {
@@ -1225,6 +1268,8 @@ impl Machine {
             }
         };
         run.phase = Phase::Saving {
+            sent: seen.now,
+            strangers: 0,
             kind,
             up,
             launched,
@@ -1237,12 +1282,17 @@ impl Machine {
 
     fn wait_for_save(
         &mut self,
-        run: Run,
+        mut run: Run,
         seen: &Seen,
         core: &mut dyn PlayCore,
         keep: &mut dyn Keep,
     ) -> Next {
+        // Without a notice it can be our game that has come late, or once more. The number may be
+        // wrong for one step, and until the next one nothing is decided.
+        let stranger = seen.games.is_some() && self.stranger_runs(seen);
         let Phase::Saving {
+            sent,
+            ref mut strangers,
             kind,
             up,
             untouched,
@@ -1253,6 +1303,11 @@ impl Machine {
         else {
             return Next::Stay(run);
         };
+        *strangers = if stranger { *strangers + 1 } else { 0 };
+        run.disturbed |= *strangers >= 2;
+        if stranger && !run.disturbed {
+            return Next::Stay(run);
+        }
         let again = run.disturbed && kind == CloudKind::On;
         // The new files of the second game are in no list.
         let safe = || match again {
@@ -1267,7 +1322,7 @@ impl Machine {
                 return Next::Unsaved(PlayWhy::Crashed, None);
             }
         };
-        let since = seen.now - run.since;
+        let since = seen.now - sent;
         if !up {
             return match () {
                 () if !saved.busy && (kind != CloudKind::On || untouched) => safe(),
@@ -1308,6 +1363,10 @@ impl Machine {
     }
 
     fn list_if_cloud(&mut self, app: u32, core: &mut dyn PlayCore, keep: &mut dyn Keep) {
+        // Nothing could ever take it off the list again.
+        if !core.watches_saves() && self.note.get(app).is_none() {
+            return;
+        }
         let kind = if self.cloud_dead {
             None
         } else {
@@ -1338,7 +1397,7 @@ impl Machine {
             let own = self.run.as_ref().is_some_and(|run| run.app == app);
             if !own && self.note.get(app).is_some() {
                 let stage = Some(Stage::Started);
-                self.end_unsaved(app, PlayWhy::Foreign, stage, seen.now, keep);
+                self.end_unsaved(app, PlayWhy::Foreign, stage, (seen.now, seen.now), keep);
             }
         }
     }
@@ -1429,6 +1488,7 @@ impl Machine {
             && !self.dead
             && !seen.other_work
             && seen.online
+            && seen.own_account
             && seen.games == Some(0)
             && self.foreign.is_empty();
         let due = self.tries.iter().find(|other| seen.now >= other.next);

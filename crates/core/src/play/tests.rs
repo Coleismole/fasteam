@@ -590,7 +590,8 @@ fn a_whole_run_and_its_orders() {
         play.run_started(steam, &run).unwrap(),
         Launch::Failed(PlayWhy::Steam, 0)
     );
-    world(|w| (w.answer, w.syncing) = (1, vec![APP]));
+    world(|w| (w.answer, w.syncing) = (1, vec![0]));
+    // It is one of another game, but the core does one job at a time.
     let Closed::Wait(run) = play.run_close(steam, run, true).unwrap() else {
         panic!("sent behind another sync");
     };
@@ -748,6 +749,10 @@ fn shut_gates_stop_everything_before_the_core_is_asked() {
         Again::No(PlayWhy::Gate)
     );
     assert!(!play.stop_game(steam, APP));
+    assert_eq!(play.cloud_kind(steam, APP).unwrap(), None);
+    assert!(!play.settled(steam, APP).unwrap() && !play.watches_saves());
+    assert_eq!(play.clash(steam, APP).unwrap(), None);
+    assert_eq!(play.saved(steam, APP).judge(Some(1)), Down::Wait);
     assert_eq!(seen(), []);
 
     // With the other gate open it only reads.
@@ -757,6 +762,7 @@ fn shut_gates_stop_everything_before_the_core_is_asked() {
     });
     let facts = play.facts(steam, APP).unwrap();
     assert!(!facts.can && facts.why == PlayWhy::Gate && facts.cloud == Cloud::Same);
+    assert!(play.watches_saves() && play.settled(steam, APP).unwrap());
     assert!(orders().is_empty());
 }
 

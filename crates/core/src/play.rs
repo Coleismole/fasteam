@@ -494,7 +494,7 @@ impl OpenRun {
 
 /// What became of the exit step.
 pub enum Closed {
-    /// A sync of this app still runs. Nothing was sent, ask again.
+    /// A sync still runs. Nothing was sent, ask again.
     Wait(OpenRun),
     /// Sent, with an upload.
     Upload,
@@ -517,6 +517,9 @@ pub enum Again {
 
 /// The calls for the host. They join `Core` once its trait may change.
 pub trait PlayCore {
+    /// False as long as the gates are shut: then no game is started, and nothing is known about
+    /// any save.
+    fn watches_saves(&self) -> bool;
     fn play_reach(&self) -> PlayReach;
     fn play_facts(&mut self, app: u32) -> Result<PlayFacts, CoreError>;
     /// One step before a start, at most one call each time.
@@ -600,6 +603,10 @@ impl Play {
             lost: Vec::new(),
             places: HashMap::new(),
         }
+    }
+
+    pub fn watches_saves(&self) -> bool {
+        self.gates.play || self.gates.read
     }
 
     /// `complete`: there are `Calls`.
@@ -1004,8 +1011,9 @@ impl Play {
             self.open = None;
             return Ok(Closed::Nothing);
         }
-        // A second order would be queued, and its look at the files would come long after ours.
-        if steam.valve.syncing(run.app) {
+        // The core does one job at a time. Behind that of any game ours would be queued, and its
+        // look at the files would come long after ours.
+        if steam.valve.syncing(0) {
             return Ok(Closed::Wait(run));
         }
         let state = steam.known.install_state(run.app);
@@ -1037,6 +1045,14 @@ impl Play {
     }
 
     pub fn saved(&self, steam: Steam, app: u32) -> Saved {
+        // Then there was no order either.
+        if !self.gates.play {
+            return Saved {
+                busy: true,
+                any: true,
+                state: 0,
+            };
+        }
         Saved {
             busy: steam.valve.syncing(app),
             any: steam.valve.syncing(0),
@@ -1098,13 +1114,16 @@ impl Play {
     }
 
     pub fn cloud_kind(&mut self, steam: Steam, app: u32) -> Result<Option<Kind>, CoreError> {
-        if self.broken == Broken::Cloud {
+        if self.broken == Broken::Cloud || !self.gates.read {
             return Ok(None);
         }
         self.kind(steam, app)
     }
 
     pub fn settled(&mut self, steam: Steam, app: u32) -> Result<bool, CoreError> {
+        if !self.gates.read {
+            return Ok(false);
+        }
         // A game without a cloud never gets a state, and it has nothing to lose there.
         Ok(match self.cloud_kind(steam, app)? {
             Some(Kind::Off | Kind::None) => true,
@@ -1113,6 +1132,9 @@ impl Play {
     }
 
     pub fn clash(&mut self, steam: Steam, app: u32) -> Result<Option<(u32, u32)>, CoreError> {
+        if !self.gates.read {
+            return Ok(None);
+        }
         let times = steam.valve.times(app);
         let times = self.keep(times, Broken::Cloud)?;
         Ok(times.filter(|(here, there)| *here > FIRST_TIME && *there > FIRST_TIME))

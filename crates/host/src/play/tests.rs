@@ -172,7 +172,7 @@ impl Desk {
     }
 
     /// A full disk and a crash at the same time are more than a note can survive, if the entry was
-    /// not one that a start had to wait for.
+    /// not one that a start had to wait for. `a_sign_out_that_the_disk_does_not_know` has that case.
     fn die(&mut self) {
         if self.machine.dirty {
             self.paper.note = self.machine.note.clone();
@@ -603,6 +603,204 @@ fn a_new_process_and_another_account_do_not_try_by_themselves() {
 }
 
 #[test]
+fn a_sign_out_in_each_step_ends_the_run() {
+    for (step, stage) in [
+        (RunStep::Preparing, None),
+        (RunStep::Cloud, Some(Stage::Opened)),
+        (RunStep::Starting, Some(Stage::Started)),
+        (RunStep::Running, Some(Stage::Started)),
+        (RunStep::Saving, Some(Stage::Started)),
+    ] {
+        let mut desk = Desk::new(6, "sync_ms=100000");
+        desk.start();
+        desk.until(step);
+        if step == RunStep::Saving {
+            desk.tick_ms(61_000);
+            assert_eq!(desk.machine.quit(desk.now, false), Ok(()));
+        }
+        let before = desk.orders().len();
+        assert!(desk.machine.signed_out(&mut desk.paper) && !desk.machine.is_open());
+        assert_eq!(desk.entry().map(|entry| entry.0), stage, "{step:?}");
+        // The upload fails, and then the next account is there. Its folder can be the only one.
+        desk.core.set_online(false);
+        for _ in 0..200 {
+            desk.tick();
+        }
+        desk.core.set_online(true);
+        for _ in 0..4000 {
+            desk.tick();
+        }
+        assert_eq!(desk.orders().len(), before, "{step:?}");
+        assert_eq!(desk.entry().map(|entry| entry.0), stage, "{step:?}");
+        desk.is_clean();
+    }
+}
+
+#[test]
+fn a_sign_out_that_the_disk_does_not_know() {
+    let mut desk = Desk::new(6, "up=fail");
+    desk.play();
+    desk.paper.full = true;
+    assert!(!desk.machine.signed_out(&mut desk.paper));
+    desk.kill();
+    let app = desk.app;
+    assert!(desk.machine.can_try(app));
+    desk.own_account = false;
+    let seen = desk.seen(&[]);
+    let why = desk.machine.try_again(app, &seen, &mut desk.core);
+    assert_eq!((why, desk.orders().len()), (PlayWhy::Account, 2));
+}
+
+#[test]
+fn no_try_by_itself_while_the_account_is_not_known() {
+    let mut desk = Desk::new(6, "");
+    desk.start();
+    desk.until(RunStep::Running);
+    desk.core.set_online(false);
+    assert_eq!(desk.end(), unsaved(PlayWhy::Offline));
+    desk.core.set_online(true);
+    desk.own_account = false;
+    for _ in 0..10 {
+        desk.tick();
+    }
+    assert_eq!(desk.orders(), ["1,2", "4,4"]);
+    desk.own_account = true;
+    desk.tick();
+    assert_eq!(desk.orders(), ["1,2", "4,4", "2,0"]);
+}
+
+#[test]
+fn a_number_that_is_behind_the_notices_ends_no_game() {
+    for start_ms in [0, 100, 300, 600, 2100] {
+        for keys in ["", ",processes=2", ",lose=notice", ",launch=no-notice"] {
+            let keys = format!("late_number=1,start_ms={start_ms},play_ms=60000{keys}");
+            let mut desk = Desk::new(6, &keys);
+            desk.start();
+            desk.until(RunStep::Running);
+            for _ in 0..20 {
+                desk.tick();
+                assert_eq!(desk.step(), RunStep::Running, "{keys}");
+            }
+            assert_eq!(desk.orders(), ["1,2"]);
+            assert_eq!(desk.end(), ENDED, "{keys}");
+            assert!(desk.core.is_backed_up(desk.app));
+            desk.is_clean();
+        }
+    }
+}
+
+#[test]
+fn the_late_end_of_an_earlier_run_does_not_end_the_next_one() {
+    let mut desk = Desk::new(6, "play_ms=60000");
+    desk.start();
+    desk.until(RunStep::Starting);
+    let app = desk.app;
+    let mut late = vec![PlayEvent::Game { app, ended: true }];
+    for _ in 0..8 {
+        desk.now += 250;
+        late.extend(desk.core.step(250));
+        // Without a number only the notices count.
+        let mut seen = desk.seen(&late);
+        seen.games = None;
+        desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+        late.clear();
+    }
+    assert_eq!(desk.orders(), ["1,2"]);
+    assert_eq!(desk.end(), ENDED);
+    assert!(desk.core.is_backed_up(app));
+    desk.is_clean();
+}
+
+#[test]
+fn a_game_that_only_the_number_shows_while_its_save_is_on_its_way() {
+    let mut desk = Desk::new(
+        6,
+        "launch=no-notice,start_ms=31000,sync_ms=1500,play_ms=60000",
+    );
+    desk.play();
+    assert!(desk.core.is_running(desk.app) && desk.machine.view().foreign);
+    assert_eq!(desk.orders(), ["1,2", "2,4"]);
+    assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Foreign)));
+    desk.is_clean();
+
+    // One wrong number is nothing.
+    let mut desk = Desk::new(6, "sync_ms=2000");
+    desk.start();
+    desk.until(RunStep::Saving);
+    desk.tick();
+    desk.now += 250;
+    let events = desk.core.step(250);
+    let mut seen = desk.seen(&events);
+    seen.games = Some(1);
+    desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+    assert_eq!(desk.end(), ENDED);
+}
+
+#[test]
+fn another_game_that_ends_before_ours_has_started_is_not_ours() {
+    for late in [0, 1] {
+        let keys = format!("late_number={late},start_ms=5000,play_ms=500");
+        let mut desk = Desk::new(6, &keys);
+        desk.start();
+        desk.until(RunStep::Starting);
+        desk.core.start_past_us(mock_app_id(21));
+        for _ in 0..12 {
+            desk.tick();
+            assert_eq!(desk.step(), RunStep::Starting);
+        }
+        assert_eq!(desk.end(), ENDED);
+        assert!(desk.core.is_backed_up(desk.app) && !desk.core.is_running(desk.app));
+        desk.is_clean();
+    }
+}
+
+#[test]
+fn the_exit_step_waits_for_a_sync_of_another_game() {
+    let mut desk = Desk::new(6, "other_sync=5000");
+    desk.start();
+    desk.until(RunStep::Saving);
+    assert_eq!(desk.orders(), ["1,2"]);
+    assert_eq!(desk.end(), ENDED);
+    assert_eq!(desk.orders(), ["1,2", "2,4"]);
+    desk.is_clean();
+}
+
+#[test]
+fn the_upload_has_its_own_time_and_the_tries_count_from_the_game() {
+    let mut desk = Desk::new(6, "own_sync=300000");
+    desk.start();
+    desk.until(RunStep::Running);
+    desk.core.change(|spec| spec.sync_ms = 400_000);
+    desk.until(RunStep::Saving);
+    let ended = desk.now;
+    assert_eq!(desk.end(), ENDED);
+    assert!(desk.now > ended + UP_LIMIT);
+
+    let mut desk = Desk::new(6, "own_sync=400000,up=fail");
+    desk.start();
+    desk.until(RunStep::Saving);
+    let ended = desk.now;
+    desk.end();
+    assert_eq!(desk.machine.tries[0].ended, ended);
+}
+
+#[test]
+fn the_note_has_no_room_for_a_game_that_came_since_the_click() {
+    let mut desk = Desk::new(6, "");
+    for n in 100..131 {
+        desk.machine.note.set(n, Stage::Closed, PlayWhy::Offline);
+    }
+    assert_eq!(desk.start(), PlayWhy::None);
+    let app = mock_app_id(27);
+    let events = [false, true].map(|ended| PlayEvent::Game { app, ended });
+    desk.now += 250;
+    let seen = desk.seen(&events);
+    desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+    assert_eq!(desk.end(), idle(PlayWhy::Disk));
+    assert!(desk.orders().is_empty() && desk.entry().is_none());
+}
+
+#[test]
 fn a_newer_save_of_another_pc_is_never_written_over() {
     let mut desk = Desk::new(6, "elsewhere=1");
     assert_eq!(desk.play(), unsaved(PlayWhy::Conflict));
@@ -765,6 +963,30 @@ fn a_takeover_in_each_step() {
     assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Offline)));
     assert!(!desk.machine.can_try(desk.app));
     desk.is_clean();
+
+    // The same while the exit step waits for a sync of the core. A connection that comes back
+    // changes nothing.
+    for back in [false, true] {
+        let mut desk = Desk::new(6, "own_sync=3000");
+        desk.start();
+        desk.until(RunStep::Saving);
+        desk.machine.take_over(desk.now);
+        desk.core.set_online(false);
+        desk.tick();
+        desk.core.set_online(back);
+        assert_eq!(desk.end(), unsaved(PlayWhy::Offline));
+        assert_eq!(desk.orders(), ["1,2"]);
+        assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Offline)));
+        desk.is_clean();
+    }
+
+    // Once stock Steam has gone, a new core can start games again.
+    let mut desk = Desk::new(6, "");
+    desk.machine.take_over(0);
+    desk.machine.core_ends(&mut desk.paper);
+    assert_eq!(desk.start(), PlayWhy::Busy);
+    desk.machine.take_back();
+    assert_eq!(desk.play(), ENDED);
 }
 
 #[test]
@@ -811,6 +1033,26 @@ fn a_foreign_game_gets_no_order_and_an_entry() {
         desk.tick();
     }
     assert!(desk.step() == RunStep::Idle && desk.entry().is_none());
+}
+
+#[test]
+fn with_the_gates_shut_only_an_old_entry_changes() {
+    for old in [None, Some((Stage::Closed, PlayWhy::Offline))] {
+        let mut desk = Desk::new(6, "");
+        desk.core.shut_gates();
+        let app = desk.app;
+        if let Some((stage, why)) = old {
+            desk.machine.note.set(app, stage, why);
+        }
+        desk.core.start_past_us(app);
+        desk.tick();
+        assert_eq!(desk.step(), RunStep::Running);
+        for _ in 0..10 {
+            desk.tick();
+        }
+        let new = old.map(|_| (Stage::Started, PlayWhy::Foreign));
+        assert_eq!(desk.entry(), new);
+    }
 }
 
 #[test]
@@ -962,6 +1204,12 @@ fn random_spec(dice: &mut Dice, spec: &mut PlaySpec) {
     spec.play_ms = [300, 3000, 40_000][dice.roll(3) as usize];
     spec.sync_ms = [1, 200, 4000, 130_000][dice.roll(4) as usize];
     spec.own_sync = [0, 0, 0, 900, 700_000][dice.roll(5) as usize];
+    spec.other_sync = [0, 0, 0, 900][dice.roll(4) as usize];
+    spec.start_ms = [100, 100, 700, 5000][dice.roll(4) as usize];
+    // With neither a notice nor the right number nobody can know that a game runs.
+    if spec.late_number && spec.launch == "no-notice" {
+        spec.launch = "ok";
+    }
     spec.processes = 1 + dice.roll(2) as u32;
     spec.elsewhere = dice.roll(6) == 0;
 }
@@ -971,6 +1219,11 @@ fn check_orders(desk: &Desk, before: usize, stage: Option<Stage>, seed: u64) {
     if desk.core.journal_len() == before {
         return;
     }
+    // Whether the run of the last order before the start came as far as the start.
+    let journal = desk.core.journal();
+    let mut lines = journal.iter().rev();
+    let first = lines.find(|line| line.starts_with("LaunchApp") || line.ends_with("flags=2"));
+    let launched = first.is_some_and(|line| line.starts_with("LaunchApp"));
     for line in desk.core.journal_from(before) {
         if let Some((_, form)) = line.split_once(" mode=") {
             let forms = [
@@ -984,6 +1237,13 @@ fn check_orders(desk: &Desk, before: usize, stage: Option<Stage>, seed: u64) {
             let now = desk.machine.note().get(desk.app).map(|entry| entry.stage);
             let ready = [stage, now].contains(&Some(Stage::Closed));
             assert!(form != "2 flags=0" || ready, "seed {seed}: no stage 3");
+            let own = desk.own_account || form != "2 flags=0";
+            assert!(own, "seed {seed}: a try for another account");
+            let thrown_out = desk.machine.takeover.is_some() && !desk.core.is_online();
+            assert!(
+                !thrown_out || !form.ends_with("flags=4") || !launched,
+                "seed {seed}: an exit step beside stock Steam"
+            );
         }
     }
 }
@@ -991,6 +1251,8 @@ fn check_orders(desk: &Desk, before: usize, stage: Option<Stage>, seed: u64) {
 fn one_life(seed: u64) -> (usize, usize) {
     let mut dice = Dice(seed);
     let mut desk = Desk::new([6, 6, 6, 22, 21][dice.roll(5) as usize], "");
+    let late_number = dice.roll(3) == 0;
+    desk.core.change(|spec| spec.late_number = late_number);
     let mut last = Vec::new();
     // Whether the machine goes on after a takeover does not matter to the cloud: the core is gone.
     let mut leaving = false;
@@ -1013,6 +1275,7 @@ fn one_life(seed: u64) -> (usize, usize) {
             }
             9 if dice.roll(3) == 0 => {
                 desk.die();
+                desk.own_account = true;
                 leaving = false;
             }
             10 => {
@@ -1031,7 +1294,17 @@ fn one_life(seed: u64) -> (usize, usize) {
                 leaving = true;
             }
             12 if dice.roll(3) == 0 => {
-                let app = [desk.app, mock_app_id(21)][dice.roll(2) as usize];
+                // Without a notice nobody can know which game it is.
+                desk.core.change(|spec| {
+                    if spec.launch == "no-notice" {
+                        spec.launch = "ok";
+                    }
+                });
+                // And while we wait for ours, the notices of the same game count for it.
+                let own = dice.roll(2) == 0 && desk.step() != RunStep::Starting;
+                let other = [21, 22].map(mock_app_id);
+                let other = other.into_iter().find(|app| *app != desk.app);
+                let app = if own { desk.app } else { other.unwrap() };
                 desk.core.start_past_us(app);
             }
             13 => desk.window = dice.roll(4) != 0,
@@ -1042,8 +1315,8 @@ fn one_life(seed: u64) -> (usize, usize) {
                 let app = desk.app;
                 desk.machine.try_again(app, &seen, &mut desk.core);
             }
-            // The user has said that he has closed it, so it must not run.
-            17 if !desk.core.is_running(desk.app) => {
+            // The user has said that he has closed it, and that Steam has the save.
+            17 if !desk.core.is_running(desk.app) && !desk.core.is_only_here(desk.app) => {
                 let app = desk.app;
                 desk.machine
                     .done_in_steam(app, &mut desk.core, &mut desk.paper);
@@ -1052,7 +1325,17 @@ fn one_life(seed: u64) -> (usize, usize) {
                 desk.machine.stop(desk.now, &mut desk.core);
             }
             19 if dice.roll(6) == 0 => desk.core.break_cloud(),
-            20 if dice.roll(4) == 0 => desk.machine.signed_out(&mut desk.paper),
+            20 if dice.roll(4) == 0 => {
+                desk.machine.signed_out(&mut desk.paper);
+                let note = desk.machine.note();
+                let tries = note
+                    .unsaved()
+                    .iter()
+                    .any(|entry| entry.stage == Stage::Closed);
+                assert!(!desk.machine.is_open() && !tries, "seed {seed}");
+                desk.own_account = dice.roll(2) == 0;
+            }
+            21 => desk.own_account = true,
             _ => {}
         }
         check_orders(&desk, before, stage, seed);
@@ -1080,6 +1363,15 @@ fn one_life(seed: u64) -> (usize, usize) {
             "seed {seed}: {faults:?} {last:?} {:?}",
             desk.core.journal()
         );
+        // A save that is only on this PC is on the list, unless something still happens to it.
+        let settled = !desk.machine.is_open() && !desk.core.is_running(desk.app);
+        if settled && desk.app == mock_app_id(6) && desk.machine.note().get(desk.app).is_none() {
+            assert!(
+                !desk.core.is_only_here(desk.app),
+                "seed {seed}: a save that nobody knows of {last:?} {:?}",
+                desk.core.journal()
+            );
+        }
         // The disk never says that a save is better than we know.
         if let Some(entry) = desk.machine.note().get(desk.app) {
             let kept = desk.paper.note.get(desk.app);
