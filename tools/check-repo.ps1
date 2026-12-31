@@ -39,7 +39,7 @@ $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPa
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
 # What fasteam keeps on the PC of its user, and what the window may never offer.
-$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp'
+$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state'
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
@@ -57,6 +57,7 @@ foreach ($file in $files) {
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
     if ($valveNames -contains $name) { $problems.Add("${file}: name of a Valve file") }
     if ($name -match $gameFiles -and $file -notmatch $madeUp) { $problems.Add("${file}: Steam's file about games of a user") }
+    if ($name -like '*release*key*') { $problems.Add("${file}: name of a release key") }
     if ($privateNames -contains $name) { $problems.Add("${file}: sign-in data or settings of a user") }
     if ($file -match $browserFolder) { $problems.Add("${file}: folder of a web view") }
     $bytes = [IO.File]::ReadAllBytes((Join-Path $PWD.ProviderPath $file))
@@ -71,6 +72,7 @@ foreach ($file in $files) {
         if ($match.Groups[1].Value -ne '0000000000') { $problems.Add("${file}: SteamID") }
     }
     if ($text -cmatch 'ey[AJ][A-Za-z0-9_-]{17,}') { $problems.Add("${file}: looks like a sign-in token") }
+    if ($text -match 'BEGIN [A-Z ]*PRIVATE KEY-----') { $problems.Add("${file}: private key") }
     if ($file -match '\.slint$|(^|/)text\.rs$' -and $text -match $labelPattern) { $problems.Add("${file}: a label that offers $($Matches[0])") }
     if ($file -match $scriptPattern -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
     if ($file -match '\.rs$' -and $file -notmatch $mayNameHosts -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
@@ -140,13 +142,14 @@ foreach ($line in $packages) {
 
 # ---- crate borders ----
 
-# The window and the web view never touch the core or the sign-in, the core never touches the network,
+# The window and the web view never touch the core, the sign-in or the check of updates, the core
+# never touches the network,
 # the host draws nothing, and only the web view has a browser. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
-    @('fasteam-ui', '^(fasteam-(core|auth)|webview2-com[a-z-]*) '),
+    @('fasteam-ui', '^(fasteam-(core|auth|update)|webview2-com[a-z-]*) '),
     @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
     @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
-    @('fasteam-web', '^(fasteam-(core|auth) |(i-)?slint[a-z-]* )')
+    @('fasteam-web', '^(fasteam-(core|auth|update) |(i-)?slint[a-z-]* )')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

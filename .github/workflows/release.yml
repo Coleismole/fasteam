@@ -1,0 +1,118 @@
+name: release
+
+# Not in use yet. It can only be started by hand, no push and no tag does it.
+#
+# To switch it on, once the setup is part of the build:
+# 1. Replace workflow_dispatch by
+#      push:
+#        tags: ['v*']
+# 2. The job "build" becomes
+#      needs: tag
+#      uses: ./.github/workflows/ci.yml
+#      with:
+#        release: true
+#    It does not say so yet, because GitHub calls a file broken that uses a workflow which cannot be
+#    called, and may report that at every push. ci.yml needs under "on"
+#      workflow_call:
+#        inputs:
+#          release: { type: boolean, default: false }
+#    and with this input: no actions/cache step, in no job, because an earlier and weaker run must not
+#    be able to put something into a release. Its job "release" then builds in this order: three
+#    programs and the setup without payload, sign.ps1, package.ps1, the setup with this payload,
+#    sign.ps1, release-text.ps1. Its artifact fasteam-<commit> holds the four files named below.
+# 3. tools/install-test.ps1 has to exist.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  tag:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is the workspace version, and its commit is on main
+        run: |
+          if ($env:GITHUB_REF_TYPE -ne 'tag') { throw 'This is not a tag.' }
+          $manifest = [IO.File]::ReadAllText("$PWD\Cargo.toml")
+          if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'No workspace version in Cargo.toml.' }
+          if ($env:GITHUB_REF_NAME -cne "v$($Matches[1])") { throw "The tag is $env:GITHUB_REF_NAME, the workspace version is $($Matches[1])." }
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'The commit is not on main.' }
+
+  # check, attended and release.
+  build:
+    needs: tag
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - run: throw 'Not switched on yet. See the top of release.yml.'
+
+  # The real places, on this throwaway machine, with exactly the files of the release.
+  install:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fasteam-${{ github.sha }}
+          path: ${{ runner.temp }}\release
+      - run: ./tools/install-test.ps1 -Folder "$env:RUNNER_TEMP\release"
+
+  # The only job that may write. So it checks nothing out and runs nothing that was built. It makes a
+  # draft and does not publish it. Its token could do that, so what protects installed copies is the
+  # signature of the owner, which is added to the draft by hand.
+  draft:
+    needs: [build, install]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      FILES: ${{ github.workspace }}\files
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fasteam-${{ github.sha }}
+          path: ${{ env.FILES }}
+      - name: Exactly the files of a release
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          Remove-Item -LiteralPath "$env:FILES\bench-mock.json" -ErrorAction SilentlyContinue
+          $hashed = "fasteam-$version-setup.exe", "fasteam-$version-x64.zip", 'update.txt'
+          $expected = @($hashed + 'SHA256SUMS' | Sort-Object)
+          $found = @(Get-ChildItem -LiteralPath $env:FILES -Force | ForEach-Object { $_.Name } | Sort-Object)
+          if (($found -join '|') -cne ($expected -join '|')) { throw "Unexpected files: $($found -join ', ')" }
+          $sums = foreach ($name in $hashed) { "$((Get-FileHash -LiteralPath "$env:FILES\$name").Hash.ToLowerInvariant())  $name`n" }
+          if ([IO.File]::ReadAllText("$env:FILES\SHA256SUMS") -cne (-join $sums)) { throw 'SHA256SUMS does not fit the files.' }
+      - name: Proof of origin
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.FILES }}/*
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = @(Get-ChildItem -LiteralPath $env:FILES -File | ForEach-Object { $_.FullName })
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title $env:GITHUB_REF_NAME --notes 'Not signed yet. Do not publish without update.txt.sig.'
+          exit $LASTEXITCODE
