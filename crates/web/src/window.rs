@@ -269,6 +269,12 @@ impl Window {
         emit(Event::Moved);
     }
 
+    /// The window itself, not one of its buttons.
+    pub fn has_focus(&self) -> bool {
+        // SAFETY: a plain call.
+        unsafe { GetFocus() == self.window }
+    }
+
     /// Puts the focus on the first or last button that works. False if there is none.
     pub fn focus_strip(&self, first: bool) -> bool {
         let mut working = self.working();

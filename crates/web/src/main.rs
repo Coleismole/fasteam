@@ -316,6 +316,9 @@ impl App {
             E::Ready(view) => {
                 *self.view.borrow_mut() = Some(view);
                 self.arrange();
+                if self.window.has_focus() {
+                    self.with_view(|view| view.focus(true));
+                }
                 self.open_wanted();
             }
             E::Failed => self.fail(WebWhy::Create),
