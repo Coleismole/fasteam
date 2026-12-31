@@ -30,10 +30,6 @@ use windows_sys::Wdk::System::Threading::{
 use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HWND, INVALID_HANDLE_VALUE, LPARAM, UNICODE_STRING,
 };
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -71,9 +67,6 @@ pub const MENU_RESUME: usize = 2;
 pub const MENU_QUIT: usize = 3;
 
 const GENERIC_ALL: u32 = 0x1000_0000;
-/// Everybody, also the parts of a browser that have given up their rights. Without it a test that
-/// runs as administrator, as on GitHub, makes a desktop on which no browser can start.
-const DESKTOP_RIGHTS: &str = "D:(A;;GA;;;WD)(A;;GA;;;RC)(A;;GA;;;AC)S:(ML;;NW;;;LW)";
 
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(Some(0)).collect()
@@ -97,24 +90,13 @@ fn env() -> &'static Env {
         std::env::set_var("LOCALAPPDATA", &folder);
 
         let desktop_name = format!("fasteam-test-{pid}");
-        let mut rights = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            ..zeroed()
-        };
-        let read = ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            wide(DESKTOP_RIGHTS).as_ptr(),
-            SDDL_REVISION_1,
-            &mut rights.lpSecurityDescriptor,
-            null_mut(),
-        );
-        assert!(read != 0, "{}", std::io::Error::last_os_error());
         let desktop = CreateDesktopW(
             wide(&desktop_name).as_ptr(),
             null(),
             null(),
             0,
             GENERIC_ALL,
-            &rights,
+            null(),
         );
         assert!(!desktop.is_null(), "{}", std::io::Error::last_os_error());
 
