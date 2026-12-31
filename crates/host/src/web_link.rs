@@ -295,8 +295,8 @@ impl WebLink {
         }
     }
 
-    /// Whether the program was given this page, or was started for it. A payment page is never replaced: then the window only
-    /// comes to the front.
+    /// Whether the program was given this page, or was started for it. A payment page is never
+    /// replaced: then the window only comes to the front.
     pub fn open(&mut self, page: Page, id: u32, keep: bool) -> bool {
         if self.is_payment() {
             self.bring_front(keep);

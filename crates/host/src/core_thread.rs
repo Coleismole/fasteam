@@ -1557,6 +1557,7 @@ mod tests {
         pub open: Vec<(u64, Ask)>,
         pub replies: Vec<(u64, Reply)>,
         pub pushed: Vec<Push>,
+        pub read: Vec<(u32, u32)>,
         #[cfg(feature = "attended")]
         pub test_app: Option<u32>,
     }
@@ -1588,6 +1589,7 @@ mod tests {
                 open: Vec::new(),
                 replies: Vec::new(),
                 pushed: Vec::new(),
+                read: Vec::new(),
                 #[cfg(feature = "attended")]
                 test_app: None,
             }
@@ -1726,7 +1728,8 @@ mod tests {
         fn forget(&mut self, ticket: Ticket) {
             self.open.retain(|(id, _)| *id != ticket.0);
         }
-        fn mark_read(&mut self, _: u32, _: u32) -> Result<(), CoreError> {
+        fn mark_read(&mut self, friend: u32, time: u32) -> Result<(), CoreError> {
+            self.read.push((friend, time));
             Ok(())
         }
         fn pushes(&mut self, on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {

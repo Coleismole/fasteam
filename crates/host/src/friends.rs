@@ -1436,4 +1436,44 @@ mod tests {
         assert!(shared.auth().is_in());
         assert_eq!(unread(), 1, "empty and unchanged");
     }
+
+    #[test]
+    fn seen_without_anything_unread_is_harmless() {
+        let mut rig = rig("seen", Presence::Invisible);
+        rig.core.gives_tickets = true;
+        rig.thread.friends.sessions_due = true;
+        // No chat is open.
+        put(&mut rig, Order::Seen(5));
+        rig.tick(vec![]);
+        assert_eq!(rig.core.read, []);
+        // It has no line yet, and the counts are still being asked for.
+        put(&mut rig, Order::Look(Look::Chat(5)));
+        rig.tick(vec![]);
+        put(&mut rig, Order::Seen(5));
+        rig.tick(vec![]);
+        put(&mut rig, Order::Seen(6));
+        rig.tick(vec![]);
+        assert_eq!(rig.core.read, []);
+        // It has one, but still nobody knows what is unread.
+        let lines = vec![line(Secret::from_vec(b"x".to_vec()))];
+        let history = open(&rig, is_history)[0];
+        let reply = Reply::History { lines, more: false };
+        rig.core.replies.push((history, reply));
+        rig.tick(vec![]);
+        put(&mut rig, Order::Seen(5));
+        rig.tick(vec![]);
+        assert_eq!(rig.core.read, [(5, 100)]);
+        assert_eq!(rig.thread.friends.counts.list(), []);
+        // The counts of others stay.
+        let unread = |friend, unread| fasteam_core::Session { friend, unread };
+        let sessions = open(&rig, is_sessions)[0];
+        let reply = Reply::Sessions(vec![unread(5, 0), unread(6, 2)]);
+        rig.core.replies.push((sessions, reply));
+        rig.tick(vec![]);
+        put(&mut rig, Order::Seen(5));
+        rig.tick(vec![]);
+        assert_eq!(rig.thread.friends.counts.list(), [(6, 2)]);
+        let friends = &rig.thread.friends;
+        assert!(friends.reach == SocialReach::Full && friends.link == LinkState::Ready);
+    }
 }
