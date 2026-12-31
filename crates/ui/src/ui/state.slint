@@ -313,6 +313,10 @@ export global Chat {
     in property <int> jump;
     // A row that has to stay in sight when others come above it, or -1.
     in-out property <int> keep-row: -1;
+    // The row that has the focus, or -1.
+    in-out property <int> inside: -1;
+    // Counts how often that row was taken out of the list.
+    in property <int> lost;
 
     callback back();
     callback older();

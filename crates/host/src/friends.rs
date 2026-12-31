@@ -411,7 +411,14 @@ impl CoreThread {
                 let Some(chat) = self.friends.chat.as_ref() else {
                     return Ok(());
                 };
-                if chat.friend != friend || !chat.loaded || self.friends.has_history() {
+                if chat.friend != friend || self.friends.has_history() {
+                    return Ok(());
+                }
+                if !chat.loaded {
+                    // The answer to a history that is still to come ends the waiting, too.
+                    if chat.failed {
+                        self.send_lines(Vec::new(), CHAT_FAILED);
+                    }
                     return Ok(());
                 }
                 match chat.has_older() {
@@ -835,7 +842,8 @@ impl CoreThread {
             // The core hands out only texts that a window takes.
             return;
         };
-        let reset = flags & CHAT_RESET != 0;
+        // After a failed load the window keeps its lines, so those that wait are still of use.
+        let reset = flags & (CHAT_RESET | CHAT_FAILED) == CHAT_RESET;
         let fits = lock(&self.shared.social).post_lines(chat.window, load, lines.len(), reset);
         if !fits {
             chat.reload();
@@ -1016,7 +1024,8 @@ impl CoreThread {
             }
             core.forget(request.ticket);
         }
-        let waits = self.friends.chat.as_ref().is_some_and(|chat| !chat.loaded);
+        let waits = |chat: &Chat| !chat.loaded && !chat.failed;
+        let waits = self.friends.chat.as_ref().is_some_and(waits);
         if waits || self.friends.older_due {
             self.friends.history_due = None;
             self.friends.older_due = false;
@@ -1444,6 +1453,62 @@ mod tests {
         rig.core.replies.push((history, failed));
         rig.tick(vec![]);
         assert!(newest(&rig).is_some());
+    }
+
+    /// What waits for the window about its chat: the number of lines of each item.
+    fn chat_items(rig: &Rig) -> Vec<usize> {
+        let shared = rig.thread.shared;
+        let out = shared.fetch_social(shared.social(|desk| desk.window()));
+        let lines = out.into_iter().filter_map(|item| match item {
+            crate::social::Out::Lines(_, count) => Some(count),
+            _ => None,
+        });
+        lines.collect()
+    }
+
+    /// An open chat whose history has failed.
+    fn failed_chat(name: &str) -> Rig {
+        let mut rig = rig(name, Presence::Invisible);
+        rig.core.gives_tickets = true;
+        put(&mut rig, Order::Look(Look::Chat(5)));
+        rig.tick(vec![]);
+        // The history is on its way, and its answer is enough.
+        put(&mut rig, Order::Older(5));
+        rig.tick(vec![]);
+        assert_eq!(chat_items(&rig), []);
+        let history = open(&rig, is_history)[0];
+        let failed = Reply::Failed { code: 2 };
+        rig.core.replies.push((history, failed));
+        rig.tick(vec![]);
+        assert_eq!(chat_items(&rig), [0]);
+        rig
+    }
+
+    #[test]
+    fn older_lines_without_a_history_get_an_answer() {
+        let mut rig = failed_chat("older-failed");
+        put(&mut rig, Order::Older(6));
+        rig.tick(vec![]);
+        assert_eq!(chat_items(&rig), [], "another chat");
+        put(&mut rig, Order::Older(5));
+        rig.tick(vec![]);
+        assert_eq!(chat_items(&rig), [0]);
+        assert_eq!(open(&rig, is_history).len(), 0);
+    }
+
+    #[test]
+    fn a_failed_load_drops_no_line_that_waits() {
+        for (reload, items) in [(false, vec![1]), (true, vec![1, 0])] {
+            let mut rig = failed_chat(&format!("line-waits-{reload}"));
+            rig.core.pushed.push(message(5));
+            rig.tick(vec![]);
+            // The window has not fetched it when the connection goes.
+            if reload {
+                rig.thread.friends.chat.as_mut().unwrap().reload();
+            }
+            rig.thread.close_link(&mut rig.core);
+            assert_eq!(chat_items(&rig), items);
+        }
     }
 
     #[test]
