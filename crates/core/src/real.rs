@@ -551,6 +551,11 @@ impl SteamCore {
         logon(unsafe { (self.get_logon_state)(self.user) }) == Logon::In
     }
 
+    /// Nothing goes out after the log-off has begun, also while the core still says `In`.
+    fn may_talk(&self) -> bool {
+        !self.logging_off && self.signed_in()
+    }
+
     fn now(&self) -> Now {
         let signed_in = self.signed_in();
         // SAFETY: as in `step`.
@@ -751,7 +756,7 @@ impl Core for SteamCore {
     }
 
     fn link_open(&mut self) -> Result<bool, CoreError> {
-        let signed_in = self.signed_in();
+        let signed_in = self.may_talk();
         // SAFETY: as in `step`.
         unsafe { self.social.link_open(signed_in) }
     }
@@ -763,11 +768,11 @@ impl Core for SteamCore {
 
     fn announce(&mut self, state: Shown, first: bool) -> Result<bool, CoreError> {
         // SAFETY: as in `step`.
-        unsafe { self.social.announce(self.signed_in(), state, first) }
+        unsafe { self.social.announce(self.may_talk(), state, first) }
     }
 
     fn ask(&mut self, ask: Ask) -> Result<Option<Ticket>, CoreError> {
-        let signed_in = self.signed_in();
+        let signed_in = self.may_talk();
         // SAFETY: as in `step`.
         unsafe { self.social.ask(signed_in, ask) }
     }
@@ -784,11 +789,11 @@ impl Core for SteamCore {
 
     fn mark_read(&mut self, friend: u32, time: u32) -> Result<(), CoreError> {
         // SAFETY: as in `step`.
-        unsafe { self.social.mark_read(self.signed_in(), friend, time) }
+        unsafe { self.social.mark_read(self.may_talk(), friend, time) }
     }
 
     fn pushes(&mut self, on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
-        let signed_in = self.signed_in();
+        let signed_in = self.may_talk();
         // SAFETY: as in `step`.
         unsafe { self.social.pushes(signed_in, on) }
     }

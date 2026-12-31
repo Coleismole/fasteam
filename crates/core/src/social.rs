@@ -321,6 +321,8 @@ struct Link {
     waiting: Vec<Push>,
     /// The last look ended before the core had nothing left.
     more: bool,
+    /// Opened completely.
+    registered: bool,
 }
 
 /// What was asked, as far as the answer needs it.
@@ -669,8 +671,9 @@ impl Social {
         if !signed_in {
             return Ok(false);
         }
-        if self.link.is_some() {
-            return Ok(true);
+        if let Some(link) = &self.link {
+            // False after an open that has failed on its way.
+            return Ok(link.registered);
         }
         let number = (calls.allocate)(calls.this);
         #[cfg(feature = "attended")]
@@ -685,6 +688,7 @@ impl Social {
             room: Room::new(FRAME_SIZE),
             waiting: Vec::new(),
             more: false,
+            registered: false,
         });
         // The core can have put something there for a program that it expects.
         self.pop_all()?;
@@ -693,6 +697,9 @@ impl Social {
             (calls.register)(calls.this, number, name.as_ptr());
         }
         self.pop_all()?;
+        if let Some(link) = &mut self.link {
+            link.registered = true;
+        }
         Ok(true)
     }
 
@@ -894,6 +901,8 @@ impl Social {
 
     unsafe fn reply(&self, asked: Asked, answer: &Answer) -> Reply {
         let body = match answer {
+            // The core says 2 after 20 s without an answer, too. The text can have arrived.
+            Answer::Refused(2 | 3 | 16) if matches!(asked, Asked::Say) => return Reply::Lost,
             Answer::Refused(code) => return Reply::Failed { code: *code },
             Answer::Unusable => None,
             Answer::Body(body) => Some(body.filled().unwrap_or_default()),

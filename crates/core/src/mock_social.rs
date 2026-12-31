@@ -549,7 +549,7 @@ impl MockSocial {
         let code = match self.chat {
             MockChat::Limited => 84,
             MockChat::NotFriend => 15,
-            MockChat::Fail => 2,
+            MockChat::Fail => 10,
             MockChat::Ok | MockChat::Silent | MockChat::Changed => 1,
         };
         let number = match self.number(friend) {
@@ -917,7 +917,7 @@ mod tests {
 
     #[test]
     fn every_fate_of_a_text() {
-        for (name, code) in [("limited", 84), ("not-friend", 15), ("fail", 2)] {
+        for (name, code) in [("limited", 84), ("not-friend", 15), ("fail", 10)] {
             let mut test = Test::ready(&format!(",friends=3,chat={name}"));
             let answer = test.ask(say(3));
             assert!(matches!(answer, Reply::Failed { code: c } if c == code));

@@ -861,6 +861,7 @@ fn a_buffer_may_be_full_but_not_changed() {
             c.frames.push_back(Some(message(8, "a")));
         });
         assert!(is_overrun(core.link_open()), "{harm:?}");
+        assert!(matches!(core.link_open(), Ok(false)), "not half open");
     }
 }
 
@@ -1089,7 +1090,16 @@ fn what_becomes_of_a_text() {
     };
     assert_eq!((time, ordinal), (256, 2));
     assert_eq!(text.unwrap().as_bytes(), b"a");
-    for code in [2, 15, 84, 0, -1] {
+    // Nobody knows whether these have arrived.
+    for code in [2, 3, 16] {
+        let unknown = Prepared {
+            result: Some(code),
+            ..Prepared::default()
+        };
+        let reply = answered(&mut core, say(8, b"Hi"), unknown);
+        assert!(matches!(reply, Ok(Reply::Lost)), "{code}");
+    }
+    for code in [15, 84, 0, -1] {
         let refused = Prepared {
             result: Some(code),
             ..Prepared::default()
@@ -1213,4 +1223,14 @@ fn a_live_test_reads_no_message_that_it_does_not_need() {
     assert_eq!(core.link_open(), Ok(true));
     chat(|c| c.frames.push_back(Some(message(8, "a"))));
     assert_eq!(pushes(&mut core).unwrap(), ["a"]);
+}
+
+#[test]
+fn nothing_goes_out_after_the_log_off_has_begun() {
+    let (_test, mut core) = signed_in();
+    core.begin_log_off().unwrap();
+    // The core can still say that it is signed in.
+    assert!(matches!(core.link_open(), Ok(false)));
+    assert!(matches!(core.ask(say(8, b"Hi")), Ok(None)));
+    assert!(matches!(core.announce(Shown::Online, true), Ok(false)));
 }
