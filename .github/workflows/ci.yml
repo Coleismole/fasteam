@@ -47,8 +47,8 @@ jobs:
           cmd /c "cargo test --locked --no-fail-fast --workspace 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 30 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 120) -join '%0A')"
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
           }
           exit $code
       - run: ./tools/check-repo.ps1
@@ -77,8 +77,8 @@ jobs:
           cmd /c "cargo test --locked --no-fail-fast -p fasteam-core -p fasteam --features fasteam/attended 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 30 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 120) -join '%0A')"
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
           }
           exit $code
 
