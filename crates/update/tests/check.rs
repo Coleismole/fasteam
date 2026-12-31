@@ -60,7 +60,7 @@ fn a_file_of_ssh_keygen_is_accepted() {
 /// The way of the owner, with the program itself.
 #[test]
 fn a_new_key_of_ssh_keygen_works() {
-    let folder = testing::Folder::new();
+    let folder = testing::Folder::new("keygen");
     let run = |args: &[&str]| {
         let system = std::env::var("SystemRoot").unwrap();
         let done =
@@ -125,6 +125,33 @@ fn a_new_key_of_ssh_keygen_works() {
         check(TEXT.as_bytes(), &other, &[key]),
         Err(Refused::Signature)
     );
+}
+
+/// The script that CI uses for a release and this crate must mean the same form.
+#[test]
+fn the_text_of_the_release_script_is_accepted() {
+    let folder = testing::Folder::new("script");
+    let version = env!("CARGO_PKG_VERSION");
+    let setup = format!("fasteam-{version}-setup.exe");
+    std::fs::write(folder.0.join(&setup), "abc").unwrap();
+    std::fs::write(folder.0.join(format!("fasteam-{version}-x64.zip")), "zip").unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/release-text.ps1");
+    let done = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
+        .arg("-Folder")
+        .arg(&folder.0)
+        .args(["-Commit", "0123456789abcdef0123456789abcdef01234567"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{said}");
+
+    let text = std::fs::read_to_string(folder.0.join("update.txt")).unwrap();
+    let offer = signed(&Key::new(), &text).unwrap();
+    assert_eq!(offer.version.to_string(), version);
+    assert_eq!(offer.size, 3);
+    let known = "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=";
+    assert_eq!(testing::base64(&offer.sha256), known);
 }
 
 #[test]

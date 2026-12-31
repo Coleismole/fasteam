@@ -20,12 +20,12 @@ $sizeLimit = 25MB
 $written = @()
 
 try {
-    if ($Commit -cnotmatch '^[0-9a-f]{40}$') { throw 'The commit must have 40 hex digits in lower case.' }
+    $out = (Resolve-Path -LiteralPath $Folder).ProviderPath
+    $written = 'update.txt', 'SHA256SUMS' | ForEach-Object { Join-Path $out $_ }
+    if ($Commit -cnotmatch '\A[0-9a-f]{40}\z') { throw 'The commit must have 40 hex digits in lower case.' }
     $manifest = [IO.File]::ReadAllText((Join-Path $root 'Cargo.toml'))
     if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'No workspace version in Cargo.toml.' }
     $version = $Matches[1]
-    $out = (Resolve-Path -LiteralPath $Folder).ProviderPath
-    $written = 'update.txt', 'SHA256SUMS' | ForEach-Object { Join-Path $out $_ }
 
     $setup = "fasteam-$version-setup.exe"
     $zip = "fasteam-$version-x64.zip"

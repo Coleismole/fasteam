@@ -255,8 +255,8 @@ impl Random {
 pub struct Folder(pub PathBuf);
 
 impl Folder {
-    pub fn new() -> Self {
-        let name = format!("fasteam-update-test-{}", std::process::id());
+    pub fn new(name: &str) -> Self {
+        let name = format!("fasteam-update-test-{name}-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).unwrap();
         Folder(path)

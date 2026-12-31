@@ -39,7 +39,7 @@ $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPa
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
 # What fasteam keeps on the PC of its user, and what the window may never offer.
-$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp'
+$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state'
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
@@ -142,8 +142,8 @@ foreach ($line in $packages) {
 
 # ---- crate borders ----
 
-# The window and the web view never touch the core, the sign-in or the check of updates, the core never
-# touches the network,
+# The window and the web view never touch the core, the sign-in or the check of updates, the core
+# never touches the network,
 # the host draws nothing, and only the web view has a browser. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
     @('fasteam-ui', '^(fasteam-(core|auth|update)|webview2-com[a-z-]*) '),

@@ -6,7 +6,13 @@ name: release
 # 1. Replace workflow_dispatch by
 #      push:
 #        tags: ['v*']
-# 2. ci.yml needs under "on"
+# 2. The job "build" becomes
+#      needs: tag
+#      uses: ./.github/workflows/ci.yml
+#      with:
+#        release: true
+#    It does not say so yet, because GitHub calls a file broken that uses a workflow which cannot be
+#    called, and may report that at every push. ci.yml needs under "on"
 #      workflow_call:
 #        inputs:
 #          release: { type: boolean, default: false }
@@ -49,9 +55,10 @@ jobs:
   # check, attended and release.
   build:
     needs: tag
-    uses: ./.github/workflows/ci.yml
-    with:
-      release: true
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - run: throw 'Not switched on yet. See the top of release.yml.'
 
   # The real places, on this throwaway machine, with exactly the files of the release.
   install:
