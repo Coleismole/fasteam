@@ -48,7 +48,11 @@
     document.body.append(link);
     link.click();
     await pause(500);
-    await say('done', location.href === 'https://fasteam.invalid/');
+    const stayed = location.href === 'https://fasteam.invalid/';
+    // No navigation, and the browser keeps the sign. The host must still be shown.
+    history.replaceState(null, '', '/?\\');
+    await pause(300);
+    await say('done', stayed);
   }
   run();
 </script>

@@ -88,9 +88,11 @@ the [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2
   the purchase went through.
 - Pages can load parts from other companies, as in any browser. Microsoft's SmartScreen stays on and can send addresses to
   Microsoft, and the runtime updates itself and reports to Microsoft as your Windows is set up.
-- Links that would start Steam or a game do nothing, and downloads are refused.
+- Links to Steam itself never start Steam or a game. Some open the matching page here: an install link opens fasteam's
+  own page of that game. Downloads are refused.
 - Pages may look for a running Steam on your PC. fasteam stops such requests, but **not those by WebSocket**: our test
-  showed that they get through. A page can therefore notice a running Steam, as in every browser.
+  showed that they get through. A bare connection without any content can also still happen. A page can therefore notice
+  a running Steam, as in every browser.
 
 ## Your data
 

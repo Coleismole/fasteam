@@ -351,6 +351,7 @@ fn selftest() {
             "notices",
             "scheme",
             "elsewhere",
+            "host",
             "done",
             // Windows looks at the file first, which can take a while.
             "download",

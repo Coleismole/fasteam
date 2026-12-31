@@ -378,6 +378,10 @@ impl View {
                     let Some(page) = page else { return Ok(()) };
                     let address = text(|v| page.Source(v));
                     e.guard.borrow_mut().opened(&address);
+                    if e.selftest && address.ends_with('\\') {
+                        let ok = e.guard.borrow().shown().is_some();
+                        log!(Info, "web.selftest", step = Code("host"), ok = ok);
+                    }
                     on(Event::Opened);
                     Ok(())
                 })),
