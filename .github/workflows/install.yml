@@ -1,0 +1,51 @@
+name: install
+
+# Installs for real, on a throwaway machine. It can only be started by hand for now: it needs
+# --quit-for-setup and --repair of fasteam.exe, and fails without them. Once they exist, this job moves
+# into ci.yml, and takes the setup that the job "release" there has built.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      FASTEAM_BUILD: ${{ github.sha }}
+      # Outside of target, which cargo watches.
+      PAYLOAD: ${{ github.workspace }}\..\payload
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - run: cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-setup
+      - name: Texts
+        run: ./tools/package.ps1 -BinDir target/release -OutDir target/dist
+      - name: Payload
+        run: |
+          $zip = @(Get-ChildItem -Path target/dist -Filter 'fasteam-*.zip')
+          if ($zip.Count -ne 1) { throw "expected one zip, found $($zip.Count)" }
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $env:PAYLOAD
+          Copy-Item -LiteralPath target/release/fasteam-setup.exe -Destination $env:PAYLOAD
+          # There is no licence yet. This setup is never published.
+          if (Test-Path -LiteralPath LICENSE) { Copy-Item -LiteralPath LICENSE -Destination "$env:PAYLOAD\LICENSE.txt" }
+          else { Set-Content -LiteralPath "$env:PAYLOAD\LICENSE.txt" -Value 'No licence yet.' -Encoding utf8 }
+      - name: Setup with this payload
+        run: |
+          $env:FASTEAM_PAYLOAD = $env:PAYLOAD
+          cargo build --release --locked -p fasteam-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Item -LiteralPath target/release/fasteam.exe).VersionInfo
+          $name = "fasteam-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-setup.exe"
+          [void](New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\release")
+          Copy-Item -LiteralPath target/release/fasteam-setup.exe -Destination "$env:RUNNER_TEMP\release\$name"
+      - run: ./tools/install-test.ps1 -Folder "$env:RUNNER_TEMP\release"

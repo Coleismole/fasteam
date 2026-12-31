@@ -43,9 +43,9 @@ $privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'setti
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the
-# three manifests of our own programs only share the ending.
+# four manifests of our own programs only share the ending.
 $gameFiles = '^(appmanifest_.*\.acf|.*\.manifest|libraryfolders\.vdf)$'
-$madeUp = '^crates/core/tests/data/|^crates/(host|ui|web)/app\.manifest$'
+$madeUp = '^crates/core/tests/data/|^crates/(host|ui|web|setup)/app\.manifest$'
 # "Script" means anything that runs during a build or by hand.
 $scriptPattern = '\.(ya?ml|ps1|psm1|sh|py|bat|cmd)$|(^|/)build\.rs$'
 $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cdn[a-z0-9-]*)|valvesoftware)\.(com|net|org|akamaihd|cloudflare)'
@@ -75,6 +75,7 @@ foreach ($file in $files) {
     if ($text -match 'BEGIN [A-Z ]*PRIVATE KEY-----') { $problems.Add("${file}: private key") }
     if ($file -match '\.slint$|(^|/)text\.rs$' -and $text -match $labelPattern) { $problems.Add("${file}: a label that offers $($Matches[0])") }
     if ($file -match $scriptPattern -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
+    if ($file -match '^crates/setup/' -and $text -match '(?i)Software\\{1,2}Valve') { $problems.Add("${file}: names a registry key of Steam") }
     if ($file -match '\.rs$' -and $file -notmatch $mayNameHosts -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
 }
 
@@ -143,13 +144,14 @@ foreach ($line in $packages) {
 # ---- crate borders ----
 
 # The window and the web view never touch the core, the sign-in or the check of updates, the core
-# never touches the network,
-# the host draws nothing, and only the web view has a browser. With all features, so that the builds for attended tests keep to it as well.
+# never touches the network, the host draws nothing, only the web view has a browser, and the setup
+# knows nothing but names. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
     @('fasteam-ui', '^(fasteam-(core|auth|update)|webview2-com[a-z-]*) '),
     @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
     @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
-    @('fasteam-web', '^(fasteam-(core|auth|update) |(i-)?slint[a-z-]* )')
+    @('fasteam-web', '^(fasteam-(core|auth|update) |(i-)?slint[a-z-]* )'),
+    @('fasteam-setup', '^(fasteam-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

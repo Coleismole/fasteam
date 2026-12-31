@@ -28,6 +28,7 @@ pub enum Proc {
     Host,
     Ui,
     Web,
+    Setup,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +42,24 @@ pub enum Level {
 ///
 /// The hook is installed either way, because the default one prints the message and full path.
 pub fn init(proc: Proc, instance: Option<&str>) -> bool {
+    open(proc, log_dir(instance))
+}
+
+/// Like `init`, for the setup: it does not take its folders from the environment.
+pub fn init_in(proc: Proc, dir: &Path) -> bool {
+    open(proc, Some(dir.to_owned()))
+}
+
+/// Nothing is written after this, so that the folder can be deleted.
+pub fn close() {
+    *lock() = None;
+}
+
+fn open(proc: Proc, dir: Option<PathBuf>) -> bool {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| std::panic::set_hook(Box::new(log_panic)));
 
-    let file = log_dir(instance).and_then(|dir| open_in(&dir, proc));
+    let file = dir.and_then(|dir| open_in(&dir, proc));
     let opened = file.is_some();
     *lock() = file;
     opened
@@ -82,6 +97,7 @@ fn open_in(dir: &Path, proc: Proc) -> Option<LogFile> {
         Proc::Host => "host.log",
         Proc::Ui => "ui.log",
         Proc::Web => "web.log",
+        Proc::Setup => "setup.log",
     };
     LogFile::open(dir.join(name), FILE_LIMIT)
 }

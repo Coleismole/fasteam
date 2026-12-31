@@ -1155,6 +1155,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fasteam-setup"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "fasteam-ipc",
+ "fasteam-log",
+ "windows",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "fasteam-ui"
 version = "0.1.0"
 dependencies = [
