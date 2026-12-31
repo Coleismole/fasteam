@@ -151,7 +151,14 @@ fn other_user(token: &OwnedHandle) -> bool {
     let same = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     };
-    !(same(&name, &own(&own_name)) && same(&domain, &own(&own_domain)))
+    !(same_user(&name.to_string_lossy(), &own(&own_name).to_string_lossy())
+        && same(&domain, &own(&own_domain)))
+}
+
+/// Windows may cut the name of the user at the screen after 20 characters.
+fn same_user(at_screen: &str, own: &str) -> bool {
+    let (at_screen, own) = (at_screen.to_lowercase(), own.to_lowercase());
+    at_screen == own || at_screen.encode_utf16().count() == 20 && own.starts_with(&at_screen)
 }
 
 fn session(class: i32) -> Option<std::ffi::OsString> {
@@ -295,6 +302,14 @@ mod tests {
         assert_eq!(integrity(&token), Some(0x2000));
         let elevated: TOKEN_ELEVATION = small(&token, TokenElevation).unwrap();
         assert_eq!(elevated.TokenIsElevated, 0);
+    }
+
+    #[test]
+    fn a_long_name_may_be_cut() {
+        assert!(same_user("Anna", "anna") && !same_user("anna", "annabel"));
+        let long = "firstname.lastname-of-somebody";
+        assert!(same_user(&long[..20], long) && !same_user(&long[..19], long));
+        assert!(!same_user(long, &long[..20]));
     }
 
     #[test]

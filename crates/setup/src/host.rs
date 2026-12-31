@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::args::Then;
+use crate::files;
 use crate::hook;
 use crate::place::Place;
 use crate::wide::wide;
@@ -52,7 +53,7 @@ impl Process {
             line.push(arg);
         }
         let mut line = wide(line);
-        unsafe {
+        files::when_unlocked(|| unsafe {
             let mut info: STARTUPINFOW = zeroed();
             info.cb = size_of::<STARTUPINFOW>() as u32;
             let mut out: PROCESS_INFORMATION = zeroed();
@@ -73,7 +74,7 @@ impl Process {
             }
             drop(OwnedHandle::from_raw_handle(out.hThread));
             Ok(Process(OwnedHandle::from_raw_handle(out.hProcess)))
-        }
+        })
     }
 
     /// The exit code, or `None` if it still runs.
@@ -146,6 +147,10 @@ fn ask(place: &Place) -> Option<Snapshot> {
         return None;
     }
     Snapshot::from_bytes((answer as u64).to_le_bytes())
+}
+
+pub fn answers(place: &Place) -> bool {
+    ask(place).is_some()
 }
 
 fn look(place: &Place) -> Option<Was> {
@@ -257,7 +262,6 @@ pub fn arguments(place: &Place, then: Option<Then>, was: Option<&Was>) -> Option
 
 /// Starts the new version and waits until it answers.
 pub fn start_and_wait(place: &Place, args: &[String]) -> bool {
-    let start = Instant::now();
     let process = match Process::start(&place.host(), args) {
         Ok(process) => process,
         Err(e) => {
@@ -266,6 +270,7 @@ pub fn start_and_wait(place: &Place, args: &[String]) -> bool {
             return false;
         }
     };
+    let start = Instant::now();
     let mut good = false;
     while !good && start.elapsed() < hook::limit(ANSWER_LIMIT) {
         // The answer counts, not the process: it may have given way to Steam and left a successor.

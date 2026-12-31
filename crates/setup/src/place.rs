@@ -21,7 +21,7 @@ pub struct Place {
     pub data: PathBuf,
     start_menu: PathBuf,
     /// Where the uninstaller moves itself, in this order.
-    pub away: [PathBuf; 2],
+    pub away: [PathBuf; 3],
     /// Below `HKEY_CURRENT_USER`.
     pub entry_key: String,
     pub run_key: String,
@@ -63,12 +63,14 @@ impl Place {
         software: &str,
         data_elsewhere: Option<PathBuf>,
     ) -> Place {
+        let programs = base.join("Programs");
         Place {
             instance,
-            programs: base.join("Programs").join(brand::PROGRAM_FOLDER),
+            programs: programs.join(brand::PROGRAM_FOLDER),
             data: base.join(brand::DATA_FOLDER),
             start_menu,
-            away: [base.join("Temp"), base.to_owned()],
+            // The last one is always on the drive of the programs, even if the user moved them.
+            away: [base.join("Temp"), base.to_owned(), programs],
             entry_key: format!(r"{software}\Uninstall\{}", brand::ENTRY),
             run_key: format!(r"{software}\Run"),
             data_elsewhere,

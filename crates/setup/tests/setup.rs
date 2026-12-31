@@ -59,6 +59,33 @@ const TESTS: &[(&str, fn())] = &[
     ("foreign_data_stay", foreign_data_stay),
     ("other_entries_stay", other_entries_stay),
     ("rights", rights),
+    (
+        "newer_version_stays_after_a_kill",
+        newer_version_stays_after_a_kill,
+    ),
+    ("settling_meets_a_locked_file", settling_meets_a_locked_file),
+    (
+        "bad_first_version_after_a_kill",
+        bad_first_version_after_a_kill,
+    ),
+    (
+        "good_first_version_after_a_kill",
+        good_first_version_after_a_kill,
+    ),
+    ("scanner", scanner),
+    ("read_only_file", read_only_file),
+    ("recovering_without_writing", recovering_without_writing),
+    ("linked_data_folders", linked_data_folders),
+    ("uninstall_locked", uninstall_locked),
+    (
+        "uninstall_with_the_other_places_taken",
+        uninstall_with_the_other_places_taken,
+    ),
+    (
+        "uninstall_with_widened_rights",
+        uninstall_with_widened_rights,
+    ),
+    ("locked_data", locked_data),
     ("windows_install", windows::install),
     ("windows_update", windows::update),
     ("windows_uninstall", windows::uninstall),
@@ -685,13 +712,22 @@ fn unreadable_journal() {
 
 fn uninstall_killed() {
     let pc = Pc::new("half");
-    for step in ["closed", "removed"] {
+    let all = "--delete-data";
+    for step in ["closed", "removed", "data"] {
         assert_eq!(pc.install(OLD, &[]), 0);
-        assert_eq!(pc.uninstall("", &[&stop_at(step)]), 99);
+        make(&pc.data(), &DATA);
+        assert_eq!(pc.uninstall(all, &[&stop_at(step)]), 99);
         assert!(pc.entry("QuietUninstallString").is_some());
-        assert_eq!(pc.uninstall("", &[]), 0, "it can be done again");
+        assert_eq!(pc.uninstall(all, &[]), 0, "it can be done again");
         assert!(!pc.programs().exists() && pc.entry("DisplayName").is_none());
+        assert!(!pc.data().exists());
     }
+    // Nothing can be done again from here on, so the data must be gone already.
+    assert_eq!(pc.install(OLD, &[]), 0);
+    make(&pc.data(), &DATA);
+    assert_eq!(pc.uninstall(all, &[&stop_at("moved")]), 99);
+    assert!(!pc.data().exists());
+    assert!(names(&pc.programs()).is_empty());
     // An update that was cut off is not finished first.
     assert_eq!(pc.install(OLD, &[]), 0);
     assert_eq!(pc.install(NEW, &[&stop_at("moved README.txt")]), 99);
@@ -825,4 +861,228 @@ fn rights() {
     assert_eq!(pc.whole(), NEW);
     assert_eq!(pc.trace(), ["0.5.0 --quit-for-setup"]);
     assert!(pc.state().is_none());
+}
+
+// ---- found by the review ----
+
+/// Opens a file and lets others do with it what `share` says: 0 nothing, 1 read.
+fn hold(path: &Path, share: u32) -> std::io::Result<fs::File> {
+    let mut options = OpenOptions::new();
+    options.read(true).share_mode(share).open(path)
+}
+
+fn newer_version_stays_after_a_kill() {
+    let pc = Pc::new("newer-kill");
+    for step in ["moved README.txt", "entry"] {
+        pc.wipe();
+        assert_eq!(pc.install(OLD, &[]), 0);
+        pc.start("--tray");
+        pc.wait_for_host();
+        assert_eq!(pc.install(NEW, &[&stop_at(step)]), 99);
+        assert_eq!(pc.install(OLD, &[]), 5, "{step}");
+        assert_eq!(start_again(&pc, step), NEW);
+    }
+    // The newer one is known to be bad. Then the older one is the repair.
+    pc.wipe();
+    assert_eq!(pc.install(OLD, &[]), 0);
+    pc.start("--tray");
+    pc.wait_for_host();
+    assert_eq!(pc.install(CRASHING, &[&stop_at("one back")]), 99);
+    assert_eq!(pc.install(OLD, &[]), 0);
+    assert_eq!(pc.whole(), OLD);
+}
+
+fn settling_meets_a_locked_file() {
+    let pc = Pc::new("settle-locked");
+    assert_eq!(pc.install(OLD, &[]), 0);
+    pc.start("--tray");
+    pc.wait_for_host();
+    assert_eq!(pc.install(NEW, &[&stop_at("entry")]), 99);
+    pc.wait_for_host();
+    let held = hold(&pc.file("fasteam-web.exe"), 1).unwrap();
+    assert_eq!(pc.install(NEW, &["LIMIT_MS=3000"]), 1);
+    // The fasteam that it started again waits for the file as long once more.
+    drop(held);
+    wait("a repaired fasteam", || {
+        pc.state().is_some() && !pc.journal().exists()
+    });
+    assert_eq!(pc.whole(), OLD, "the only one known to start");
+}
+
+fn bad_first_version_after_a_kill() {
+    let pc = Pc::new("bad-first-kill");
+    let args = "--update --quiet --then=tray";
+    for step in ["moved README.txt", "trying", "back", "one back"] {
+        pc.wipe();
+        assert_eq!(run(pc.setup(CRASHING, args, &[&stop_at(step)])), 99);
+        assert_eq!(run(pc.setup(CRASHING, args, &[])), 1, "{step}");
+        assert!(!pc.programs().exists(), "{step}: nothing of it stays");
+        assert_eq!(pc.entry("DisplayName"), None, "{step}");
+        assert!(!pc.link().exists(), "{step}");
+    }
+}
+
+/// It runs already, so a next setup that does not work must not take it away.
+fn good_first_version_after_a_kill() {
+    let pc = Pc::new("good-first-kill");
+    let args = "--update --quiet --then=tray";
+    assert_eq!(run(pc.setup(OLD, args, &[&stop_at("answered")])), 99);
+    pc.wait_for_host();
+    assert_eq!(pc.install((0, 6, DOES_NOT_RUN), &[]), 7);
+    assert_eq!(pc.whole(), OLD);
+    assert!(pc.entry("DisplayName").is_some());
+}
+
+/// It has each new program to itself for a second.
+fn scanner() {
+    for name in ["fasteam-ui.exe", "fasteam.exe"] {
+        let pc = Pc::new(&format!("scan-{}", name.len()));
+        assert_eq!(pc.install(OLD, &[]), 0);
+        let path = pc.file("new").join(name);
+        let setup = pc.setup(NEW, "--quiet", &[]).spawn().unwrap();
+        let start = std::time::Instant::now();
+        let held = loop {
+            if let Ok(file) = hold(&path, 0) {
+                break file;
+            }
+            assert!(start.elapsed().as_secs() < 60, "never saw {name}");
+        };
+        std::thread::sleep(Duration::from_secs(1));
+        drop(held);
+        assert_eq!(finish(setup), 0, "{name}");
+        assert_eq!(pc.whole(), NEW);
+    }
+}
+
+fn read_only_file() {
+    let pc = Pc::new("read-only");
+    assert_eq!(pc.install(OLD, &[]), 0);
+    let mut rights = fs::metadata(pc.file("README.txt")).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(pc.file("README.txt"), rights).unwrap();
+    assert_eq!(pc.install(NEW, &["LIMIT_MS=1000"]), 0);
+    assert_eq!(pc.whole(), NEW);
+}
+
+/// As on a full disk: files can be moved, but the journal cannot be written.
+fn recovering_without_writing() {
+    let pc = Pc::new("no-writing");
+    for step in ["moved README.txt", "trying"] {
+        pc.wipe();
+        assert_eq!(pc.install(OLD, &[]), 0);
+        assert_eq!(pc.install(NEW, &[&stop_at(step)]), 99);
+        fs::create_dir(pc.file("update.state.new")).unwrap();
+        let code = run(pc.installed("--recover --quiet --then=tray", &[]));
+        // The last phase could not be written, so it went back.
+        assert_eq!(code, 1, "{step}");
+        pc.wait_for_host();
+        assert_eq!(pc.whole(), OLD, "{step}");
+        assert!(!pc.journal().exists());
+    }
+}
+
+fn linked_data_folders() {
+    let pc = Pc::new("linked");
+    assert_eq!(pc.install(OLD, &[]), 0);
+    let other = pc.pc().join("other");
+    let foreign = ["result", "result.new", "setup.log"];
+    make(&other, &foreign);
+    for name in ["update", "logs"] {
+        let _ = fs::remove_dir_all(pc.data().join(name));
+        junction(&pc.data().join(name), &other);
+    }
+    assert_eq!(pc.install(NEW, &[]), 0);
+    for name in foreign {
+        assert_eq!(fs::read(other.join(name)).unwrap(), b"x", "{name}");
+    }
+    assert_eq!(names(&other), foreign);
+}
+
+fn uninstall_locked() {
+    let pc = Pc::new("un-locked");
+    assert_eq!(run(pc.setup(OLD, "--quiet --autostart", &[])), 0);
+    // As if it ran in another session of the user.
+    let held = hold(&pc.file("fasteam.exe"), 1).unwrap();
+    assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
+    drop(held);
+    assert_eq!(pc.whole(), OLD);
+    assert!(pc.link().exists() && pc.autostart().is_some());
+
+    let held = hold(&pc.file("fasteam-web.exe"), 1).unwrap();
+    assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
+    drop(held);
+    assert!(pc.entry("QuietUninstallString").is_some());
+    assert_eq!(pc.uninstall("", &[]), 0);
+    assert!(!pc.programs().exists() && pc.entry("DisplayName").is_none());
+}
+
+/// Stands for programs on another drive than the two usual places.
+fn uninstall_with_the_other_places_taken() {
+    let pc = Pc::new("places");
+    let places = [pc.pc().join("Temp"), pc.pc(), pc.pc().join("Programs")];
+    for (taken, code) in [(3, 1), (2, 0)] {
+        assert_eq!(pc.install(OLD, &[]), 0);
+        let mut setup = pc.installed("--uninstall --quiet", &["PAUSE=closed"]);
+        let setup = setup.spawn().unwrap();
+        let name = format!("fasteam-setup-{}.old", setup.id());
+        for place in &places[..taken] {
+            fs::create_dir(place.join(&name)).unwrap();
+        }
+        assert_eq!(finish(setup), code);
+        if code == 0 {
+            assert!(!pc.programs().exists() && pc.entry("DisplayName").is_none());
+        } else {
+            assert_eq!(pc.whole(), OLD, "nothing was deleted");
+            pc.tidy();
+            assert!(pc.link().exists());
+        }
+    }
+}
+
+fn uninstall_with_widened_rights() {
+    let pc = Pc::new("widened");
+    assert_eq!(pc.install(OLD, &[]), 0);
+    let done = std::process::Command::new("icacls")
+        .arg(pc.programs())
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)M"])
+        .output()
+        .unwrap();
+    assert!(done.status.success());
+    assert_eq!(pc.install(NEW, &[]), 1);
+    assert_eq!(pc.uninstall("", &[]), 0);
+    assert!(!pc.programs().exists());
+}
+
+fn locked_data() {
+    let pc = Pc::new("locked-data");
+    let cookies = pc.data().join(r"web\EBWebView\Default\Cookies");
+    let beside = pc.data().join(r"web-kept\x");
+    // The browser is just ending.
+    assert_eq!(pc.install(OLD, &[]), 0);
+    make(&pc.data(), &DATA);
+    let held = hold(&cookies, 3).unwrap();
+    let mut setup = pc.installed("--uninstall --quiet --delete-data", &[]);
+    let setup = setup.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    drop(held);
+    assert_eq!(finish(setup), 0);
+    assert!(!pc.data().exists());
+
+    // It never does. All the rest goes, and it can be done again.
+    for path in [&cookies, &beside] {
+        assert_eq!(pc.install(OLD, &[]), 0);
+        make(&pc.data(), &DATA);
+        let held = hold(path, 3).unwrap();
+        assert_eq!(pc.uninstall("--delete-data", &["LIMIT_MS=1000"]), 1);
+        drop(held);
+        for name in DATA.iter().filter(|name| !name.starts_with("logs")) {
+            let file = pc.data().join(name);
+            assert_eq!(file.exists(), file == *path, "{name}");
+        }
+        let log = fs::read_to_string(pc.data().join(r"logs\setup.log")).unwrap();
+        assert!(log.contains("setup.data_left"));
+        assert!(pc.entry("QuietUninstallString").is_some());
+        assert_eq!(pc.uninstall("--delete-data", &[]), 0);
+        assert!(!pc.data().exists() && !pc.programs().exists());
+    }
 }

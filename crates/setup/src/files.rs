@@ -21,8 +21,9 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FileDispositionInfo, FileDispositionInfoEx, GetDiskFreeSpaceExW, MoveFileExW,
-    SetFileInformationByHandle, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
+    SetFileAttributesW, SetFileInformationByHandle, DELETE, FILE_APPEND_DATA,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_DELETE_CHILD, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
@@ -45,7 +46,7 @@ pub fn write_text(draft: &Path, path: &Path, text: &str) -> io::Result<()> {
     replace(draft, path)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
     file.sync_all()
@@ -62,6 +63,10 @@ pub fn write_checked(path: &Path, bytes: &[u8], hash: &Hash) -> io::Result<()> {
 
 /// `None` if there is no such file. Anything but a normal file is an error.
 pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    when_unlocked(|| read_now(path))
+}
+
+fn read_now(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -89,6 +94,7 @@ fn is_link(file: &File) -> io::Result<bool> {
 
 /// Moves a file over another one. If that one is still in use, it tries again for a while.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    allow_replacing(to);
     let (from, to) = (wide(from), wide(to));
     let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
     patiently(|| {
@@ -99,6 +105,17 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
     })
 }
 
+/// Windows does not replace a read-only file. If this fails, the move says why.
+fn allow_replacing(path: &Path) {
+    let Ok(attributes) = fs::symlink_metadata(path).map(|m| m.file_attributes()) else {
+        return;
+    };
+    let other = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    if attributes & FILE_ATTRIBUTE_READONLY != 0 && attributes & other == 0 {
+        unsafe { SetFileAttributesW(wide(path).as_ptr(), attributes & !FILE_ATTRIBUTE_READONLY) };
+    }
+}
+
 /// Moves a file to a new name on the same drive. That also works for a program that runs.
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } == 0 {
@@ -107,11 +124,34 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    let start = Instant::now();
+/// When waiting for a locked file ends that is met from now on.
+pub fn time_limit() -> Instant {
+    Instant::now() + hook::limit(LOCKED_LIMIT)
+}
+
+fn patiently<T>(work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    retry(time_limit(), in_use, work)
+}
+
+/// For reading and starting: a scanner may have a new file to itself for a moment. "Access denied"
+/// is an answer here and not worth waiting for.
+pub fn when_unlocked<T>(work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let locked = |e: &io::Error| {
+        let codes = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION];
+        e.raw_os_error()
+            .is_some_and(|code| codes.contains(&(code as u32)))
+    };
+    retry(time_limit(), locked, work)
+}
+
+fn retry<T>(
+    end: Instant,
+    again: impl Fn(&io::Error) -> bool,
+    mut work: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
     loop {
         match work() {
-            Err(e) if in_use(&e) && start.elapsed() < hook::limit(LOCKED_LIMIT) => {
+            Err(e) if again(&e) && Instant::now() < end => {
                 std::thread::sleep(Duration::from_millis(100));
             }
             other => return other,
@@ -202,34 +242,60 @@ pub fn remove_empty(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Deletes a folder with everything in it. Links in it are deleted themselves and never entered.
-pub fn remove_tree(path: &Path) -> io::Result<()> {
-    let Some(entry) = Doomed::open(path)? else {
+/// Deletes a folder with everything in it. Links in it are deleted themselves and never entered. It
+/// waits for locked files until `end`, and one that stays locked does not save the others.
+pub fn remove_tree(path: &Path, end: Instant) -> io::Result<()> {
+    let Some(entry) = retry(end, in_use, || Doomed::open(path))? else {
         return Ok(());
     };
     if entry.is_folder()? {
-        // While `entry` is open nobody can put something else in the place of this folder.
-        for child in fs::read_dir(path)? {
-            remove_tree(&child?.path())?;
-        }
+        remove_children(&entry, path, None, end)?;
     }
     entry.delete()
 }
 
+/// The same for what is in a folder, except `keep`. The folder stays.
+pub fn empty_tree(path: &Path, keep: Option<&str>, end: Instant) -> io::Result<()> {
+    match retry(end, in_use, || Doomed::open(path))? {
+        Some(entry) if entry.is_folder()? => remove_children(&entry, path, keep, end),
+        Some(_) => Err(ErrorKind::NotADirectory.into()),
+        None => Ok(()),
+    }
+}
+
+/// While the folder is open nobody can put something else in its place.
+fn remove_children(
+    _open: &Doomed,
+    path: &Path,
+    keep: Option<&str>,
+    end: Instant,
+) -> io::Result<()> {
+    let mut result = Ok(());
+    for child in fs::read_dir(path)? {
+        let child = child?;
+        if keep.is_none_or(|keep| child.file_name() != keep) {
+            result = result.and(remove_tree(&child.path(), end));
+        }
+    }
+    result
+}
+
 /// Deletes the files in a folder whose names are known, then the folder if nothing else is in it.
-/// A link in the place of the folder stays.
+/// A link in the place of the folder stays. A locked file does not save the others.
 pub fn remove_known(folder: &Path, known: impl Fn(&str) -> bool) -> io::Result<()> {
     match is_folder(folder)? {
         None => return Ok(()),
         Some(false) => return Err(ErrorKind::NotADirectory.into()),
         Some(true) => {}
     }
+    let end = time_limit();
+    let mut result = Ok(());
     for name in names(folder)? {
         if known(&name) {
-            remove(&folder.join(&name))?;
+            result = result.and(retry(end, in_use, || remove_now(&folder.join(&name))));
         }
     }
-    remove_empty(folder)
+    result.and_then(|()| remove_empty(folder))
 }
 
 /// Names that are not plain text are left out. The folder is not empty then.
@@ -251,6 +317,13 @@ pub fn is_folder(path: &Path) -> io::Result<Option<bool>> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Whether none of these is a link or a file. Then nothing that is written into them lands elsewhere.
+pub fn no_links(folders: &[&Path]) -> bool {
+    folders
+        .iter()
+        .all(|folder| matches!(is_folder(folder), Ok(None | Some(true))))
 }
 
 /// Bytes that this user can still write in the folder.
@@ -399,7 +472,7 @@ mod tests {
 
     impl Drop for Folder {
         fn drop(&mut self) {
-            let _ = remove_tree(&self.0);
+            let _ = remove_tree(&self.0, time_limit());
         }
     }
 
@@ -432,15 +505,53 @@ mod tests {
         let mut readonly = fs::metadata(tree.join("a/b/c")).unwrap().permissions();
         readonly.set_readonly(true);
         fs::set_permissions(tree.join("a/b/c"), readonly).unwrap();
-        remove_tree(&tree).unwrap();
+        remove_tree(&tree, time_limit()).unwrap();
         assert!(!tree.exists());
         assert!(foreign.join("keep").exists());
 
         junction(&tree, &foreign);
-        remove_tree(&tree).unwrap();
+        assert!(empty_tree(&tree, None, time_limit()).is_err());
+        remove_tree(&tree, time_limit()).unwrap();
         assert!(!tree.exists() && foreign.join("keep").exists());
-        remove_tree(&tree).unwrap();
+        remove_tree(&tree, time_limit()).unwrap();
         remove(&tree).unwrap();
+    }
+
+    #[test]
+    fn a_locked_file_does_not_save_the_others() {
+        let folder = Folder::new();
+        for name in ["a", "b", "c"] {
+            fs::write(folder.0.join(name), "x").unwrap();
+        }
+        let lock = |name: &str| {
+            let mut options = OpenOptions::new();
+            let options = options.read(true).share_mode(FILE_SHARE_READ);
+            options.open(folder.0.join(name)).unwrap()
+        };
+        let held = lock("a");
+        assert!(remove_tree(&folder.0, Instant::now()).is_err());
+        assert_eq!(names(&folder.0).unwrap(), ["a"]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(500));
+                drop(held);
+            });
+            remove_tree(&folder.0, time_limit()).unwrap();
+        });
+        assert!(!folder.0.exists());
+    }
+
+    #[test]
+    fn a_read_only_file_is_replaced() {
+        let folder = Folder::new();
+        let (from, to) = (folder.0.join("from"), folder.0.join("to"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let mut readonly = fs::metadata(&to).unwrap().permissions();
+        readonly.set_readonly(true);
+        fs::set_permissions(&to, readonly).unwrap();
+        replace(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"new");
     }
 
     #[test]

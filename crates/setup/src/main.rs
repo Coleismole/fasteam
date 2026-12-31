@@ -41,6 +41,8 @@ const NAME: &str = brand::PRODUCT;
 pub enum End {
     Done,
     Failed,
+    /// Uninstalling did not get to its end, but can be done again.
+    NotRemoved,
     /// Neither version is whole.
     Broken,
     /// The program folder is a link, belongs to something else, or others may write into it.
@@ -60,7 +62,7 @@ impl End {
     pub fn code(self) -> u8 {
         match self {
             End::Done => 0,
-            End::Failed | End::Broken | End::Folder | End::OldWindows => 1,
+            End::Failed | End::NotRemoved | End::Broken | End::Folder | End::OldWindows => 1,
             End::BadArgs => 2,
             End::NotClosed => 3,
             End::OtherSetup => 4,
@@ -82,6 +84,13 @@ impl End {
                 format!(
                     "If {NAME} was installed before, that version is still there. The file \
                      setup.log in its folder for logs has the details."
+                ),
+            ),
+            End::NotRemoved => (
+                format!("{NAME} could not be removed completely."),
+                format!(
+                    "Something still uses one of its files, or Windows refused a step. Please \
+                     remove {NAME} once more, if needed after signing in to Windows again."
                 ),
             ),
             End::Broken => (
@@ -201,7 +210,10 @@ fn work<T: Send>(args: &Args, main: &str, work: impl FnOnce() -> T + Send) -> T 
 }
 
 fn start_log(place: &Place) {
-    fasteam_log::init_in(Proc::Setup, &place.logs());
+    let logs = place.logs();
+    if files::no_links(&[&place.data, &logs]) {
+        fasteam_log::init_in(Proc::Setup, &logs);
+    }
 }
 
 fn install_with_windows(args: &Args, place: &Place, payload: &Payload, may_start: bool) -> End {
@@ -234,8 +246,7 @@ fn install_with_windows(args: &Args, place: &Place, payload: &Payload, may_start
             update = args.update,
             quiet = args.quiet
         );
-        let done = install::install(&job, payload);
-        drop(lock);
+        let done = install::install(&job, payload, lock);
         install::leave(place);
         done
     });

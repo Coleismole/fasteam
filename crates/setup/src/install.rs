@@ -65,7 +65,7 @@ pub fn leave(place: &Place) {
 }
 
 /// Empty, an installed fasteam, or what an interrupted first install leaves.
-fn is_ours(place: &Place) -> io::Result<bool> {
+pub fn is_ours(place: &Place) -> io::Result<bool> {
     let mut all_known = true;
     for entry in std::fs::read_dir(&place.programs)? {
         let path = entry?.path();
@@ -93,10 +93,18 @@ fn failed(e: io::Error) -> End {
     }
 }
 
-/// Installs, updates or repairs. The caller holds the lock.
-pub fn install(job: &Job, payload: &Payload) -> Result<(), End> {
+/// Installs, updates or repairs.
+pub fn install(job: &Job, payload: &Payload, lock: Lock) -> Result<(), End> {
     let place = job.place;
-    let closed = settle(place)?;
+    let mut closed = None;
+    if let Err(end) = settle(place, payload.version, &mut closed) {
+        // The files may be a mix now. Without a running setup fasteam has that repaired first.
+        drop(lock);
+        if closed.is_some() {
+            start_old(job, closed.as_ref());
+        }
+        return Err(end);
+    }
     let new_host = place.new_files().join(HOST);
     let ready = check_and_unpack(place, payload).and_then(|from| {
         let (was, held) = host::quit(place, &[&place.host(), &new_host], false)?;
@@ -145,19 +153,25 @@ fn check_and_unpack(place: &Place, payload: &Payload) -> Result<Option<Version>,
 
 /// Ends the replacing that an earlier setup began, without trying any version: another one comes
 /// right after this. So it goes back if it can, because only the old version is known to start. If
-/// neither is whole, the new installation is the repair. Returns what it had to close.
-fn settle(place: &Place) -> Result<Option<Was>, End> {
+/// neither is whole, the new installation is the repair. `closed`: what it had to close.
+fn settle(place: &Place, next: Version, closed: &mut Option<Was>) -> Result<(), End> {
     let Some(text) = files::read(&place.journal()).map_err(failed)? else {
-        return Ok(None);
+        return Ok(());
     };
     let journal = String::from_utf8(text).ok();
     let Some(mut journal) = journal.and_then(|text| Journal::parse(&text)) else {
         log!(Warn, "setup.journal_unreadable");
-        return Ok(None);
+        return Ok(());
     };
+    // Going back would make room for a version that is older than the one that may already run.
+    if journal.phase != Phase::Back && journal.to > next {
+        return Err(End::Newer);
+    }
     let seen = look(place, &journal).map_err(failed)?;
     let phase = journal.phase;
-    if !is_first(&journal) {
+    let first = is_first(&journal);
+    // A first version has nothing to go back to. It is taken away, unless it runs and so is good.
+    if !(first && phase == Phase::Trying && host::answers(place)) {
         journal.phase = Phase::Back;
     }
     let mut way = plan(&journal, &seen);
@@ -168,14 +182,13 @@ fn settle(place: &Place) -> Result<Option<Was>, End> {
     let (names, back) = match way {
         Plan::Forward(names) => (names, false),
         Plan::Back(names) => (names, true),
-        Plan::Neither => return Ok(None),
+        Plan::Neither => return Ok(()),
     };
     log!(Info, "setup.settle", back = back);
-    let mut closed = None;
     if !names.is_empty() {
         let new_host = place.new_files().join(HOST);
         let (was, _held) = host::quit(place, &[&place.host(), &new_host], false)?;
-        closed = was;
+        *closed = was;
         for name in names {
             let done = match back {
                 true => put_back(place, &journal, name),
@@ -188,8 +201,11 @@ fn settle(place: &Place) -> Result<Option<Was>, End> {
         // The interrupted setup may have written the new version there.
         let _ = shell::write_entry(place, from, installed_size(place));
     }
-    files::remove(&place.journal()).map_err(failed)?;
-    Ok(closed)
+    if first && back {
+        separate(place);
+        let _ = files::remove_now(&place.setup());
+    }
+    files::remove(&place.journal()).map_err(failed)
 }
 
 /// Empties `new` and `old`. If something foreign is in one of them, neither is touched.
@@ -448,9 +464,14 @@ pub fn recover(job: &Job) -> Result<(), End> {
     match plan(&journal, &look(place, &journal).map_err(failed)?) {
         Plan::Forward(names) => {
             log!(Info, "setup.recover", way = Code("forward"));
-            // The files may be a mix again until all are moved.
-            journal.phase = Phase::Replacing;
-            write_journal(place, &journal).map_err(failed)?;
+            // The files may be a mix again until all are moved. If the disk is full, the hashes
+            // show the way after a power cut, too.
+            if journal.phase != Phase::Replacing {
+                journal.phase = Phase::Replacing;
+                if let Err(e) = write_journal(place, &journal) {
+                    failed(e);
+                }
+            }
             forward(job, journal, names, was, held)
         }
         Plan::Back(_) => {
@@ -494,6 +515,9 @@ fn write_result(place: &Place, journal: &Journal, end: End) {
     let Some(from) = journal.from else {
         return;
     };
+    if !files::no_links(&[&place.data, &place.updates()]) {
+        return;
+    }
     let (code, to) = (end.code(), journal.to);
     let text = format!("fasteam-result 1\ncode {code}\nfrom {from}\nto {to}\nend\n");
     let written = std::fs::create_dir_all(place.updates())

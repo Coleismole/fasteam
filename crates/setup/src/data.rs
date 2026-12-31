@@ -5,6 +5,7 @@ use std::io;
 use std::path::Path;
 
 use fasteam_ipc::brand;
+use fasteam_log::{log, Os};
 
 use crate::files;
 use crate::journal::Version;
@@ -25,38 +26,63 @@ const COVERS: [&str; 2] = ["covers", "covers.old"];
 const BROWSER: [&str; 2] = ["web", "web-kept"];
 const BROWSER_MARK: &str = "EBWebView";
 
-/// False if something is left: unknown files, or some that are in use.
-pub fn remove(place: &Place) -> bool {
-    match files::is_folder(&place.data) {
-        Ok(None) => return true,
-        Ok(Some(true)) => {}
-        _ => return false,
+/// `Ok(false)`: something that we do not know is left. An error: some of the data are still there, so
+/// it has to be done again. The log ends here, but stays after an error.
+pub fn remove(place: &Place) -> io::Result<bool> {
+    match files::is_folder(&place.data)? {
+        None => return Ok(true),
+        Some(true) => {}
+        Some(false) => return Ok(false),
     }
+    if let Err(e) = remove_all_but_logs(place) {
+        let code = e.raw_os_error().unwrap_or(0) as u32;
+        log!(Error, "setup.data_left", code = Os(code));
+        return Err(e);
+    }
+    fasteam_log::close();
+    unless_foreign(files::remove_known(&place.logs(), is_log))?;
+    Ok(files::remove_empty(&place.data).is_ok())
+}
+
+/// Something else in the place of our data is not ours to delete and no reason to try again.
+fn unless_foreign(done: io::Result<()>) -> io::Result<()> {
+    use io::ErrorKind::{DirectoryNotEmpty, IsADirectory, NotADirectory};
+    match done {
+        Err(e) if [DirectoryNotEmpty, IsADirectory, NotADirectory].contains(&e.kind()) => Ok(()),
+        other => other,
+    }
+}
+
+/// Goes on after an error and returns the first one.
+fn remove_all_but_logs(place: &Place) -> io::Result<()> {
     let folder = |name: &str| place.data.join(name);
+    let mut result = Ok(());
     for name in FILES {
-        let _ = files::remove(&folder(name));
+        result = result.and(unless_foreign(files::remove(&folder(name))));
     }
     for name in COVERS {
-        let _ = files::remove_known(&folder(name), is_cover);
+        let done = files::remove_known(&folder(name), is_cover);
+        result = result.and(unless_foreign(done));
     }
     for name in BROWSER {
-        let _ = remove_browser(&folder(name));
+        result = result.and(remove_browser(&folder(name)));
     }
-    let _ = files::remove_known(&place.logs(), is_log);
-    let _ = remove_updates(place);
-    // Not empty if any of the steps above failed.
-    files::remove_empty(&place.data).is_ok()
+    result.and(remove_updates(place))
 }
 
 fn remove_browser(folder: &Path) -> io::Result<()> {
     if files::is_folder(folder)? != Some(true) {
         return Ok(());
     }
-    if files::is_folder(&folder.join(BROWSER_MARK))? == Some(true) {
-        files::remove_tree(folder)
-    } else {
-        files::remove_empty(folder)
+    let mark = folder.join(BROWSER_MARK);
+    if files::is_folder(&mark)? != Some(true) {
+        return unless_foreign(files::remove_empty(folder));
     }
+    // The mark goes last. Without it a second try would take the rest for something foreign.
+    let end = files::time_limit();
+    let inside = files::empty_tree(&mark, None, end);
+    inside.and(files::empty_tree(folder, Some(BROWSER_MARK), end))?;
+    files::remove_tree(folder, end)
 }
 
 /// Setups that were loaded, each in a folder named like its version, and the result of the last one.
@@ -65,14 +91,17 @@ fn remove_updates(place: &Place) -> io::Result<()> {
     if files::is_folder(&folder)? != Some(true) {
         return Ok(());
     }
+    let mut result = Ok(());
     for name in files::names(&folder)? {
         if Version::parse(&name).is_some() {
             let setup = format!("{}-{name}-setup.exe", brand::PRODUCT);
-            let _ = files::remove_known(&folder.join(&name), |file| file == setup);
+            let done = files::remove_known(&folder.join(&name), |file| file == setup);
+            result = result.and(unless_foreign(done));
         }
     }
     let known = [place.result(), place.result_draft()];
-    files::remove_known(&folder, |name| known.contains(&folder.join(name)))
+    let done = files::remove_known(&folder, |name| known.contains(&folder.join(name)));
+    result.and(unless_foreign(done))
 }
 
 fn is_cover(name: &str) -> bool {

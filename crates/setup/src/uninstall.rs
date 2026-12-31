@@ -3,11 +3,11 @@
 use std::io;
 use std::path::PathBuf;
 
-use fasteam_log::{log, Os};
+use fasteam_log::{log, Code, Os};
 
 use crate::files::{self, Lock};
 use crate::hook::reach;
-use crate::list::{FILES, HOST, SETUP};
+use crate::list::{FILES, SETUP};
 use crate::place::{same_folder, Place};
 use crate::{data, host, install, shell, End};
 
@@ -20,24 +20,14 @@ pub struct Left {
     pub two_places: Option<[PathBuf; 2]>,
 }
 
+/// Everything up to the move of the setup can be repeated from "Installed apps".
 pub fn uninstall(place: &Place, lock: Lock, delete_data: bool) -> Result<Left, End> {
     let (_, _held) = host::quit(place, &[&place.host()], true)?;
     reach("closed");
+    // Before anything is deleted: without such a place it could never be finished.
+    let away = place_to_move(place).map_err(|e| failed("place", &e))?;
     let mut left = Left::default();
-    // fasteam.exe before its parts, so that nobody can start half a program. The setup is not among
-    // them: until the end it can be started once more from "Installed apps".
-    let programs = [HOST].into_iter().chain(FILES);
-    let removed = shell::remove_autostart(place)
-        .and_then(|()| shell::remove_link(place))
-        .and_then(|()| {
-            programs
-                .filter(|name| *name != SETUP)
-                .try_for_each(|name| files::remove(&place.file(name)))
-        });
-    if let Err(e) = removed {
-        log!(Error, "setup.remove_failed", code = os(&e));
-        return Err(End::Failed);
-    }
+    remove_programs(place).map_err(|e| failed("programs", &e))?;
     reach("removed");
     for folder in [place.new_files(), place.old_files()] {
         // Something foreign in it keeps the program folder from being empty, which is found below.
@@ -45,79 +35,95 @@ pub fn uninstall(place: &Place, lock: Lock, delete_data: bool) -> Result<Left, E
     }
     let _ = files::remove(&place.journal());
     let _ = files::remove(&place.journal_draft());
-    let moved = match move_away(place) {
-        Ok(moved) => moved,
-        Err(e) => {
-            log!(Error, "setup.move_failed", code = os(&e));
-            return Err(End::Failed);
+    if delete_data {
+        if let Some(other) = &place.data_elsewhere {
+            log!(Warn, "setup.data_elsewhere");
+            left.two_places = Some([place.data.clone(), other.clone()]);
+        } else if !data::remove(place).map_err(|_| End::NotRemoved)? {
+            left.folders.push(place.data.clone());
         }
-    };
+    }
+    reach("data");
+    match &away {
+        // It runs, so it cannot be deleted.
+        Some(away) => files::move_new(&place.setup(), away),
+        None => files::remove(&place.setup()),
+    }
+    .map_err(|e| failed("setup", &e))?;
     reach("moved");
     drop(lock);
-    if files::remove_empty(&place.programs).is_err() {
-        left.folders.push(place.programs.clone());
+    let empty = files::remove_empty(&place.programs).is_ok();
+    if !empty {
+        left.folders.insert(0, place.programs.clone());
     }
     let entry = shell::remove_entry(place);
     log!(
         Info,
         "setup.uninstalled",
         entry = entry.is_ok(),
-        empty = left.folders.is_empty()
+        empty = empty
     );
-
-    if delete_data {
-        match &place.data_elsewhere {
-            Some(other) => {
-                log!(Warn, "setup.data_elsewhere");
-                left.two_places = Some([place.data.clone(), other.clone()]);
-            }
-            None => {
-                fasteam_log::close();
-                if !data::remove(place) {
-                    left.folders.push(place.data.clone());
-                }
-            }
-        }
-    }
-    if let Some(moved) = moved {
+    if let Some(away) = away {
         // Windows may refuse this for a running program. Then it stays until the folder is cleaned.
-        let _ = files::remove_now(&moved);
+        let _ = files::remove_now(&away);
     }
-    entry.map(|()| left).map_err(|_| End::Failed)
+    entry.map(|()| left).map_err(|_| End::NotRemoved)
 }
 
-fn os(e: &io::Error) -> Os {
-    Os(e.raw_os_error().unwrap_or(0) as u32)
+/// fasteam.exe first, so that nobody can start half a program, and so that nothing has changed if it
+/// is still in use. The setup is not among them: until the end it can be started once more.
+fn remove_programs(place: &Place) -> io::Result<()> {
+    files::remove(&place.host())?;
+    shell::remove_autostart(place)?;
+    shell::remove_link(place)?;
+    FILES
+        .iter()
+        .filter(|name| **name != SETUP)
+        .try_for_each(|name| files::remove(&place.file(name)))
 }
 
-/// Takes `fasteam-setup.exe` out of its folder. If it is the running program, it cannot be deleted
-/// but moved, and the new path is returned.
-fn move_away(place: &Place) -> io::Result<Option<PathBuf>> {
+fn failed(step: &'static str, e: &io::Error) -> End {
+    let code = Os(e.raw_os_error().unwrap_or(0) as u32);
+    log!(Error, "setup.remove_failed", step = Code(step), code = code);
+    End::NotRemoved
+}
+
+/// Where `fasteam-setup.exe` can go, tried with an empty file. `None`: it is not the running program
+/// and can be deleted.
+fn place_to_move(place: &Place) -> io::Result<Option<PathBuf>> {
     let own = std::env::current_exe()?;
     let runs_here = own
         .parent()
         .is_some_and(|at| same_folder(at, &place.programs));
     if !runs_here {
-        files::remove(&place.setup())?;
         return Ok(None);
     }
     // Without the ending, so that nobody starts it by mistake.
     let name = format!("fasteam-setup-{}.old", std::process::id());
+    let probe = place.journal_draft();
+    files::remove(&probe)?;
+    files::write_new(&probe, b"")?;
     let mut last = Err(io::ErrorKind::NotFound.into());
     for folder in &place.away {
         let to = folder.join(&name);
-        last = files::move_new(&own, &to).map(|()| Some(to));
+        last = files::move_new(&probe, &to).map(|()| Some(to));
         if last.is_ok() {
             break;
         }
     }
+    match &last {
+        Ok(Some(to)) => files::remove(to)?,
+        _ => files::remove(&probe)?,
+    }
     last
 }
 
-/// The folder must be there, and must be ours.
+/// The folder must be there, and must be ours. Who may write into it does not matter any more.
 pub fn enter(place: &Place) -> Result<Lock, End> {
-    match files::is_folder(&place.programs) {
-        Ok(Some(true)) => install::enter(place),
+    let ours = files::is_folder(&place.programs)
+        .and_then(|folder| Ok(folder == Some(true) && install::is_ours(place)?));
+    match ours {
+        Ok(true) => install::lock(place),
         _ => Err(End::Folder),
     }
 }

@@ -355,6 +355,6 @@ mod tests {
         write_link(&place).unwrap();
         remove_link(&place).unwrap();
         assert_eq!(read_link(&place.link()).unwrap().0, program);
-        crate::files::remove_tree(&folder).unwrap();
+        crate::files::remove_tree(&folder, crate::files::time_limit()).unwrap();
     }
 }
