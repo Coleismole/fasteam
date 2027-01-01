@@ -476,6 +476,11 @@ mod tests {
                 true,
             ),
             (
+                snapshot(Parked, ParkReason::StockSteam, 2, 0),
+                "Steam could not be started (code 2)",
+                true,
+            ),
+            (
                 snapshot(Parked, ParkReason::NoInstall, 0, 0),
                 text::NO_INSTALL,
                 true,

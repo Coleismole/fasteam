@@ -604,6 +604,31 @@ fn a_takeover_with_a_save_that_hangs() {
     no_faults(&test.mock);
 }
 
+/// It hangs inside the first order for a save. The next process starts nothing.
+fn a_core_that_hangs_in_an_order() {
+    let test = Test::new(&format!("{QUICK},hang=cloud"));
+    assert_eq!(test.start(6).code(), "none");
+    wait_for("order", LONG, || (test.orders().len() == 1).then_some(()));
+    let since = Instant::now();
+    let steam = test.mock.start_fake_steam();
+    publish_steam(&test.mock, &steam);
+    assert!(test.host.exit_code(Duration::from_secs(45)).is_some());
+    let took = since.elapsed().as_secs();
+    assert!((34..40).contains(&took), "{took}");
+    assert!(test.mock.host_log_has("host.watchdog"));
+    test.mock
+        .wait_parked(&test.host, ParkReason::StockSteam, LONG);
+    assert_eq!(note(&test.mock), [(1, PlayWhy::Crashed as u8)]);
+    drop(steam);
+    test.mock.resume_after_steam();
+    let window = wait_window(&test.mock, Some(&test.window));
+    window.wait_stage(Stage::In);
+    let test = Test { window, ..test };
+    assert_eq!(test.start(21).code(), "blocked");
+    assert_eq!(test.orders().len(), 1);
+    test.mock.quit();
+}
+
 fn the_windows_session_ends() {
     let test = Test::new(LASTING);
     assert_eq!(test.mock.send(WM_QUERYENDSESSION, 0), Some(1));
@@ -937,6 +962,7 @@ fn main() {
     let cases = cases![
         a_save_that_never_ends,
         a_takeover_with_a_save_that_hangs,
+        a_core_that_hangs_in_an_order,
         a_takeover_waits_for_the_game_and_its_save,
         a_takeover_after_the_game,
         a_download_that_is_not_good_starts_nothing,

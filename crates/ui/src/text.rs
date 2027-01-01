@@ -19,7 +19,7 @@ pub const WAITING_FOR_GAME: &str = "Waiting for a running game to close";
 pub const STOPPING: &str = "Closing Steam core";
 pub const STOCK_STEAM: &str =
     "Steam is open. fasteam and Steam cannot run at the same time. Close Steam, then choose Resume.";
-pub const STEAM_NOT_STARTED: &str = "Steam could not be started.";
+pub const STEAM_NOT_STARTED: &str = "Steam could not be started";
 pub const NO_INSTALL: &str = "Steam is not installed for this user";
 pub const REFUSED: &str = "This Steam version is not supported";
 pub const NOT_VERIFIED: &str = "Steam's files could not be verified. Start Steam once so that it \
