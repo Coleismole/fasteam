@@ -1108,6 +1108,7 @@ dependencies = [
  "fasteam-ipc",
  "fasteam-log",
  "fasteam-net",
+ "fasteam-update",
  "windows-sys 0.61.2",
 ]
 
@@ -1145,12 +1146,26 @@ version = "0.1.0"
 [[package]]
 name = "fasteam-log"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "fasteam-net"
 version = "0.1.0"
 dependencies = [
  "fasteam-ipc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fasteam-setup"
+version = "0.1.0"
+dependencies = [
+ "embed-resource",
+ "fasteam-ipc",
+ "fasteam-log",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
@@ -1167,6 +1182,13 @@ dependencies = [
  "qrcode",
  "slint",
  "zune-jpeg",
+]
+
+[[package]]
+name = "fasteam-update"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

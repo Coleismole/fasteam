@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, Snapshot};
+use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::JobObjects::{
@@ -37,6 +37,13 @@ use crate::sample::Reading;
 pub const HOST_EXE: &str = "fasteam.exe";
 pub const UI_EXE: &str = "fasteam-ui.exe";
 pub const WEB_EXE: &str = "fasteam-web.exe";
+pub const SETUP_EXE: &str = "fasteam-setup.exe";
+
+/// `fasteam.exe` refuses to be tested in this state.
+const EXIT_NOT_TESTED: u32 = 4;
+pub const FIRST_PAGE: &str =
+    "fasteam still waits on its first page, or an update is not finished. \
+     Start it once without this program, answer the first page, quit it, and measure then";
 
 const START_LIMIT: Duration = Duration::from_secs(15);
 /// Longer than the 15 s that `--quit` itself waits.
@@ -57,6 +64,7 @@ pub struct Key(usize, isize, isize);
 const EXTENDED: isize = 1 << 24;
 const CTRL: Key = Key(0x11, 0x1D, 0);
 pub const ENTER: Key = Key(0x0D, 0x1C, 0);
+pub const TAB: Key = Key(0x09, 0x0F, 0);
 pub const HOME: Key = Key(0x24, 0x47, EXTENDED);
 pub const DOWN: Key = Key(0x28, 0x50, EXTENDED);
 
@@ -66,6 +74,8 @@ pub enum Tab {
     Friends = 2,
     Downloads = 3,
     Store = 4,
+    About = 6,
+    Settings = 7,
 }
 
 impl Tab {
@@ -136,8 +146,10 @@ impl Job {
     fn start(&self, exe: &Path, args: &[String]) -> Result<OwnedHandle, String> {
         let mut line = format!("\"{}\"", exe.display());
         for arg in args {
-            line.push(' ');
+            // A mock can hold a path. No argument has a quote or ends with a backslash.
+            line.push_str(" \"");
             line.push_str(arg);
+            line.push('"');
         }
         let mut line = wide(line);
         let app = wide(exe);
@@ -274,7 +286,13 @@ impl Host {
         });
         match window {
             Some(w) if !w.is_null() => host.window = w,
-            Some(_) => return Err("the host ended during start".into()),
+            Some(_) => {
+                return Err(match wait_exit(&host.process, Duration::ZERO) {
+                    Some(EXIT_NOT_TESTED) => FIRST_PAGE.into(),
+                    Some(code) => format!("the host ended during start with code {code}"),
+                    None => "the host ended during start".into(),
+                })
+            }
             None => return Err("the host window did not appear".into()),
         }
         let mut pid = 0;
@@ -364,6 +382,7 @@ impl Host {
         });
         match last {
             Some(Ok(s)) if s.state == CoreState::Ready => Ok(s),
+            Some(Ok(s)) if s.park == ParkReason::Welcome => Err(FIRST_PAGE.into()),
             Some(Ok(s)) => Err(format!("the core is not ready: {}", describe(&s))),
             Some(Err(e)) => Err(e),
             None => Err("the core did not become ready in time".into()),

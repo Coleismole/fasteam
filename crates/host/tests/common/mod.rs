@@ -448,6 +448,21 @@ impl Mock {
         wait_for(what, LONG, || self.snapshot().filter(&check))
     }
 
+    /// Resume after stock Steam has ended, until the core is there. Windows can still list a process
+    /// that is gone, and then the host rightly says that Steam runs.
+    #[track_caller]
+    pub fn resume_after_steam(&self) {
+        wait_for("ready again", LONG, || {
+            self.menu(MENU_RESUME);
+            let begin = Instant::now();
+            let ready = || self.snapshot().is_some_and(|s| s.state == CoreState::Ready);
+            while !ready() && begin.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ready().then_some(())
+        });
+    }
+
     /// Waits for a parked host in a process other than `old`.
     #[track_caller]
     pub fn wait_parked(&self, old: &Proc, reason: ParkReason, limit: Duration) -> Proc {

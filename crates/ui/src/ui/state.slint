@@ -1,8 +1,9 @@
 // What the program tells the window, and what the window tells the program.
 
-export enum Tab { games, friends, downloads, store, account, about }
+export enum Tab { games, friends, downloads, store, account, about, settings }
 
-export enum Page { status, sign-in, working, qr, guard, held, library }
+// `welcome` takes the place of all tabs. `announce` asks for the state that friends see.
+export enum Page { welcome, status, sign-in, working, qr, guard, held, announce, library }
 
 export global Main {
     in property <image> icon;
@@ -27,6 +28,8 @@ export global Main {
     in property <bool> unfinished-jobs;
     // The last change of a job, for a screen reader only.
     in property <string> said;
+    // Version and commit that this program was built from.
+    in property <string> build;
 
     callback tab-changed();
     callback resume();
@@ -355,4 +358,68 @@ export global Web {
     callback app-workshop();
     callback to-front();
     callback set-keep(keep: bool);
+}
+
+// Updates of fasteam itself.
+export global Updates {
+    // False in a build without keys. Then nothing about updates is shown.
+    in property <bool> on;
+    // 0 not chosen, 1 off, 2 once a day.
+    in-out property <int> choice;
+    in property <bool> can-look;
+    // What the last look has found, and when it was.
+    in property <string> result;
+    in property <string> last-look;
+
+    // The line in the window. Empty if there is nothing to say.
+    in property <string> strip;
+    // Beside it, because it changes too often for a screen reader. Empty while nothing is loaded.
+    in property <string> percent;
+    // "Update" or "Try again". Empty for none.
+    in property <string> install-text;
+    // "What is new", or the page to load it from.
+    in property <string> page-text;
+    in property <bool> can-skip;
+    in property <bool> can-cancel;
+    in property <bool> can-close;
+    // The line leads to the page of the project.
+    in property <bool> can-project;
+    // Counts how often the buttons have changed.
+    in property <int> changes;
+    // "Update" was chosen and is not confirmed yet.
+    in property <bool> asking;
+    in property <string> question;
+
+    callback choose(choice: int);
+    callback look();
+    callback ask();
+    callback yes();
+    callback no();
+    callback open-page();
+    callback skip();
+    callback cancel();
+    callback close();
+}
+
+// What this PC is like, and the first page.
+export global ThisPc {
+    // Nothing is known yet while this is false.
+    in property <bool> known;
+    in property <bool> steam;
+    in property <bool> installed;
+    in-out property <bool> autostart;
+    // "I have understood this".
+    in-out property <bool> understood;
+    in property <bool> can-start;
+    // Address of the project, for reading only.
+    in property <string> project;
+
+    callback understood-changed();
+    callback set-autostart(on: bool);
+    callback get-steam();
+    callback find-steam();
+    callback open-project();
+    callback open-licences();
+    callback start();
+    callback decide-later();
 }

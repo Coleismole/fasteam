@@ -28,6 +28,8 @@ pub fn successor_event(instance: Option<&str>) -> String {
 // Window messages, registered with RegisterWindowMessageW.
 pub const MSG_SHOW: &str = "fasteam.show";
 pub const MSG_QUIT: &str = "fasteam.quit";
+/// From `--quit-for-setup`. As `MSG_QUIT`, but it never forces an end and says nothing to the user.
+pub const MSG_QUIT_FOR_SETUP: &str = "fasteam.quit-for-setup";
 /// Read-only. The WPARAM is one of the `QUERY_` values.
 pub const MSG_QUERY: &str = "fasteam.query";
 
@@ -41,6 +43,9 @@ pub const QUERY_LIBRARY: usize = 2;
 pub const QUERY_DOWNLOADS: usize = 3;
 /// Result: the `SOCIAL_` bits.
 pub const QUERY_SOCIAL: usize = 4;
+// 5 is `QUERY_PLAY` of Phase 5.
+/// Result: `number of MSG_QUIT_FOR_SETUP so far << 1 | 1 if the last one was denied`.
+pub const QUERY_SETUP_QUIT: usize = 6;
 
 /// The friends list was sent to the current window.
 pub const SOCIAL_LIST: usize = 1;

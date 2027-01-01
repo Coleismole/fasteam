@@ -6,7 +6,7 @@
 use std::io::{self, PipeReader, PipeWriter};
 use std::marker::PhantomData;
 use std::mem::{size_of, size_of_val, zeroed};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -15,6 +15,7 @@ use fasteam_ipc::control;
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
     InitializeProcThreadAttributeList, OpenEventW, UpdateProcThreadAttribute,
@@ -33,7 +34,7 @@ pub fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
-fn own_folder() -> io::Result<PathBuf> {
+pub fn own_folder() -> io::Result<PathBuf> {
     let mut path = std::env::current_exe()?;
     path.pop();
     Ok(path)
@@ -44,7 +45,21 @@ pub fn start_self(args: &[String]) -> io::Result<Child> {
     let exe = std::env::current_exe()?;
     let mut info: STARTUPINFOW = unsafe { zeroed() };
     info.cb = size_of::<STARTUPINFOW>() as u32;
-    unsafe { create(&exe, args, false, 0, None, &info) }
+    unsafe { create(&exe, args, false, 0, None, &own_folder()?, &info) }
+}
+
+/// Starts our setup by its absolute path. It inherits no handle, and it works in System32, because
+/// it replaces the files in our folder.
+pub fn start_setup(exe: &Path, args: &[String]) -> io::Result<Child> {
+    let mut system = [0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
+    let system = match system.get(..len) {
+        Some(path) if len > 0 => std::ffi::OsString::from_wide(path),
+        _ => return Err(io::Error::last_os_error()),
+    };
+    let mut info: STARTUPINFOW = unsafe { zeroed() };
+    info.cb = size_of::<STARTUPINFOW>() as u32;
+    unsafe { create(exe, args, false, 0, None, Path::new(&system), &info) }
 }
 
 /// Marks that a successor is on its way (see `control::successor_event`). Windows removes the mark
@@ -155,6 +170,7 @@ pub fn start_linked(
             true,
             EXTENDED_STARTUPINFO_PRESENT,
             confined.map(|c| c.environment),
+            &own_folder()?,
             (&raw const info).cast(),
         )
     }
@@ -226,6 +242,7 @@ unsafe fn create(
     inherit: bool,
     flags: u32,
     environment: Option<&Environment>,
+    folder: &Path,
     info: *const STARTUPINFOW,
 ) -> io::Result<Child> {
     let mut line = String::from("fasteam");
@@ -233,7 +250,6 @@ unsafe fn create(
         line.push(' ');
         push_quoted(&mut line, arg);
     }
-    let folder = own_folder()?;
     let mut line = wide(line);
     let mut out: PROCESS_INFORMATION = zeroed();
     let ok = CreateProcessW(

@@ -33,6 +33,7 @@ use crate::desk::{self, Change, Desk};
 use crate::library::{Library, LoadResult, Work};
 use crate::settings::{Keeper, Settings};
 use crate::social::{Notice, Order, Out, SocialDesk};
+use crate::update::{Clock, Due};
 
 #[cfg(feature = "attended")]
 #[path = "content_test.rs"]
@@ -65,6 +66,8 @@ pub const LIB_OFF: u32 = 256;
 const CONTENT: u32 = 512;
 /// The window wants something about friends, or has come or gone.
 const SOCIAL: u32 = 1024;
+/// Whether an update may close the core now. The answer is `MAY_UPDATE_ANSWER`.
+pub const MAY_UPDATE: u32 = 2048;
 
 /// Posted to the main window. WPARAM is one of the values below.
 pub const WM_CORE: u32 = WM_APP + 1;
@@ -88,6 +91,12 @@ pub const SOCIAL_ENDED: usize = 9;
 pub const SIGNED_OUT: usize = 10;
 /// Somebody else signs in: a kept web sign-in has to go.
 pub const OTHER_ACCOUNT: usize = 11;
+/// The LPARAM is an `UpdateWhy`.
+pub const MAY_UPDATE_ANSWER: usize = 12;
+/// It is time to look for an update.
+pub const LOOK_DUE: usize = 13;
+/// Something waits until the setup is done.
+pub const TIDY_DUE: usize = 14;
 
 /// 1000 ms gave slightly more than one thread switch per second.
 const IDLE_MS: u32 = 1100;
@@ -149,6 +158,7 @@ pub struct Shared {
     window_pid: AtomicU32,
     /// The web program runs, or its folder is still there.
     pub web: AtomicBool,
+    pub clock: Clock,
 }
 
 impl Shared {
@@ -168,9 +178,10 @@ impl Shared {
             desk: Mutex::default(),
             social: Mutex::default(),
             notice: Mutex::new(None),
-            settings: Mutex::new(Keeper::new(None)),
+            settings: Mutex::new(Keeper::new(None, None)),
             window_pid: AtomicU32::new(0),
             web: AtomicBool::new(false),
+            clock: Clock::new(),
         })
     }
 
@@ -178,6 +189,11 @@ impl Shared {
         self.commands
             .update(SeqCst, SeqCst, |old| keep_order(old, command));
         unsafe { SetEvent(self.wake.as_raw_handle()) };
+    }
+
+    /// Takes a command back if `fs-core` has not seen it yet, because it hangs.
+    pub fn withdraw(&self, command: u32) {
+        self.commands.fetch_and(!command, SeqCst);
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -295,6 +311,11 @@ impl Shared {
         Ok(())
     }
 
+    /// A complete picture for the window, if there is one. `Outgoing::Content` carries it.
+    pub fn post(&self, msg: HostMsg) {
+        lock(&self.desk).post(msg);
+    }
+
     /// True if `Outgoing::Content` has to be sent.
     pub fn announce(&self) -> bool {
         lock(&self.desk).announce()
@@ -348,6 +369,11 @@ impl Shared {
             keeper.now()
         };
         self.publish_settings(now);
+    }
+
+    /// Writes what had to wait until the setup was done.
+    pub fn catch_up_settings(&self) {
+        lock(&self.settings).catch_up();
     }
 
     fn reset_settings(&self, change: impl Fn(&mut Settings)) -> io::Result<()> {
@@ -727,6 +753,15 @@ impl CoreThread {
                     None => return self.quit(core, Limits::QUIT, &mut watch),
                     Some(why) => self.post_with(DENIED, why),
                 }
+            }
+            if self.take(MAY_UPDATE) {
+                let why = self.update_hurdle(core.as_mut());
+                self.post_value(MAY_UPDATE_ANSWER, why as isize);
+            }
+            match self.shared.clock.due() {
+                Some(Due::Look) => self.post(LOOK_DUE),
+                Some(Due::Tidy) => self.post(TIDY_DUE),
+                None => {}
             }
             let asked = self.take(TAKEOVER);
             if asked || watch.poll() {
@@ -1512,7 +1547,11 @@ impl CoreThread {
     }
 
     fn post_with(&self, what: usize, why: Denial) {
-        unsafe { PostMessageW(self.hwnd as HWND, WM_CORE, what, why as isize) };
+        self.post_value(what, why as isize);
+    }
+
+    fn post_value(&self, what: usize, value: isize) {
+        unsafe { PostMessageW(self.hwnd as HWND, WM_CORE, what, value) };
     }
 }
 

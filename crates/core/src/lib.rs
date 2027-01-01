@@ -57,7 +57,7 @@ pub use content::{row_flags, Answer, Facts, Order, Progress};
 pub use extras::{Dlc, ExtraCore};
 pub use goals::{Goal, Goals, Look};
 pub use licence::{Licence, LicenceId, LicenceState};
-pub use mock::{MockHang, MockLibrary, MockSpec};
+pub use mock::{MockHang, MockLibrary, MockSpec, MockUpdate};
 pub use mock_apps::{mock_app, mock_app_id};
 pub use mock_content::MockFail;
 pub use mock_play::{MockPlay, PlaySpec};

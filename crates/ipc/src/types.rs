@@ -1,8 +1,8 @@
 use std::fmt;
 
 use crate::{
-    Act, AppInfo, Downloads, Folder, Line, Look, Own, Page, SayWhy, Secret, Show, Social, Watch,
-    Why,
+    Act, AppInfo, Downloads, Folder, Line, Link, Look, Own, Page, Pc, SayWhy, Secret, Show, Social,
+    Update, UpdateAct, UpdateChoice, Watch, Why,
 };
 
 /// A byte-sized enum with a fixed log code per variant.
@@ -49,6 +49,8 @@ wire_enum!(
         Refused = 3 => "refused",
         Failed = 4 => "failed",
         Busy = 5 => "busy",
+        // The user has not read the first page yet. Nothing of Steam was loaded.
+        Welcome = 6 => "welcome",
     }
 );
 
@@ -320,6 +322,9 @@ pub enum HostMsg {
         code: i32,
     },
     Show(Show),
+    /// This and `Pc` are complete pictures.
+    Update(Update),
+    Pc(Pc),
 }
 
 /// Window to host.
@@ -379,6 +384,19 @@ pub enum UiMsg {
     },
     /// Only brings the web window to the front. Loads nothing and starts nothing.
     WebFront,
+    Update(UpdateAct),
+    /// Never `Unset`.
+    SetUpdates(UpdateChoice),
+    /// Start with Windows.
+    SetAutostart(bool),
+    /// The user has read this text on the first page (`WELCOME`) and wants to begin. The choices
+    /// on that page were sent before it.
+    Accept {
+        text: u8,
+    },
+    /// Looks for Steam again. The answer is a `Pc`.
+    FindSteam,
+    Open(Link),
 }
 
 /// The variant name only: messages carry sign-in data, the list of games and private
@@ -408,6 +426,8 @@ impl fmt::Debug for HostMsg {
             HostMsg::Chat { .. } => "Chat",
             HostMsg::Said { .. } => "Said",
             HostMsg::Show(_) => "Show",
+            HostMsg::Update(_) => "Update",
+            HostMsg::Pc(_) => "Pc",
         })
     }
 }
@@ -434,6 +454,12 @@ impl fmt::Debug for UiMsg {
             UiMsg::Older { .. } => "Older",
             UiMsg::Web { .. } => "Web",
             UiMsg::WebFront => "WebFront",
+            UiMsg::Update(_) => "Update",
+            UiMsg::SetUpdates(_) => "SetUpdates",
+            UiMsg::SetAutostart(_) => "SetAutostart",
+            UiMsg::Accept { .. } => "Accept",
+            UiMsg::FindSteam => "FindSteam",
+            UiMsg::Open(_) => "Open",
         })
     }
 }
@@ -451,6 +477,7 @@ mod tests {
             "refused",
             "failed",
             "busy",
+            "welcome",
         ];
         for (value, code) in codes.iter().enumerate() {
             let reason = ParkReason::from_u8(value as u8).unwrap();

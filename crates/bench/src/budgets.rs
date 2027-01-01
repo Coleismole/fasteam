@@ -1,5 +1,5 @@
-//! The limits of SPEC 9.3 (Phase 1), 10.3 (Phase 2), 11 (Phase 3) and 12 (Phase 4), and the
-//! comparison against them.
+//! The limits of SPEC 9.3 (Phase 1), 10.3 (Phase 2), 11 (Phase 3), 12 (Phase 4) and
+//! 12.4 (Phase 6), and the comparison against them.
 //!
 //! Raising a number here needs a reviewed reason. A missed real budget is reported, not raised.
 
@@ -40,6 +40,8 @@ pub enum Scenario {
     /// With the real browser part and a page that is built in.
     WebOpen,
     WebAfterReal,
+    /// After a look for an update and a loading that was cancelled.
+    UpdAfter,
 }
 
 impl Scenario {
@@ -52,6 +54,8 @@ impl Scenario {
     pub const FRIENDS: [Scenario; 3] = [Scenario::FrTray, Scenario::FrOpen, Scenario::WebAfter];
     pub const CHAT: [Scenario; 1] = [Scenario::ChatOpen];
     pub const WEB: [Scenario; 2] = [Scenario::WebOpen, Scenario::WebAfterReal];
+
+    pub const UPDATE: [Scenario; 1] = [Scenario::UpdAfter];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -70,6 +74,7 @@ impl Scenario {
             Scenario::WebAfter => "web-after",
             Scenario::WebOpen => "web-open",
             Scenario::WebAfterReal => "web-after-real",
+            Scenario::UpdAfter => "upd-after",
         }
     }
 }
@@ -130,6 +135,10 @@ const MOCK_SWITCHES: f64 = 5.0;
 /// The same with a download, whose tick alone may use up to 5 wakeups.
 const MOCK_SWITCHES_LOADING: f64 = 10.0;
 
+/// What the host may need more while it loads an update. An assumption, to be changed once after the
+/// first honest measurement.
+pub const LOADING_MB: f64 = 8.0;
+
 pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
     match (core, scenario) {
         (
@@ -139,7 +148,8 @@ pub const fn limits(core: CoreKind, scenario: Scenario) -> Limits {
             | Scenario::DlAfter
             | Scenario::FrTray
             | Scenario::WebAfter
-            | Scenario::WebAfterReal,
+            | Scenario::WebAfterReal
+            | Scenario::UpdAfter,
         ) => Limits {
             private_mb: 5.0,
             commit_mb: 8.0,
@@ -265,6 +275,7 @@ mod tests {
             &Scenario::FRIENDS,
             &Scenario::CHAT,
             &Scenario::WEB,
+            &Scenario::UPDATE,
         ]
         .into_iter()
         .flatten()
@@ -399,7 +410,12 @@ mod tests {
         assert_eq!(judge(Scenario::WebOpen, 900.0, 90.0, 90.0), []);
         // As if there had never been a web view.
         let tray = limits(CoreKind::Mock, Scenario::InTray);
-        for scenario in [Scenario::FrTray, Scenario::WebAfter, Scenario::WebAfterReal] {
+        for scenario in [
+            Scenario::FrTray,
+            Scenario::WebAfter,
+            Scenario::WebAfterReal,
+            Scenario::UpdAfter,
+        ] {
             assert_eq!(limits(CoreKind::Mock, scenario), tray);
         }
     }

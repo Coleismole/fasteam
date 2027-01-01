@@ -561,6 +561,11 @@ impl App {
         }
     }
 
+    pub fn web_state(&self) -> WebState {
+        let social = self.doors.borrow().social;
+        social.map_or(WebState::Closed, |social| social.web)
+    }
+
     pub fn reach(&self) -> Option<SocialReach> {
         self.doors.borrow().social.map(|social| social.reach)
     }
@@ -577,6 +582,11 @@ impl App {
             self.show_chat_head();
         }
         self.show_friends();
+        let unset = social.can & MAY_ANNOUNCE != 0 && social.own == Presence::Unset;
+        let asks = self.state.borrow_mut().set_unset(unset);
+        if asks {
+            self.refresh();
+        }
         if social.web != WebState::Payment && self.state.borrow_mut().set_paying(false) {
             self.refresh();
         }
@@ -624,6 +634,7 @@ impl App {
                 self.open_chat(friend);
             }
             Show::Game(app) => {
+                self.state.borrow_mut().decide_later();
                 main.set_tab(Tab::Games);
                 self.open_game(app);
             }

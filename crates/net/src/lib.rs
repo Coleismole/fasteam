@@ -1,9 +1,11 @@
-//! HTTPS requests to Valve's sign-in service and to its two picture servers, and to nothing else.
+//! HTTPS requests to Valve's sign-in service, to its two picture servers and, for updates of
+//! fasteam, to GitHub. To nothing else.
 //!
 //! This crate does no logging, and no error or type here can return a path: one of the paths
 //! carries the account name.
 
 mod crash;
+pub mod updates;
 mod winhttp;
 
 use std::time::{Duration, Instant};
@@ -20,6 +22,10 @@ const TOTAL_LIMIT: Duration = Duration::from_secs(30);
 
 const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
 
+/// Valve's page with the installer of Steam. Only the browser of the user opens it.
+pub const GET_STEAM: &str = "https://store.steampowered.com/about/";
+
+/// The hosts of Valve. `updates` has its own way.
 #[derive(Clone, Copy)]
 pub enum Site {
     /// Sign-in requests.

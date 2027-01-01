@@ -237,7 +237,7 @@ fn without_a_choice_nothing_is_announced() {
         if takeover {
             let (steam, parked) = take_over(&mock, &host, "unset");
             drop(steam);
-            mock.menu(MENU_RESUME);
+            mock.resume_after_steam();
             mock.wait_state("signed in", |s| s.logon == Logon::In);
             std::thread::sleep(2 * SECOND);
             assert!(parked.alive());

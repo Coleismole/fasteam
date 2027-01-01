@@ -23,6 +23,10 @@ pub struct State {
     not_removed: bool,
     /// The user signed out in this window.
     signed_out: bool,
+    /// A new sign-in has succeeded in this window, and the state for friends can be asked now.
+    fresh: bool,
+    /// That state can be chosen, and is not.
+    unset: bool,
     /// The host has not answered the last click yet. Keeps a second click from sending twice.
     pub busy: bool,
     lost: bool,
@@ -74,6 +78,8 @@ impl State {
             again: false,
             not_removed: false,
             signed_out: false,
+            fresh: false,
+            unset: false,
             busy: false,
             lost: false,
             restart_failed: false,
@@ -95,6 +101,12 @@ impl State {
             // The error of a new sign-in belongs to the page where it was tried.
             self.again = in_attempt(before) && auth.stage == Stage::Held && auth.note != Note::None;
         }
+        // Each new sign-in forgets that choice, so only then it is asked.
+        self.fresh = match auth.stage {
+            Stage::Connecting => self.fresh || in_attempt(before),
+            Stage::In => self.fresh,
+            _ => false,
+        };
         match auth.stage {
             Stage::Held if auth.note == Note::NotRemoved => self.not_removed = true,
             Stage::Held => {}
@@ -152,6 +164,15 @@ impl State {
         self.signed_out = false;
     }
 
+    /// Whether the state for friends waits for a choice. Returns whether that is new.
+    pub fn set_unset(&mut self, unset: bool) -> bool {
+        std::mem::replace(&mut self.unset, unset) != unset
+    }
+
+    pub fn decide_later(&mut self) {
+        self.fresh = false;
+    }
+
     pub fn sign_in_again(&mut self) {
         self.acted();
         self.again = self.auth.stage == Stage::Held;
@@ -164,6 +185,10 @@ impl State {
     }
 
     pub fn page(&self) -> Page {
+        let s = &self.snapshot;
+        if !self.lost && s.state == CoreState::Parked && s.park == ParkReason::Welcome {
+            return Page::Welcome;
+        }
         if self.lost || self.snapshot.state != CoreState::Ready {
             return Page::Status;
         }
@@ -174,6 +199,7 @@ impl State {
             Stage::Working => Page::Working,
             Stage::Qr => Page::Qr,
             Stage::Guard => Page::Guard,
+            Stage::In if self.library.is_some() && self.fresh && self.unset => Page::Announce,
             Stage::In | Stage::Connecting if self.library.is_some() => Page::Library,
             Stage::Unknown | Stage::Connecting | Stage::In | Stage::Leaving => Page::Status,
         }
@@ -223,13 +249,17 @@ impl State {
                 ParkReason::Refused if s.detail == 9 => text::NOT_VERIFIED.into(),
                 ParkReason::Refused => with_code(text::REFUSED),
                 ParkReason::Busy => text::BUSY.into(),
+                // The first page takes the place of this text.
+                ParkReason::Welcome => text::FAILED.into(),
                 ParkReason::Failed | ParkReason::None => with_code(text::FAILED),
             },
         }
     }
 
     pub fn can_resume(&self) -> bool {
-        !self.lost && self.snapshot.state == CoreState::Parked
+        !self.lost
+            && self.snapshot.state == CoreState::Parked
+            && self.snapshot.park != ParkReason::Welcome
     }
 
     pub fn lost(&self) -> bool {
@@ -285,13 +315,13 @@ impl State {
                 Note::None => String::new(),
                 _ => self.note(),
             }),
-            Page::Library if self.waiting() => (self.note(), self.offer()),
-            Page::Library if !self.online() => plain(text::CONNECTION_LOST),
+            Page::Library | Page::Announce if self.waiting() => (self.note(), self.offer()),
+            Page::Library | Page::Announce if !self.online() => plain(text::CONNECTION_LOST),
             Page::Library => match self.library {
                 Some(unknown) if unknown > 0 => plain(&text::no_details(unknown)),
                 _ => plain(""),
             },
-            Page::Status | Page::Held => plain(""),
+            Page::Welcome | Page::Status | Page::Held | Page::Announce => plain(""),
         }
     }
 

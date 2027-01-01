@@ -148,8 +148,7 @@ fn takeover_by_registry() {
     assert!(mock.last_ui_pid().is_none(), "no window was open before");
 
     drop(steam);
-    mock.menu(MENU_RESUME);
-    mock.wait_state("ready again", |s| s.state == CoreState::Ready);
+    mock.resume_after_steam();
     assert_eq!(mock.value("pid"), Some(parked.pid));
     mock.quit();
 }

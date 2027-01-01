@@ -1,6 +1,6 @@
-import { AboutSlint, Button, Palette, ScrollView } from "std-widgets.slint";
+import { Button } from "std-widgets.slint";
 import { Main, SignIn } from "state.slint";
-import { Body, Heading, Hint, LeaveQuestion, QuestionBox } from "parts.slint";
+import { Body, Heading, Hint, LeaveQuestion, QuestionBox, WarningBox } from "parts.slint";
 
 export component AccountPage inherits VerticalLayout {
     // "Sign out" was chosen and is not confirmed yet.
@@ -80,31 +80,10 @@ export component AccountPage inherits VerticalLayout {
         }
     }
     Hint { text: "Closing this window keeps fasteam running in the tray."; }
-    Rectangle {
-        border-radius: 4px;
-        border-width: 1px;
-        border-color: #b45309;
-        background: #b45309.with-alpha(0.15);
-        VerticalLayout {
-            padding: 12px;
-            Body {
-                text: "Quit fasteam before you play. Cloud saves have not been tested with it.";
-                font-weight: 600;
-            }
+    WarningBox {
+        Body {
+            text: "Quit fasteam before you play. Cloud saves have not been tested with it.";
+            font-weight: 600;
         }
-    }
-}
-
-export component AboutPage inherits VerticalLayout {
-    padding: 24px;
-    spacing: 4px;
-    alignment: start;
-    Heading { text: "fasteam"; }
-    Text { text: Main.version; }
-    Body { text: "Unofficial. Not affiliated with or endorsed by Valve."; }
-    // The licence of Slint asks for this.
-    HorizontalLayout {
-        alignment: start;
-        AboutSlint { }
     }
 }

@@ -2,6 +2,7 @@
 //! `fasteam-web.exe`, and names shared with the bench.
 #![forbid(unsafe_code)]
 
+pub mod brand;
 mod content;
 pub mod control;
 mod library;
@@ -9,6 +10,7 @@ pub mod pb;
 mod secret;
 mod social;
 mod types;
+mod update;
 mod web;
 mod wire;
 
@@ -32,14 +34,17 @@ pub use types::{
     ParkReason, Snapshot, Stage, Trust, UiMsg, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
     WAY_PHONE,
 };
+pub use update::{
+    Link, Pc, Release, Update, UpdateAct, UpdateChoice, UpdateState, UpdateWhy, WELCOME,
+};
 pub use web::{
     read_from_web, read_to_web, write_from_web, write_to_web, FromWeb, Page, ToWeb, WebState,
     WebWhy,
 };
 pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
 
-/// Version of the wire format.
-pub const PROTO: u16 = 4;
+/// Version of the wire format. 5 is taken by Phase 5.
+pub const PROTO: u16 = 6;
 
 /// Tells two builds apart, so a host never talks to a window from another build.
 pub const BUILD_ID: u64 = {

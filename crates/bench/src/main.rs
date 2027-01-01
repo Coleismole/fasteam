@@ -1,5 +1,5 @@
-//! The benchmark gate of SPEC 9 (Phase 1), 10 (Phase 2), 11 (Phase 3) and 12 (Phase 4). Exit codes:
-//! 0 pass, 1 over budget or a broken `pe` rule, 2 invalid measurement or wrong use.
+//! The benchmark gate of SPEC 9 (Phase 1), 10 (Phase 2), 11 (Phase 3), 12 (Phase 4) and
+//! 12.4 (Phase 6). Exit codes: 0 pass, 1 over budget or a broken `pe` rule, 2 invalid measurement or wrong use.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod budgets;
@@ -9,6 +9,7 @@ mod host;
 mod pe;
 mod sample;
 mod scenario;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -46,8 +47,8 @@ fn main() -> ExitCode {
         None => Err(USAGE.to_owned()),
         Some(Command::Run { options, json }) => run(&options, json.as_deref()),
         Some(Command::WindowEffect { dir, json }) => window_effect(&dir, json.as_deref()),
-        Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|()| {
-            println!("no-steam: parked and quit as expected");
+        Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|park| {
+            println!("no-steam: parked with {} and quit as expected", park.code());
             true
         }),
         Some(Command::Pe(files)) => check_files(&files),
@@ -206,6 +207,13 @@ fn to_table(core: CoreKind, report: &Report) -> String {
         out += &format!("{}: {why}\n", scenario.name());
     }
     for o in &report.outcomes {
+        if let Some(mb) = o.loading_mb {
+            out += &format!(
+                "{}: the host had {mb:.2} MB more while it was loading (max {})\n",
+                o.scenario.name(),
+                budgets::LOADING_MB
+            );
+        }
         if let Some(ms) = o.ms_to_library {
             out += &format!(
                 "{}: the library was there after {ms} ms\n",
@@ -337,13 +345,14 @@ fn to_json(core: CoreKind, report: &Report) -> String {
             let l = &o.limits;
             let failed: Vec<String> = failed_names(o).iter().map(|n| format!("\"{n}\"")).collect();
             format!(
-                "    \"{}\": {{\n      {},\n      \"logon\": \"{}\", \"ms_to_library\": {},\n      \"windows\": [\n{}\n      ],\n      \
+                "    \"{}\": {{\n      {},\n      \"logon\": \"{}\", \"ms_to_library\": {}, \"loading_mb\": {},\n      \"windows\": [\n{}\n      ],\n      \
                  \"limits\": {{ \"private_mb\": {}, \"commit_mb\": {}, \"cpu_pct\": {}, \
                  \"wakes_threads\": {}, \"switches_all\": {}, \"wakes_loop\": {} }},\n      \"failed\": [{}]\n    }}",
                 o.scenario.name(),
                 totals(&o.totals),
                 o.logon.code(),
                 o.ms_to_library.map_or("null".to_owned(), |ms| ms.to_string()),
+                limit(o.loading_mb),
                 windows.join(",\n"),
                 limit(Some(l.private_mb)),
                 limit(Some(l.commit_mb)),

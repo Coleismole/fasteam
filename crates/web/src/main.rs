@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::thread;
 
 use fasteam_ipc::{
-    read_to_web, write_from_web, FromWeb, Page, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
+    brand, read_to_web, write_from_web, FromWeb, Page, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
 };
 use fasteam_log::{log, Code, Os, Proc};
 use windows::core::{w, HSTRING};
@@ -77,6 +77,10 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().ok())
         .collect();
+    // The setup asks this of a new version before it closes the old one.
+    if args.as_deref().is_some_and(|args| args == ["--version"]) {
+        return ExitCode::SUCCESS;
+    }
     let Some(args) = args.and_then(|args| parse_args(args.into_iter())) else {
         return EXIT_BAD_ARGS.into();
     };
@@ -95,6 +99,10 @@ fn browser_setting(variable: &str) -> bool {
 }
 
 fn run(args: Args) -> u8 {
+    // A test window must not end up behind the button of a real one.
+    if args.instance.is_none() && !fasteam_log::set_app_id(brand::APP_ID) {
+        log!(Warn, "web.no_app_id");
+    }
     let Ok(to_host) = io::stdout().as_handle().try_clone_to_owned() else {
         return EXIT_FAILED;
     };

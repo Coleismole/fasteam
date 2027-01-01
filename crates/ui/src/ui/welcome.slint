@@ -1,0 +1,136 @@
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { Friends, Main, ThisPc, Updates } from "state.slint";
+import { AimedButton, Body, FocusHolder, Heading, Hint, TickBox, WarningBox } from "parts.slint";
+import { NoticeChoice, StartChoice, UpdateChoice } from "update.slint";
+
+// The first page. Nothing of Steam is loaded before "Start fasteam".
+export component WelcomePage inherits VerticalLayout {
+    // Not on the box: the page is there to be read first.
+    page-keys := FocusHolder { }
+    scroll := ScrollView {
+        vertical-stretch: 1;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, page.preferred-height);
+
+        page := VerticalLayout {
+            width: scroll.visible-width;
+            padding: 24px;
+            padding-bottom: 12px;
+            spacing: 16px;
+            alignment: start;
+
+            Heading { text: "Welcome to fasteam"; }
+            WarningBox {
+                Body { text: "fasteam is unofficial. Valve did not make, check or approve it."; font-weight: 600; }
+                Body { text: "It may break the Steam Subscriber Agreement. Valve can restrict or close accounts for that. You could lose access to your games."; font-weight: 600; }
+                Body { text: "Quit fasteam before you play. Cloud saves have not been tested with it."; }
+                Body { text: "While it runs, updates that Steam starts by itself are held back."; }
+                Body { text: "When you open Steam, fasteam gives way."; }
+            }
+            TickBox {
+                text: "I have understood this";
+                chosen: ThisPc.understood;
+                choose => {
+                    ThisPc.understood = !ThisPc.understood;
+                    ThisPc.understood-changed();
+                }
+            }
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "Steam"; font-weight: 600; }
+                if ThisPc.known && ThisPc.steam: Body {
+                    text: "Steam was found on this PC. Your library folders and games appear by themselves; nothing is copied or changed.";
+                }
+                if ThisPc.known && ThisPc.steam: Body {
+                    text: "The sign-in of Steam is not taken over. You sign in to fasteam once, with a QR code.";
+                }
+                if ThisPc.known && !ThisPc.steam: Body {
+                    text: "Steam is not installed for this Windows user.";
+                    accessible-live-region: polite;
+                }
+                if ThisPc.known && !ThisPc.steam: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-top: 4px;
+                    AimedButton {
+                        text: "Get Steam";
+                        accessible-description: "Opens Valve's page in your browser";
+                        chosen => { ThisPc.get-steam(); }
+                    }
+                    AimedButton {
+                        text: "Look again";
+                        chosen => {
+                            // It may be gone with the answer. Not to the box: no key for this button
+                            // may reach it.
+                            page-keys.focus();
+                            ThisPc.find-steam();
+                        }
+                    }
+                }
+            }
+            if Updates.on: UpdateChoice { }
+            NoticeChoice { }
+            StartChoice { }
+        }
+    }
+    Rectangle {
+        height: 1px;
+        background: Palette.border;
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 8px;
+        Button {
+            text: "Start fasteam";
+            primary: true;
+            enabled: ThisPc.can-start;
+            clicked => { ThisPc.start(); }
+        }
+        Button {
+            text: "Quit";
+            clicked => { Main.quit(); }
+        }
+        Hint {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            text: ThisPc.can-start ? "" : !ThisPc.understood ? "First tick \"I have understood this\"."
+                : Updates.on && Updates.choice == 0 ? "First choose whether fasteam looks for new versions." : "";
+        }
+    }
+}
+
+// After a new sign-in: only then the choice lasts.
+export component AnnouncePage inherits VerticalLayout {
+    padding: 24px;
+    spacing: 12px;
+    alignment: start;
+    Heading { text: "How should your friends see you?"; }
+    Body { text: Friends.own; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        AimedButton {
+            text: "Online";
+            chosen => { Friends.choose-state(1); }
+        }
+        AimedButton {
+            text: "Invisible";
+            chosen => { Friends.choose-state(2); }
+        }
+        AimedButton {
+            text: "Offline";
+            chosen => { Friends.choose-state(3); }
+        }
+        later := AimedButton {
+            text: "Decide later";
+            chosen => { ThisPc.decide-later(); }
+        }
+    }
+    Hint {
+        text: "fasteam announces this each time it signs in, until you change it. Online turns to away after 5 minutes without keyboard or mouse. A phone or browser that is signed in can show another state.";
+    }
+    Hint { text: "Without a choice fasteam shows nothing about you, and you can choose later in the tab Friends."; }
+    init => { later.focus(); }
+}

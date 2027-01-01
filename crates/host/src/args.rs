@@ -17,6 +17,10 @@ pub struct Args {
     pub tray: bool,
     /// Ask the running instance to quit.
     pub quit: bool,
+    /// The same for our setup: never forced, and quick to say no.
+    pub quit_for_setup: bool,
+    /// Only tidy up after an earlier crash. Opens no core.
+    pub repair: bool,
     pub version: bool,
     /// Start without opening the core, and say why.
     pub parked: Option<(ParkReason, u16)>,
@@ -105,6 +109,8 @@ impl Args {
             match arg.split_once('=') {
                 None if arg == "--tray" => out.tray = true,
                 None if arg == "--quit" => out.quit = true,
+                None if arg == "--quit-for-setup" => out.quit_for_setup = true,
+                None if arg == "--repair" => out.repair = true,
                 None if arg == "--version" => out.version = true,
                 None if cfg!(feature = "attended") && arg == NO_LIBRARY => out.no_library = true,
                 None if cfg!(feature = "attended") && arg == REVOKE_ONLY => out.revoke_only = true,
@@ -141,6 +147,11 @@ impl Args {
             out.parked = Some((ParkReason::StockSteam, 0));
         }
         Ok(out)
+    }
+
+    /// Any live test. None of them may show the first page or go past it.
+    pub fn is_live_test(&self) -> bool {
+        self.no_announce || self.content_test.is_some() || self.social_test.is_some()
     }
 
     /// A live test that runs by itself, without a window.
@@ -185,6 +196,10 @@ mod tests {
         let all = parse(&all).unwrap_or_default();
         assert!(all.tray && all.quit && all.version);
         assert!(all.no_announce && !none.no_announce);
+        assert!(all.is_live_test() && !none.is_live_test());
+        assert!(!all.quit_for_setup && !all.repair);
+        let setup = parse(&["--quit-for-setup", "--repair"]).unwrap_or_default();
+        assert!(setup.quit_for_setup && setup.repair && !setup.quit);
     }
 
     #[test]

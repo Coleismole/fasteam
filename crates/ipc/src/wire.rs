@@ -8,12 +8,13 @@ use std::ops::RangeInclusive;
 use crate::content::{change_ok, cut_path, ALL_CAN};
 use crate::library::{rows, ROW_FIXED, STATE_FLAGS};
 use crate::social::{line_head, next_line, ALL_CHAT, CHAT_FIXED, FRIEND_FIXED, MAX_FRIEND};
+use crate::update::UPDATE;
 use crate::web::read_page;
 use crate::{
     friend_rows, Act, AppInfo, AuthView, ByeReason, CodeKind, Denial, Downloads, Entry, Folder,
-    HostMsg, LibGap, Look, Note, Own, Part, Reach, Run, SayWhy, Secret, Show, Snapshot, Social,
-    Stage, Step, UiMsg, Watch, Why, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST, WAY_APP_CODE,
-    WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
+    HostMsg, LibGap, Link, Look, Note, Own, Part, Pc, Reach, Run, SayWhy, Secret, Show, Snapshot,
+    Social, Stage, Step, UiMsg, Update, UpdateAct, UpdateChoice, Watch, Why, ROWS_FIRST, ROWS_LAST,
+    ROWS_NO_LIST, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
 };
 
 pub const MAX_BODY: usize = 4096;
@@ -42,6 +43,9 @@ const HOST_UNREAD: u8 = 0x13;
 pub(crate) const HOST_CHAT: u8 = 0x14;
 const HOST_SAID: u8 = 0x15;
 const HOST_SHOW: u8 = 0x16;
+// 0x17 to 0x20 belong to Phase 5.
+const HOST_UPDATE: u8 = 0x21;
+const HOST_PC: u8 = 0x22;
 const UI_HELLO: u8 = 0x81;
 const UI_RESUME: u8 = 0x82;
 const UI_QUIT: u8 = 0x83;
@@ -60,6 +64,13 @@ const UI_SEEN: u8 = 0x8F;
 const UI_OLDER: u8 = 0x90;
 const UI_WEB: u8 = 0x91;
 const UI_WEB_FRONT: u8 = 0x92;
+// 0x93 to 0x98 belong to Phase 5.
+const UI_UPDATE: u8 = 0x99;
+const UI_SET_UPDATES: u8 = 0x9A;
+const UI_SET_AUTOSTART: u8 = 0x9B;
+const UI_ACCEPT: u8 = 0x9C;
+const UI_FIND_STEAM: u8 = 0x9D;
+const UI_OPEN: u8 = 0x9E;
 
 // Longest texts in bytes.
 const MAX_URL: usize = 200;
@@ -143,6 +154,8 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         HOST_UNREAD => Some(1..=1 + MAX_UNREAD * 6),
         HOST_CHAT => Some(CHAT_FIXED..=MAX_BODY),
         HOST_SAID => Some(13..=13),
+        HOST_UPDATE => Some(UPDATE..=UPDATE),
+        HOST_PC => Some(3..=3),
         _ => None,
     }
 }
@@ -150,9 +163,8 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
 fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
     match kind {
         UI_HELLO => Some(10..=10),
-        UI_RESUME | UI_QUIT | UI_START_QR | UI_SIGN_OUT | UI_USE_SAVED | UI_WEB_FRONT => {
-            Some(0..=0)
-        }
+        UI_RESUME | UI_QUIT | UI_START_QR | UI_SIGN_OUT | UI_USE_SAVED | UI_WEB_FRONT
+        | UI_FIND_STEAM => Some(0..=0),
         UI_START_PASSWORD => Some(4..=2 + MAX_ACCOUNT + MAX_PASSWORD),
         UI_GUARD_CODE => Some(7..=6 + MAX_CODE),
         UI_CANCEL_SIGN_IN | UI_SEEN | UI_OLDER => Some(4..=4),
@@ -160,6 +172,8 @@ fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         UI_OWN => Some(2..=2),
         UI_SAY => Some(11..=10 + MAX_SAY),
         UI_CHANGE => Some(13..=13),
+        UI_UPDATE => Some(7..=7),
+        UI_SET_UPDATES | UI_SET_AUTOSTART | UI_ACCEPT | UI_OPEN => Some(1..=1),
         _ => None,
     }
 }
@@ -319,6 +333,14 @@ fn encode_host(f: &mut Frame, m: &HostMsg) -> Option<()> {
             f.kind(HOST_SHOW);
             f.put_pair(show.parts())
         }
+        HostMsg::Update(update) => {
+            f.kind(HOST_UPDATE);
+            f.put(&update.to_bytes())
+        }
+        HostMsg::Pc(pc) => {
+            f.kind(HOST_PC);
+            f.put(&[pc.steam, pc.installed, pc.autostart].map(u8::from))
+        }
     }
 }
 
@@ -406,6 +428,27 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
             f.put_pair((*page as u8, *id))
         }
         UiMsg::WebFront => f.kind(UI_WEB_FRONT),
+        UiMsg::Update(act) => {
+            f.kind(UI_UPDATE);
+            f.put(&act.to_bytes())
+        }
+        UiMsg::SetUpdates(choice) => {
+            f.kind(UI_SET_UPDATES);
+            f.put(&[*choice as u8])
+        }
+        UiMsg::SetAutostart(on) => {
+            f.kind(UI_SET_AUTOSTART);
+            f.put(&[*on as u8])
+        }
+        UiMsg::Accept { text } => {
+            f.kind(UI_ACCEPT);
+            f.put(&[*text])
+        }
+        UiMsg::FindSteam => f.kind(UI_FIND_STEAM),
+        UiMsg::Open(link) => {
+            f.kind(UI_OPEN);
+            f.put(&[*link as u8])
+        }
     }
 }
 
@@ -528,6 +571,12 @@ fn decode_host(kind: u8, body: &[u8]) -> Option<HostMsg> {
             code: f.i32()?,
         },
         HOST_SHOW => HostMsg::Show(Show::read(&mut f)?),
+        HOST_UPDATE => HostMsg::Update(Update::read(&mut f)?),
+        HOST_PC => HostMsg::Pc(Pc {
+            steam: f.bool()?,
+            installed: f.bool()?,
+            autostart: f.bool()?,
+        }),
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -595,6 +644,17 @@ fn decode_ui(kind: u8, body: &[u8]) -> Option<UiMsg> {
             UiMsg::Web { page, id }
         }
         UI_WEB_FRONT => UiMsg::WebFront,
+        UI_UPDATE => UiMsg::Update(UpdateAct::read(&mut f)?),
+        UI_SET_UPDATES => {
+            let choice = UpdateChoice::from_u8(f.u8()?)?;
+            UiMsg::SetUpdates((choice != UpdateChoice::Unset).then_some(choice)?)
+        }
+        UI_SET_AUTOSTART => UiMsg::SetAutostart(f.bool()?),
+        UI_ACCEPT => UiMsg::Accept {
+            text: f.u8().filter(|text| *text != 0)?,
+        },
+        UI_FIND_STEAM => UiMsg::FindSteam,
+        UI_OPEN => UiMsg::Open(Link::from_u8(f.u8()?)?),
         _ => return None,
     };
     f.0.is_empty().then_some(msg)

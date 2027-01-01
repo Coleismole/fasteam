@@ -1,6 +1,6 @@
-//! Static rules for the three shipped programs. The files are read, never loaded or run.
+//! Static rules for the four shipped programs and the download. The files are read, never loaded or run.
 
-use crate::host::{HOST_EXE, UI_EXE, WEB_EXE};
+use crate::host::{HOST_EXE, SETUP_EXE, UI_EXE, WEB_EXE};
 
 const DYNAMIC_BASE: u16 = 0x40;
 const HIGH_ENTROPY_VA: u16 = 0x20;
@@ -131,6 +131,9 @@ pub enum Program {
     Host,
     Window,
     Web,
+    Setup,
+    /// The setup with all programs inside, as it is loaded from the release page.
+    Download,
 }
 
 impl Program {
@@ -140,7 +143,16 @@ impl Program {
             (HOST_EXE, Program::Host),
             (UI_EXE, Program::Window),
             (WEB_EXE, Program::Web),
+            (SETUP_EXE, Program::Setup),
         ];
+        // Like fasteam-0.6.0-setup.exe.
+        let name = file_name.to_ascii_lowercase();
+        let version = name.strip_prefix("fasteam-");
+        let version = version.and_then(|rest| rest.strip_suffix("-setup.exe"));
+        let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        if version.is_some_and(|v| v.split('.').count() == 3 && v.split('.').all(number)) {
+            return Some(Program::Download);
+        }
         known
             .into_iter()
             .find(|(name, _)| file_name.eq_ignore_ascii_case(name))
@@ -149,12 +161,19 @@ impl Program {
 
     fn forbidden(self) -> impl Iterator<Item = &'static str> {
         let more: &[&str] = match self {
-            Program::Host => &[],
-            Program::Window | Program::Web => &HOST_ONLY,
+            Program::Host | Program::Download => &[],
+            Program::Window | Program::Web | Program::Setup => &HOST_ONLY,
         };
-        FORBIDDEN.iter().chain(more).copied()
+        let interface: &[&str] = match self {
+            Program::Setup => &INTERFACE,
+            _ => &[],
+        };
+        FORBIDDEN.iter().chain(more).chain(interface).copied()
     }
 }
+
+/// How Valve's core is opened. The setup has nothing to do with it.
+const INTERFACE: [&str; 2] = ["CLIENTENGINE_INTERFACE", "CreateInterface"];
 
 /// Names of keyboard keys in the window library. They only look like Valve's LaunchApp.
 const KEY_NAMES: [&str; 4] = [
@@ -469,11 +488,31 @@ mod tests {
             ("Fasteam.EXE", Program::Host),
             ("fasteam-ui.exe", Program::Window),
             ("fasteam-web.exe", Program::Web),
+            ("fasteam-setup.exe", Program::Setup),
+            ("fasteam-0.6.0-setup.exe", Program::Download),
         ] {
             assert_eq!(Program::of(name), Some(program));
         }
-        for other in ["fasteam-bench.exe", "fasteam", "fasteam-web.exe.bak", ""] {
+        for other in [
+            "fasteam-bench.exe",
+            "fasteam",
+            "fasteam-web.exe.bak",
+            "fasteam-0.6-setup.exe",
+            "",
+        ] {
             assert_eq!(Program::of(other), None);
+        }
+    }
+
+    #[test]
+    fn the_setup_knows_nothing_of_the_core() {
+        for text in INTERFACE {
+            let mut b = fixture(&[], &[]);
+            put(&mut b, RAW + 0xE00, text.as_bytes());
+            let found = [format!("contains the text {text}")];
+            assert_eq!(check(&b, Program::Setup, &windows_has), found);
+            // The download has the host inside.
+            assert!(check(&b, Program::Download, &windows_has).is_empty());
         }
     }
 

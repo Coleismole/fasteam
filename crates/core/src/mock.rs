@@ -159,6 +159,23 @@ pub struct MockSpec {
     /// Achievements and DLC of every game.
     pub goals: u32,
     pub dlc: u32,
+    /// The first page counts here, too. Without it a mock skips the page.
+    pub welcome: bool,
+    /// In a box, because `Mode::Real` is as large as this whole type.
+    pub update: Box<MockUpdate>,
+}
+
+/// Updates of a mock. It never uses the network.
+#[derive(Clone)]
+pub struct MockUpdate {
+    /// They come from the files in this folder. Without it there are none.
+    pub folder: Option<PathBuf>,
+    /// The only key that they may be signed with: x and y of the point.
+    pub key: Option<[u8; 64]>,
+    /// Time that each piece takes.
+    pub ms: u32,
+    /// Time from the start to the first look.
+    pub after_ms: u32,
 }
 
 impl MockSpec {
@@ -212,6 +229,13 @@ impl MockSpec {
             play: Box::default(),
             goals: 20,
             dlc: 3,
+            welcome: false,
+            update: Box::new(MockUpdate {
+                folder: None,
+                key: None,
+                ms: 0,
+                after_ms: 10 * 60 * 1000,
+            }),
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -343,6 +367,14 @@ impl MockSpec {
                         _ => return Err(()),
                     })
                 }
+                "welcome" => spec.welcome = number(0, 1)? == 1,
+                "update" => {
+                    let folder = PathBuf::from(value);
+                    spec.update.folder = Some(folder.is_absolute().then_some(folder).ok_or(())?);
+                }
+                "update_key" => spec.update.key = Some(key_bytes(value).ok_or(())?),
+                "update_ms" => spec.update.ms = number(0, 60_000)?,
+                "update_after_ms" => spec.update.after_ms = number(0, u32::MAX)?,
                 "goals" => spec.goals = number(0, MAX_GOALS)?,
                 "dlc" => spec.dlc = number(0, MAX_DLC)?,
                 _ if spec.play.set(key, value)? => {}
@@ -368,6 +400,18 @@ impl MockSpec {
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
         Some(base.join(format!("fasteam/mock-{}", self.id)))
     }
+}
+
+/// 128 hex digits.
+fn key_bytes(text: &str) -> Option<[u8; 64]> {
+    let mut key = [0; 64];
+    if text.len() != 128 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(key)
 }
 
 /// A plain file name, and never the real Steam: a mock must not react to it.
@@ -979,6 +1023,8 @@ mod tests {
     #[test]
     fn parse_defaults() {
         let s = MockSpec::parse("id=a1").unwrap();
+        assert!(!s.welcome && s.update.folder.is_none() && s.update.key.is_none());
+        assert_eq!((s.update.ms, s.update.after_ms), (0, 600_000));
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("a1", 300, 0));
         assert_eq!((s.games, s.step_hang_after, s.close_hang), (0, None, false));
         assert_eq!((s.ballast_mb, s.spin_pct, s.tick_ms), (0, 0, None));
@@ -1040,6 +1086,14 @@ mod tests {
         let s = MockSpec::parse("id=a,down=conflict,play_ms=5,goals=1000,dlc=512").unwrap();
         assert_eq!((s.play.down, s.play.play_ms), ("conflict", 5));
         assert_eq!((s.goals, s.dlc), (1000, 512));
+        let key = "0a".repeat(64);
+        let s = MockSpec::parse(&format!(
+            "id=a,welcome=1,update=C:\\x y,update_key={key},update_ms=5,update_after_ms=6"
+        ))
+        .unwrap();
+        assert!(s.welcome && s.update.folder == Some(PathBuf::from("C:\\x y")));
+        assert_eq!(s.update.key, Some([10; 64]));
+        assert_eq!((s.update.ms, s.update.after_ms), (5, 6));
         let s = MockSpec::parse("id=a,friends=2499,request_ms=3").unwrap();
         assert_eq!(s.request_ms, 3);
         for (name, chat) in [
@@ -1157,6 +1211,11 @@ mod tests {
             "id=a,friends=2501",
             "id=a,friends=2500,request_ms=1",
             "id=a,quiet=2",
+            "id=a,welcome=2",
+            "id=a,update=",
+            "id=a,update=folder",
+            "id=a,update_key=00",
+            "id=a,update_ms=60001",
             "id=a,news_ms=-1",
             "id=a,friend_churn=100001",
             "id=a,chat=",

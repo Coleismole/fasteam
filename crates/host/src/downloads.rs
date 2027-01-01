@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use fasteam_auth::Risk;
 use fasteam_core::{row_flags, Answer, Core, CoreError, Facts, Mode, Order, ProcessWatch};
 use fasteam_ipc::{
-    Act, AppInfo, Denial, Downloads, Entry, Folder, HostMsg, Logon, Reach, Watch, Why, CAN_INSTALL,
-    CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
+    Act, AppInfo, Denial, Downloads, Entry, Folder, HostMsg, Logon, Reach, UpdateWhy, Watch, Why,
+    CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
 };
 use fasteam_log::{log, Code, EResult, Os};
 
@@ -267,6 +267,22 @@ impl CoreThread {
             return Some(Denial::Busy);
         }
         (!no_games(core)).then_some(Denial::GamesRunning)
+    }
+
+    /// Why an update of fasteam must not begin now, `None` if it may. The setup would only hear a no
+    /// later, or interrupt something.
+    pub(super) fn update_hurdle(&self, core: &mut dyn Core) -> UpdateWhy {
+        // Phase 5: also `GameRuns` while bit 0 or 1 of its `QUERY_PLAY` is set (a run is open, or a
+        // save is on its way). `denial` has to say no then, too.
+        let running = self.content.queue.running();
+        if matches!(running, Some((_, Act::Uninstall | Act::Verify))) {
+            return UpdateWhy::Busy;
+        }
+        match self.denial(core) {
+            None => UpdateWhy::None,
+            Some(Denial::GamesRunning) => UpdateWhy::GameRuns,
+            Some(_) => UpdateWhy::Busy,
+        }
     }
 
     /// The end of everything that somebody has clicked. No click survives into another sign-in.

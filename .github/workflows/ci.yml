@@ -4,6 +4,10 @@ on:
   push:
     branches: [main, 'phase-*']
   pull_request:
+  # By release.yml, for the files of a release.
+  workflow_call:
+    inputs:
+      release: { type: boolean, default: false }
 
 permissions:
   contents: read
@@ -28,7 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Never for a release: an earlier and weaker run must not be able to put something into it.
+      - if: ${{ !inputs.release }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -61,7 +67,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Never for a release: an earlier and weaker run must not be able to put something into it.
+      - if: ${{ !inputs.release }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -89,13 +97,16 @@ jobs:
     env:
       FASTEAM_BUILD: ${{ github.sha }}
       DIST: ${{ github.workspace }}\target\dist
-      # The unpacked zip. Every check after packaging uses these files.
-      APP: ${{ github.workspace }}\target\unpacked
+      # The unpacked zip. Every check after packaging uses these files. Outside of target, which cargo
+      # watches, because the setup is built from it.
+      APP: ${{ github.workspace }}\..\unpacked
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Never for a release: an earlier and weaker run must not be able to put something into it.
+      - if: ${{ !inputs.release }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -104,20 +115,42 @@ jobs:
           key: release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - run: cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-bench
+      # The programs and the signed text about them name the same day.
+      - name: Date
+        run: |
+          $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "FASTEAM_DATE=$date`n")
+      - run: cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-setup -p fasteam-bench
       - name: Sign, if there is a certificate
-        run: ./tools/sign.ps1 -Files target/release/fasteam.exe, target/release/fasteam-ui.exe, target/release/fasteam-web.exe
+        run: ./tools/sign.ps1 -Files target/release/fasteam.exe, target/release/fasteam-ui.exe, target/release/fasteam-web.exe, target/release/fasteam-setup.exe
       - name: Package
-        run: ./tools/package.ps1 -BinDir target/release -OutDir $env:DIST
+        run: ./tools/package.ps1 -BinDir target/release -OutDir $env:DIST -Release:('${{ inputs.release }}' -eq 'true')
       - name: Unpack to a clean folder
         run: |
           $zip = @(Get-ChildItem -Path $env:DIST -Filter 'fasteam-*.zip')
           if ($zip.Count -ne 1) { throw "expected one zip, found $($zip.Count)" }
           Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $env:APP
+      - name: Setup with these files
+        run: |
+          $env:FASTEAM_PAYLOAD = $env:APP
+          cargo build --release --locked -p fasteam-setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = (Get-Item -LiteralPath "$env:APP\fasteam.exe").VersionInfo
+          $setup = "$env:DIST\fasteam-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-setup.exe"
+          Copy-Item -LiteralPath target/release/fasteam-setup.exe -Destination $setup
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "SETUP=$setup`n")
+      - name: Sign the setup, if there is a certificate
+        run: ./tools/sign.ps1 -Files $env:SETUP
+      - name: Text about the release
+        run: ./tools/release-text.ps1 -Folder $env:DIST -Commit $env:GITHUB_SHA
       - name: Static rules
-        run: ./target/release/fasteam-bench.exe pe $env:APP\fasteam.exe $env:APP\fasteam-ui.exe $env:APP\fasteam-web.exe
-      - name: Start on a PC without Steam
-        run: ./target/release/fasteam-bench.exe no-steam --dir $env:APP
+        run: ./target/release/fasteam-bench.exe pe $env:APP\fasteam.exe $env:APP\fasteam-ui.exe $env:APP\fasteam-web.exe $env:APP\fasteam-setup.exe $env:SETUP
+      - name: Start on a PC without Steam, as far as the first page
+        run: |
+          cmd /c "target\release\fasteam-bench.exe no-steam --dir ""$env:APP"" 2>&1" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=Without Steam::$($output -join '%0A')" }
+          exit $code
       - name: Benchmark with the mock core
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json
       - name: Must fail, 64 MB more memory
@@ -146,7 +179,7 @@ jobs:
             $files = @(Get-ChildItem -Path $copies -Filter '*.exe' | ForEach-Object { $_.FullName })
             ./tools/sign.ps1 -Files $files -Thumbprint $certificate.Thumbprint -NoTimestamp
             if ($LASTEXITCODE -ne 0) { throw 'sign.ps1 failed' }
-            if ($files.Count -ne 3) { throw "expected three programs, found $($files.Count)" }
+            if ($files.Count -ne 4) { throw "expected four programs, found $($files.Count)" }
             foreach ($file in $files) {
               $signer = (Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate
               if ($signer.Thumbprint -ne $certificate.Thumbprint) { throw "wrong signer on $file" }
@@ -169,7 +202,7 @@ jobs:
             ''
             'This is our own overhead only. The mock contains none of Valve''s code, so these are **not** the numbers of the product with Steam loaded.'
             ''
-            '`tray` and `ui-*` are signed out. The others are signed in to the mock with 2,000 made-up apps. `dl-tray` and `dl-open` run during a pretended download, `dl-after` when one has ended. `fr-*`, `chat-open` and `web-*` have 300 made-up friends. `web-open` and `web-after-real` use the browser part of Windows with a page that is built in, and `web-open` has no limit.'
+            '`tray` and `ui-*` are signed out. The others are signed in to the mock with 2,000 made-up apps. `dl-tray` and `dl-open` run during a pretended download, `dl-after` when one has ended. `fr-*`, `chat-open` and `web-*` have 300 made-up friends. `web-open` and `web-after-real` use the browser part of Windows with a page that is built in, and `web-open` has no limit. `upd-after` has looked for an update and cancelled the loading.'
             ''
             '| Scenario | Private MB | Commit MB | CPU % of one core | Wakes/s, loop | Switches/s, our threads | Switches/s, all threads | Library after, ms | Missed |'
             '|---|---|---|---|---|---|---|---|---|'
@@ -190,11 +223,37 @@ jobs:
             Write-Output "::warning title=Not measured::$($result.not_measured -join ', '): no WebView2 runtime"
           }
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($lines -join "`n") + "`n")
+          # The summary needs an account, a notice does not.
+          Write-Output "::notice title=Benchmark with the mock core::$(($lines | Where-Object { $_ -match '^\|' }) -join '%0A')"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fasteam-${{ github.sha }}
           path: |
             ${{ env.DIST }}\*.zip
+            ${{ env.DIST }}\*-setup.exe
+            ${{ env.DIST }}\update.txt
             ${{ env.DIST }}\SHA256SUMS
             ${{ env.DIST }}\bench-mock.json
           if-no-files-found: error
+
+  # The real places, on a throwaway machine, with exactly the files of the job before.
+  install:
+    needs: release
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fasteam-${{ github.sha }}
+          path: ${{ runner.temp }}\release
+      - name: Install, update and uninstall for real
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-test.ps1 -Folder "$env:RUNNER_TEMP\release" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=Install test::$(($output | Select-Object -Last 120) -join '%0A')" }
+          exit $code

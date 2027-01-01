@@ -1,0 +1,44 @@
+# Template. tools/release-text.ps1 -WingetDir fills in what stands in braces. Only the owner sends it to
+# winget, after the first public releases (docs/phase6/SPEC.md 14).
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: Coleismole.fasteam
+PackageVersion: {VERSION}
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.17763.0
+InstallerType: exe
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  Silent: --quiet
+  SilentWithProgress: --quiet
+ExpectedReturnCodes:
+  # A game, a payment page or an uninstall keeps fasteam open.
+  - InstallerReturnCode: 3
+    ReturnResponse: packageInUse
+  - InstallerReturnCode: 4
+    ReturnResponse: installInProgress
+  - InstallerReturnCode: 5
+    ReturnResponse: downgrade
+  - InstallerReturnCode: 6
+    ReturnResponse: diskFull
+  - InstallerReturnCode: 8
+    ReturnResponse: cancelledByUser
+UpgradeBehavior: install
+# fasteam updates itself.
+RequireExplicitUpgrade: true
+ProductCode: fasteam
+AppsAndFeaturesEntries:
+  - DisplayName: fasteam
+    Publisher: Coleismole
+    ProductCode: fasteam
+ReleaseDate: {DATE}
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Coleismole/fasteam/releases/download/v{VERSION}/fasteam-{VERSION}-setup.exe
+    InstallerSha256: {SHA256}
+ManifestType: installer
+ManifestVersion: 1.28.0

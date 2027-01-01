@@ -1,7 +1,7 @@
 import { Button, Palette } from "std-widgets.slint";
 import {
     Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
-    Main, Page, RowKind, SignIn, Tab, Web
+    Main, Page, RowKind, SignIn, Tab, ThisPc, Updates, Web
 } from "state.slint";
 import { Body, FocusHolder, Heading, LeaveQuestion } from "parts.slint";
 import { GuardPage, QrPage, SignInPage, WorkingPage } from "signin.slint";
@@ -11,11 +11,13 @@ import { FriendsPage } from "friends.slint";
 import { ChatPage } from "chat.slint";
 import { DownloadsPage } from "downloads.slint";
 import { StorePage } from "store.slint";
-import { AboutPage, AccountPage } from "account.slint";
+import { AccountPage } from "account.slint";
+import { AboutPage, SettingsPage, UpdateStrip } from "update.slint";
+import { AnnouncePage, WelcomePage } from "welcome.slint";
 
 export {
     Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
-    Main, Page, Palette, RowKind, SignIn, Tab, Web
+    Main, Page, Palette, RowKind, SignIn, Tab, ThisPc, Updates, Web
 }
 
 component TabButton inherits Rectangle {
@@ -68,9 +70,11 @@ component Tabs inherits Rectangle {
         { tab: Tab.store, title: "Store" },
         { tab: Tab.account, title: "Account" },
         { tab: Tab.about, title: "About" },
+        { tab: Tab.settings, title: "Settings" },
     ];
     property <int> current: Main.tab == Tab.games ? 0 : Main.tab == Tab.friends ? 1
-        : Main.tab == Tab.downloads ? 2 : Main.tab == Tab.store ? 3 : Main.tab == Tab.account ? 4 : 5;
+        : Main.tab == Tab.downloads ? 2 : Main.tab == Tab.store ? 3 : Main.tab == Tab.account ? 4
+        : Main.tab == Tab.about ? 5 : 6;
 
     accessible-role: tab-list;
     accessible-orientation: horizontal;
@@ -234,6 +238,7 @@ component StartPages inherits Rectangle {
     if Main.page == Page.qr: QrPage { }
     if Main.page == Page.guard: GuardPage { }
     if Main.page == Page.held: HeldPage { }
+    if Main.page == Page.announce: AnnouncePage { }
 }
 
 export component MainWindow inherits Window {
@@ -260,7 +265,7 @@ export component MainWindow inherits Window {
             reject
         }
         key-pressed(event) => {
-            if !event.modifiers.control || event.modifiers.alt {
+            if !event.modifiers.control || event.modifiers.alt || Main.page == Page.welcome {
                 return reject;
             }
             if event.text == "1" {
@@ -275,6 +280,8 @@ export component MainWindow inherits Window {
                 Main.tab = Tab.account;
             } else if event.text == "6" {
                 Main.tab = Tab.about;
+            } else if event.text == "7" {
+                Main.tab = Tab.settings;
             } else if event.text == "f" && Main.tab == Tab.friends && Main.signed-in {
                 // In a chat there is nothing to search.
                 Friends.find = Chat.pages.length == 0;
@@ -300,13 +307,16 @@ export component MainWindow inherits Window {
                     font-weight: 700;
                 }
             }
-            Tabs { }
+            if Main.page != Page.welcome: Tabs { }
+            if Main.page != Page.welcome: UpdateStrip { }
             if Main.notice != "" && (Main.tab == Tab.games || !Main.notice-for-games): Notice { }
-            Rectangle {
+            if Main.page == Page.welcome: WelcomePage { vertical-stretch: 1; }
+            if Main.page != Page.welcome: Rectangle {
                 vertical-stretch: 1;
                 clip: true;
                 if Main.tab == Tab.account && !SignIn.can-sign-out: FocusHolder { }
                 if Main.tab == Tab.about: FocusHolder { }
+                if Main.tab == Tab.settings: FocusHolder { }
 
                 if Main.tab == Tab.games && Main.page != Page.library: StartPages { }
                 if Main.tab == Tab.games && Main.page == Page.library && !Game.open: LibraryPage { }
@@ -328,6 +338,7 @@ export component MainWindow inherits Window {
                 if Main.tab == Tab.store: StorePage { }
                 if Main.tab == Tab.account: AccountPage { }
                 if Main.tab == Tab.about: AboutPage { }
+                if Main.tab == Tab.settings: SettingsPage { }
 
                 // Nobody sees it. It tells a screen reader on every tab what a job does now.
                 Text {

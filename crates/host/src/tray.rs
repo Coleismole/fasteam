@@ -186,6 +186,7 @@ fn tip(snapshot: &Snapshot, signed_in: bool, downloads: u32) -> &'static str {
         (CoreState::Parked, ParkReason::NoInstall) => "Steam is not installed",
         (CoreState::Parked, ParkReason::Refused) => "This Steam version is not supported",
         (CoreState::Parked, ParkReason::Busy) => "This Steam install is in use",
+        (CoreState::Parked, ParkReason::Welcome) => "Not started yet",
         (CoreState::Parked, ParkReason::Failed | ParkReason::None) => "The core could not start",
     }
 }
@@ -193,11 +194,11 @@ fn tip(snapshot: &Snapshot, signed_in: bool, downloads: u32) -> &'static str {
 /// Shows the menu and returns when it is closed. The choice arrives as WM_COMMAND.
 ///
 /// Messages are handled meanwhile, so the caller must not hold a borrow of the app state.
-pub fn show_menu(hwnd: HWND, at: POINT, parked: bool) {
+pub fn show_menu(hwnd: HWND, at: POINT, resume: bool) {
     unsafe {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, OPEN, wide("Open").as_ptr());
-        if parked {
+        if resume {
             AppendMenuW(menu, MF_STRING, RESUME, wide("Resume").as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -236,7 +237,7 @@ mod tests {
     fn longest_tip_fits() {
         let max = 128 - 1 - PRODUCT.len() - " (TEST MODE) - ".len() - UNREAD.len();
         for state in (0..4).filter_map(CoreState::from_u8) {
-            for park in (0..6).filter_map(ParkReason::from_u8) {
+            for park in (0..7).filter_map(ParkReason::from_u8) {
                 let snapshot = Snapshot {
                     state,
                     park,

@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::mem::{size_of, zeroed};
+use std::os::windows::io::OwnedHandle;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
@@ -44,8 +45,14 @@ use crate::social::{Order, Target};
 use crate::spawn::{self, wide, Environment, SuccessorMark};
 use crate::tray::{self, Tray};
 use crate::ui_link::{Incoming, Outgoing, UiLink, WM_UI};
+use crate::update::{self, Updates};
 use crate::web_link::{self, WebLink};
-use crate::{HostMutex, PRODUCT};
+use crate::{pc, HostMutex, PRODUCT};
+
+#[path = "app_update.rs"]
+mod updates;
+
+use updates::Asked;
 
 const TIMER_WATCHDOG: usize = 1;
 const TIMER_HELLO: usize = 2;
@@ -53,6 +60,7 @@ const TIMER_QUIT_ANSWER: usize = 3;
 const TIMER_REFRESH: usize = 4;
 const TIMER_WEB_HELLO: usize = 5;
 const TIMER_WEB_WAIT: usize = 6;
+const TIMER_UPDATE_ANSWER: usize = 8;
 #[cfg(feature = "attended")]
 const TIMER_WEB_TEST: usize = 7;
 
@@ -80,6 +88,8 @@ const TEXT_NO_WINDOW: &str = "The window could not be opened.";
 
 /// Times the wait of `fs-main` returned.
 static WAKES: AtomicU32 = AtomicU32::new(0);
+/// The answer to `QUERY_SETUP_QUIT`.
+static SETUP_QUIT: AtomicU32 = AtomicU32::new(0);
 /// The current window was given a complete library.
 static LIBRARY_SENT: AtomicBool = AtomicBool::new(false);
 static SHARED: OnceLock<Shared> = OnceLock::new();
@@ -99,6 +109,7 @@ thread_local! {
 struct MessageIds {
     show: u32,
     quit: u32,
+    quit_for_setup: u32,
     query: u32,
     taskbar_created: u32,
 }
@@ -133,20 +144,38 @@ struct App {
     quit_pending: bool,
     /// The user was told that the core does not answer, so the next Quit may force the end.
     quit_unanswered: bool,
+    /// Our setup has asked us to quit, and nobody has answered yet. The user knows nothing of it.
+    setup_asks: bool,
+    /// The user has not accepted the first page. The core must not be opened.
+    welcome: bool,
+    updates: Updates,
+    asked: Option<Asked>,
+    /// The setup that we have started.
+    setup: Option<OwnedHandle>,
+    /// This copy can be replaced, but not if it has admin rights.
+    installed: bool,
+    admin: bool,
+    /// How often we still try to delete an old setup.
+    tidy_left: u32,
     finished: bool,
 }
 
 /// Returns after a normal end. A parked successor has been started by then if one is needed.
+///
+/// `welcome`: the first page is due, so the core stays closed.
 pub fn run(
-    args: Args,
+    mut args: Args,
     instance: Option<String>,
     mutex: HostMutex,
     environment: Environment,
+    keeper: Keeper,
+    welcome: bool,
 ) -> io::Result<()> {
     let id = |name| unsafe { RegisterWindowMessageW(wide(name).as_ptr()) };
     IDS.get_or_init(|| MessageIds {
         show: id(control::MSG_SHOW),
         quit: id(control::MSG_QUIT),
+        quit_for_setup: id(control::MSG_QUIT_FOR_SETUP),
         query: id(control::MSG_QUERY),
         taskbar_created: id("TaskbarCreated"),
     });
@@ -154,6 +183,11 @@ pub fn run(
     let shared = SHARED.get_or_init(|| shared);
     let hwnd = create_window(instance.as_deref())?;
 
+    args.parked = match welcome {
+        true => Some((ParkReason::Welcome, 0)),
+        // The page was accepted since.
+        false => args.parked.filter(|(why, _)| *why != ParkReason::Welcome),
+    };
     let mode = args.mode();
     let site = Site::new(&mode);
     // Watch before the core opens, so that no start of stock Steam falls in between.
@@ -165,9 +199,11 @@ pub fn run(
     let data = data_dir(instance.as_deref());
     let mock = args.mock.as_ref().map(|mock| &mock.spec);
     let own = mock.and_then(|spec| spec.presence);
-    shared.load_settings(Keeper::new(data.clone()), own);
+    shared.load_settings(keeper, own);
     let selftest = mock.is_some_and(|spec| spec.web_selftest);
     let web = WebLink::new(hwnd, instance.clone(), selftest, environment, data.clone());
+    let folder = pc::update_folder(instance.as_deref());
+    let updates = Updates::new(&mode, hwnd, data.clone(), folder, &shared.clock);
     let setup = Setup {
         mode,
         site,
@@ -204,14 +240,24 @@ pub fn run(
         quit_wanted: false,
         quit_pending: false,
         quit_unanswered: false,
+        setup_asks: false,
+        welcome,
+        updates,
+        asked: None,
+        setup: None,
+        installed: false,
+        admin: pc::has_admin_rights(),
+        tidy_left: 0,
         finished: false,
         args,
     };
     app.web.clean(shared.settings().keep_web);
     app.web_changed();
-    if !app.args.tray {
+    // The page has to be seen, however we were started.
+    if !app.args.tray || welcome {
         app.show_ui();
     }
+    app.begin_updates();
     #[cfg(feature = "attended")]
     app.begin_web_test();
     // The first state may have been posted before there was an app to handle it.
@@ -293,6 +339,8 @@ fn message_loop() {
                     app.ui_exited();
                 } else if app.web.process() == Some(handle) {
                     app.web_exited();
+                } else if app.setup_handle() == Some(handle) {
+                    app.setup_exited();
                 } else {
                     app.key_changed();
                 }
@@ -330,9 +378,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         core_thread::WM_CORE,
         sign_in::WM_AUTH,
         tray::WM_TRAY,
+        update::WM_UPDATE,
         web_link::WM_WEB,
         ids.show,
         ids.quit,
+        ids.quit_for_setup,
         ids.taskbar_created,
     ]
     .contains(&msg);
@@ -342,12 +392,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
 
     // The menu runs its own message loop, so it must open without a borrow.
     if msg == tray::WM_TRAY && low_word(l) == WM_CONTEXTMENU {
-        let parked = SHARED.get().is_some_and(is_parked);
+        let resume = SHARED.get().is_some_and(may_resume);
         let at = POINT {
             x: i32::from(w as u16 as i16),
             y: i32::from((w >> 16) as u16 as i16),
         };
-        tray::show_menu(hwnd, at, parked);
+        tray::show_menu(hwnd, at, resume);
         return 0;
     }
 
@@ -371,7 +421,10 @@ fn mark_failed(e: &io::Error) {
 }
 
 fn asks_to_quit(ids: &MessageIds, msg: u32, w: WPARAM) -> bool {
-    msg == WM_CLOSE || msg == ids.quit || (msg == WM_COMMAND && w & 0xffff == tray::QUIT)
+    msg == WM_CLOSE
+        || msg == ids.quit
+        || msg == ids.quit_for_setup
+        || (msg == WM_COMMAND && w & 0xffff == tray::QUIT)
 }
 
 /// The LPARAM of the two messages that something was denied.
@@ -401,6 +454,7 @@ fn query(what: WPARAM) -> LRESULT {
             };
             (shared.social(|desk| desk.query()) | web) as u64
         }
+        control::QUERY_SETUP_QUIT => SETUP_QUIT.load(SeqCst).into(),
         _ => 0,
     };
     answer as LRESULT
@@ -410,13 +464,19 @@ fn is_parked(shared: &Shared) -> bool {
     shared.snapshot().state == CoreState::Parked
 }
 
+/// From the menu, where nobody can accept the first page.
+fn may_resume(shared: &Shared) -> bool {
+    is_parked(shared) && shared.snapshot().park != ParkReason::Welcome
+}
+
 impl App {
-    fn wait_handles(&self) -> ([HANDLE; 3], u32) {
+    fn wait_handles(&self) -> ([HANDLE; 4], u32) {
         let ui = self.link.as_ref().map(UiLink::process);
         let key = self.key_watch.as_ref().map(KeyWatch::handle);
-        let mut handles = [null_mut(); 3];
+        let mut handles = [null_mut(); 4];
         let mut count = 0;
-        for handle in ui.into_iter().chain(key).chain(self.web.process()) {
+        let others = self.web.process().into_iter().chain(self.setup_handle());
+        for handle in ui.into_iter().chain(key).chain(others) {
             handles[count] = handle;
             count += 1;
         }
@@ -430,6 +490,7 @@ impl App {
             return;
         }
         match msg {
+            _ if msg == ids.quit_for_setup => self.quit_for_setup(),
             _ if asks_to_quit(ids, msg, w) => self.quit(),
             WM_COMMAND => match w & 0xffff {
                 tray::OPEN => self.show_ui(),
@@ -444,6 +505,7 @@ impl App {
                 TIMER_REFRESH => self.refresh_expired(),
                 TIMER_WEB_HELLO => self.web_hello_expired(),
                 TIMER_WEB_WAIT => self.web_wait_expired(),
+                TIMER_UPDATE_ANSWER => self.update_unanswered(),
                 #[cfg(feature = "attended")]
                 TIMER_WEB_TEST => self.follow_web_test(),
                 _ => {}
@@ -469,6 +531,9 @@ impl App {
                     self.clean_web();
                 }
                 core_thread::OTHER_ACCOUNT => self.clean_web(),
+                core_thread::MAY_UPDATE_ANSWER => self.update_answered(l),
+                core_thread::LOOK_DUE => self.look_due(),
+                core_thread::TIDY_DUE => self.tidy(),
                 core_thread::FINISHED => {
                     self.finished = true;
                     // An open menu would keep us in its own message loop.
@@ -493,6 +558,7 @@ impl App {
                 }
                 _ => {}
             },
+            update::WM_UPDATE => self.update_news(),
             tray::WM_TRAY => match low_word(l) {
                 NIN_SELECT | NIN_KEYSELECT => self.show_ui(),
                 NIN_BALLOONUSERCLICK => self.balloon_clicked(),
@@ -523,6 +589,7 @@ impl App {
             }
             CoreState::Stopping => {
                 self.key_watch = None;
+                self.stop_updates();
                 if snapshot.games > 0 {
                     self.stop_watchdog();
                 } else {
@@ -554,6 +621,8 @@ impl App {
     }
 
     fn quit(&mut self) {
+        // From here on it is the user who waits for an answer.
+        self.setup_asks = false;
         // At a takeover the page ends anyway, and a forced end is never denied.
         let stops = self.shared.snapshot().state == CoreState::Stopping;
         if self.web.is_payment() && !self.quit_unanswered && !stops {
@@ -572,7 +641,35 @@ impl App {
         }
     }
 
+    /// As `quit`, but it never forces an end, it is no first Quit after which the next one could, and
+    /// it says nothing to the user: the setup does that.
+    fn quit_for_setup(&mut self) {
+        let asked = (SETUP_QUIT.load(SeqCst) >> 1) + 1;
+        SETUP_QUIT.store(asked << 1, SeqCst);
+        log!(Info, "host.setup_asks");
+        if self.quit_pending {
+            return; // the user was first, and one end is enough
+        }
+        self.setup_asks = true;
+        let stops = self.shared.snapshot().state == CoreState::Stopping;
+        if self.web.is_payment() && !stops {
+            return self.quit_denied(Denial::Payment);
+        }
+        self.quit_wanted = true;
+        self.shared.send(core_thread::QUIT);
+        unsafe { SetTimer(self.hwnd, TIMER_QUIT_ANSWER, QUIT_ANSWER_LIMIT_MS, None) };
+    }
+
+    /// Everything goes on as if the setup had not asked.
+    fn deny_setup(&mut self) {
+        self.setup_asks = false;
+        self.quit_wanted = false;
+        SETUP_QUIT.fetch_or(1, SeqCst);
+        unsafe { KillTimer(self.hwnd, TIMER_QUIT_ANSWER) };
+    }
+
     fn quit_answered(&mut self) {
+        self.setup_asks = false;
         self.quit_pending = false;
         self.quit_unanswered = false;
         unsafe { KillTimer(self.hwnd, TIMER_QUIT_ANSWER) };
@@ -580,6 +677,12 @@ impl App {
 
     /// The core hangs, but a game may depend on it. Only the user can decide to end it.
     fn quit_answer_expired(&mut self) {
+        if self.setup_asks {
+            log!(Warn, "host.setup_unanswered");
+            // Or a core that comes back to life would still end, long after the setup has given up.
+            self.shared.withdraw(core_thread::QUIT);
+            return self.deny_setup();
+        }
         let pending = self.quit_pending;
         self.quit_answered();
         if pending {
@@ -591,6 +694,11 @@ impl App {
 
     fn quit_denied(&mut self, why: Denial) {
         log!(Info, "host.quit_denied", why = Code(why.code()));
+        if self.setup_asks {
+            return self.deny_setup();
+        }
+        // The answer for the user counts for a setup that came later, too.
+        SETUP_QUIT.fetch_or(1, SeqCst);
         self.quit_answered();
         self.quit_wanted = false;
         let text = match why {
@@ -603,7 +711,8 @@ impl App {
     }
 
     fn resume(&mut self) {
-        if !is_parked(self.shared) {
+        // Only `accept` leads past the first page.
+        if !is_parked(self.shared) || self.welcome {
             self.send_ui(HostMsg::Denied(Denial::NotNow));
             return;
         }
@@ -910,6 +1019,9 @@ impl App {
     }
 
     fn open_web(&mut self, page: Page, id: u32) {
+        if self.welcome {
+            return self.send_ui(HostMsg::Denied(Denial::NotNow));
+        }
         let opened = self.web.open(page, id, self.keep_web());
         self.web_opened(opened.then_some(page));
     }
@@ -1188,6 +1300,7 @@ impl App {
                     self.show_account();
                     self.shared.open_window();
                     self.social_changed();
+                    self.show_pc_and_updates();
                     self.pass_show_on();
                 }
                 Incoming::Msg(msg) if greeted => self.request(msg),
@@ -1259,6 +1372,12 @@ impl App {
                 self.web.bring_front(self.keep_web());
                 self.web_changed();
             }
+            UiMsg::Update(act) => self.update_act(act),
+            UiMsg::SetUpdates(choice) => self.set_updates(choice),
+            UiMsg::SetAutostart(on) => self.set_autostart(on),
+            UiMsg::Accept { text } => self.accept(text),
+            UiMsg::FindSteam => self.find_steam(),
+            UiMsg::Open(link) => self.open_link(link),
         }
     }
 
@@ -1323,6 +1442,7 @@ impl App {
             link.exited_within(UI_BYE_LIMIT);
         }
         self.tray.remove();
+        self.end_updates();
         // A successor deletes the folder, and must not find it in use.
         self.web.finish(deadline);
         // Nobody read the queue while we waited for the window. After DestroyWindow a sender

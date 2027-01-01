@@ -12,6 +12,8 @@ use crate::NetError;
 
 pub const TIMED_OUT: u32 = ERROR_WINHTTP_TIMEOUT;
 pub const WRONG_LENGTH: u32 = ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
+pub const REDIRECT_REFUSED: u32 = ERROR_WINHTTP_REDIRECT_FAILED;
+pub const CANCELLED: u32 = ERROR_WINHTTP_OPERATION_CANCELLED;
 
 const USER_AGENT: &str = concat!("fasteam/", env!("CARGO_PKG_VERSION"));
 
@@ -19,6 +21,8 @@ const RESOLVE_MS: i32 = 5_000;
 const CONNECT_MS: i32 = 5_000;
 const SEND_MS: i32 = 10_000;
 const RECEIVE_MS: i32 = 10_000;
+/// More than any address that we accept.
+const MAX_LOCATION: usize = 8192;
 
 /// Overwritten when dropped: it held a path or a part of an answer.
 pub struct Wiped<T: Copy + Default>(pub Vec<T>);
@@ -248,6 +252,32 @@ impl Request<'_> {
             )
         })?;
         Ok(value)
+    }
+
+    /// Waits this long for the next piece of the answer. Before `send`.
+    pub fn wait_for_data(&self, ms: u32) -> Result<(), NetError> {
+        self.handle.set(WINHTTP_OPTION_RECEIVE_TIMEOUT, ms)
+    }
+
+    /// Where a redirect leads. `None` if the server did not say it, or too much.
+    pub fn location(&self) -> Option<String> {
+        let mut text = vec![0u16; MAX_LOCATION];
+        let mut size = (text.len() * 2) as u32;
+        // SAFETY: open handle, and a buffer of the given size in bytes.
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                self.handle.0,
+                WINHTTP_QUERY_LOCATION,
+                null(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+                null_mut(),
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        String::from_utf16(text.get(..size as usize / 2)?).ok()
     }
 
     /// Valve's result code. `None` if it is missing or not a number.

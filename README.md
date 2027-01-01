@@ -4,13 +4,13 @@ An experiment: a lightweight desktop client for Steam on Windows, written in Rus
 downloads without a browser. Only Steam's web pages need one: they open in a program of their own, with the browser part
 of Windows, and nothing of it stays in memory when that window closes.
 
-**Status: Phase 4, for developers.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in, a
+**Status: for developers.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in, a
 list of your games and of the others that are installed on the PC, friends with chat, downloads, and doors to Steam's web
 pages. Sign-in by QR code, the library and the hand-over to stock Steam are tested with a real account. Not tested with
 one: signing in by password, which is therefore hidden, signing out and in again, and a lost internet connection. There
 are no releases, and the builds are not meant for users.
 
-**Installing, updating, verifying and uninstalling work, but are new.** With the real core they were tested with one small
+**Installing, updating, verifying and uninstalling games work, but are new.** With the real core they were tested with one small
 test app of Valve, not with a large game. They work only with Steam versions that fasteam knows.
 
 **With the real core, chats can be read, but not answered. Writing, and showing your state to friends, are built but
@@ -18,9 +18,9 @@ switched off** until live tests have shown that they are safe. Until then they w
 fasteam cannot start games.
 
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md),
-[Phase 3](docs/phase3/SPEC.md) and [Phase 4](docs/phase4/SPEC.md).
+[Phase 3](docs/phase3/SPEC.md), [Phase 4](docs/phase4/SPEC.md) and [Phase 6](docs/phase6/SPEC.md).
 Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md),
-[Phase 2](docs/phase2/REPORT.md) and [Phase 3](docs/phase3/REPORT.md).
+[Phase 2](docs/phase2/REPORT.md), [Phase 3](docs/phase3/REPORT.md) and [Phase 4](docs/phase4/REPORT.md).
 
 ## Read this first
 
@@ -36,6 +36,55 @@ Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/p
   open Steam. No setting of Steam is changed for it.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
 - It does not bypass, patch or emulate DRM, VAC or any anti-cheat, and does not modify games.
+
+## Installing
+
+There is nothing to download yet. This is how it works once there is a release, and why Windows warns about it.
+
+**Windows will warn you.** fasteam is not signed with a certificate, because that costs money and a proof of identity.
+
+- After a download with a browser, SmartScreen says "Windows protected your PC". It says so for every new version. The way
+  on is "More info", then "Run anyway". Compare the file first: in PowerShell,
+  `Get-FileHash .\fasteam-<version>-setup.exe` must show the SHA-256 that stands in `SHA256SUMS` on the release page.
+- fasteam does not run on a PC while Smart App Control is on. The setup is blocked there, too.
+- A virus scanner can report a new and rare program by mistake.
+
+| Way | What to know |
+|---|---|
+| `fasteam-<version>-setup.exe` | The usual way. It installs for you alone, into `%LOCALAPPDATA%\Programs\fasteam`, and needs no admin rights |
+| winget | Later, after the first releases. `winget upgrade` closes a running fasteam without a question and brings it back in the tray. Its list of downloads is lost |
+| `fasteam-<version>-x64.zip` | For developers. Unpack it and start `fasteam.exe`. Such a copy tells you about new versions, but does not replace itself, and cannot start with Windows |
+
+You need 64-bit Windows 10 or 11 and an installed Steam. Steam's web pages also need the WebView2 Runtime.
+
+## First start
+
+**Nothing of Steam is loaded before you have read the risk and agreed.** The first page also asks whether fasteam looks for
+new versions, how much its notices show, and whether it starts with Windows. You can change all three later in the tab
+Settings. Then you sign in once with a QR code; the sign-in of Steam itself is not taken over. There is nothing to import:
+your library folders and games appear by themselves.
+
+## Updates of fasteam
+
+- **fasteam looks for a new version only if you choose that**, once a day, or when you click **Look now** in the tab About.
+  It asks `github.com`, which then sees your IP address, the time, and "fasteam" with its version. No id and nothing about
+  your PC or Steam is sent.
+- Nothing is installed without a click. fasteam then loads the setup from GitHub, closes, and starts again. It refuses while
+  a game runs or a payment page is open. If the new version does not start, the old one is put back.
+- **Every update is signed with a key of ours that is not on GitHub**, and fasteam installs nothing else. That does not
+  protect your first download: whoever has our GitHub account could put a bad setup there.
+- You can check a signature yourself, with a tool that is part of Windows. Put our public key into a file `key.txt`, as one
+  line: `fasteam namespaces="fasteam-update" ecdsa-sha2-nistp256 <key>`. Then, in `cmd`:
+  `ssh-keygen -Y verify -f key.txt -I fasteam -n fasteam-update -s update.txt.sig < update.txt`. The text names the hash of
+  the setup. **There is no key yet, so this version never looks for updates** and does not ask about them.
+
+## Removing it
+
+Use "Installed apps" in the Windows settings, or `winget uninstall`. Steam and your games stay as they are. Your fasteam data
+stay too, unless you tick "Also delete my fasteam data". The device "fasteam" stays in your Steam account until you remove it
+there. The small setup program itself can stay in your temp folder until Windows cleans that up.
+
+If you use the zip: sign out, quit, and delete its folder and `%LOCALAPPDATA%\fasteam`.
 
 ## Downloads
 
@@ -104,7 +153,9 @@ the [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2
 |---|---|---|
 | `session.bin` | SteamID, account name and the token that keeps you signed in, encrypted by Windows for your user. Never your password | When you sign out, when it has expired, when Steam says that it was revoked, or when the file is damaged. After any other refusal it stays until you sign out |
 | `risk.bin` | One byte, only while a step runs that could crash the program, such as an order to install or delete a game, or while `session.bin` should be gone but could not be deleted | After that |
-| `settings.bin` | Three settings: your state for friends, how much a notice shows, and whether web pages stay signed in. No account and no id | Never. Signing out resets the first and the third |
+| `settings.bin` | Your state for friends, how much a notice shows, whether web pages stay signed in, whether you have agreed on the first page, and whether fasteam looks for new versions. No account and no id | Never. Signing out resets the first and the third |
+| `update.bin` | When fasteam last looked for a new version, the newest one it has seen, and those that you skipped or that did not start | Never |
+| `update` | The setup of a new version while it is loaded and installed | After that |
 | `web` | Cookies and pages of the web window | When you close it. After a crash, at the next start |
 | `web-kept` | The same, only if you chose to stay signed in there | When you switch that off, sign out, or sign in with another account |
 | `covers` | Pictures of the games that you scrolled past, at most 128 MB | When you sign out, or when a new sign-in succeeds |
@@ -114,13 +165,17 @@ The encryption protects the file from other users and on a stolen disk. It does 
 as you. Valve's core keeps its own files in the Steam folder, as with stock Steam. It also keeps a copy of the
 sign-in there. In our test, stock Steam then used the sign-in made for fasteam in place of its own.
 
-**Sent by fasteam itself**, without the web window, only over HTTPS and only to Valve:
+**Also on your PC**, if you use the setup: the program folder, a Start menu entry, an entry in "Installed apps", and, if you
+choose it, one for the start with Windows. All of them go when you remove fasteam.
+
+**Sent by fasteam itself**, without the web window, only over HTTPS:
 
 - `api.steampowered.com`: requests to sign in, and only after you press a button. They hold the device name "fasteam" and,
   if you sign in by password, your account name, the password encrypted with a key from Valve, and the Steam Guard code.
   The name of your PC is not sent.
 - `shared.steamstatic.com`: requests for cover pictures. Their addresses hold the ids of the games that you scroll past.
 - `avatars.steamstatic.com`: requests for the pictures of the friends that you scroll past. They stay in memory only.
+- `github.com` and its servers for files: requests for a new version, only as described above.
 
 Valve's core also has its own connection to Steam, as always. It downloads games, and it carries your state and your
 messages. The web window talks to the hosts of the pages that you open there. There is no telemetry and no server of ours.
@@ -138,11 +193,16 @@ sign in again.
 | `crates/web` | `fasteam-web.exe`: Steam's web pages. A separate process that the host starts, and ends with all its helpers |
 | `crates/core` | Finds, checks and hosts the Steam core, and the mock core |
 | `crates/auth` | Sign-in and the encrypted file. Only the host can reach it |
-| `crates/net` | HTTPS to the three fixed addresses above |
+| `crates/net` | HTTPS to the fixed addresses above |
+| `crates/setup` | `fasteam-setup.exe`: installs, updates, repairs and removes fasteam |
+| `crates/update` | Checks the signed text about a new version |
 | `crates/ipc`, `crates/log` | Messages between the three programs, and a log that cannot hold private data |
 | `crates/bench` | `fasteam-bench.exe`: measures the programs and fails above the limits. Not shipped |
 | `tools/check-repo.ps1` | Fails on binaries, account data, launch buttons, wrong licences and wrong crate dependencies |
-| `tools/package.ps1`, `tools/sign.ps1` | Make the zip, and sign the programs once there is a certificate |
+| `tools/package.ps1`, `tools/sign.ps1` | Make the zip and the content of the setup, and sign the programs once there is a certificate |
+| `tools/release-text.ps1`, `tools/release-sign.ps1` | Write and sign the text about a release. The second one is for the owner only |
+| `tools/install-test.ps1` | Installs for real. Runs only on a throwaway machine of GitHub |
+| `packaging/winget` | Templates for winget |
 | `tools/measure.ps1`, `tools/disk.ps1` | Read-only RAM, CPU and disk measurement |
 | `spike/corespike` | Phase 0 test program that hosts Valve's core. Not product code |
 | `spike/ui` | The same list window in three UI toolkits, for memory comparison |
@@ -164,6 +224,17 @@ powershell -ExecutionPolicy Bypass -File tools\check-repo.ps1
 Build before you test: the tests of the host need `fasteam-ui.exe` and `fasteam-web.exe` beside `fasteam.exe`.
 The tests only use the mock core and are safe while Steam runs. They contact nobody, except for what Microsoft's runtime
 does by itself: one test opens a page that is built in with the real WebView2.
+
+A setup to try out needs the files of a zip:
+
+```powershell
+cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-setup
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -BinDir target\release -OutDir target\dist
+Expand-Archive -Force target\dist\fasteam-0.1.0-x64.zip target\payload
+$env:FASTEAM_PAYLOAD = "$PWD\target\payload"; cargo build --release --locked -p fasteam-setup
+Remove-Item Env:FASTEAM_PAYLOAD   # the setup inside the zip must have no payload
+target\release\fasteam-setup.exe --mock=dev   # into the folder of a mock, not for real
+```
 
 The cargo feature `attended` adds measurements for tests with a real account. Never build a package with it.
 
@@ -217,25 +288,37 @@ For friends, chat and web pages:
 | `presence` | `unset` | The state that seems to be chosen: `unset`, `online`, `invisible` or `offline` |
 | `web` | `window` | The web window of a mock never opens a page of Steam. `window`: it is empty. `selftest`: it shows a page that is built in, with the real WebView2 |
 
+For the first page and updates of fasteam:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `welcome` | 0 | 1: shows the first page until it is accepted |
+| `update` | none | A folder with `update.txt`, its signature and a setup, in place of GitHub |
+| `update_key` | none | The public key for it, 128 hex digits |
+| `update_ms` | 0 | Pause before each part of the loading |
+| `update_after_ms` | 600000 | Time until the first look |
+
 A mock never uses the network. Its sign-in, covers and logs are in `%LOCALAPPDATA%\fasteam\mock-<id>`. All settings are in
-section 6.6 of the Phase 1 specification, section 10.1 of Phase 2, section 10 of Phase 3 and section 11 of Phase 4.
+section 6.6 of the Phase 1 specification, section 10.1 of Phase 2, section 10 of Phase 3, section 11 of Phase 4 and
+section 12.1 of Phase 6.
 
 ## Benchmark
 
 ```powershell
-cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-bench
+cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-setup -p fasteam-bench
 target\release\fasteam-bench.exe run --dir target\release --core mock
 ```
 
-This takes about 25 minutes and measures memory, CPU and wakeups with the window never opened, open, and closed again:
+This takes about 27 minutes and measures memory, CPU and wakeups with the window never opened, open, and closed again:
 first signed out, then signed in with 2,000 made-up games and their covers. Then it measures a pretended download without
-a window and with the Downloads tab open, and the time after a download. At last come 300 made-up friends, a chat, and
-a web window that is opened and closed ten times, also with the real WebView2. `--signed-in` measures only the library and
-the downloads, `--friends` only the last part.
+a window and with the Downloads tab open, and the time after a download. At last come 300 made-up friends, a chat, a
+web window that is opened and closed ten times, also with the real WebView2, and the time after a look for an update.
+`--signed-in` measures only the library, the downloads and the update, `--friends` only friends, chat and the web window.
 Leave the window alone that opens meanwhile. CI runs it for every change. **Numbers with the mock core are only our own
 overhead**, not those of the product with Valve's core loaded.
 
-Two commands load Valve's core. They need Steam closed first and carry the account risk described above:
+Two commands load Valve's core. They need Steam closed first and carry the account risk described above. They end
+with exit code 2 if you have not agreed on the first page of fasteam yet:
 
 - `run --core real` measures signed out, in about 13 minutes. With `--signed-in` it measures the saved sign-in instead.
   It stops if the core is not in the state that was asked for, or if fasteam itself is downloading. It never starts a download.

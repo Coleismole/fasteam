@@ -49,6 +49,123 @@ export component AimedButton inherits Button {
     }
 }
 
+// One of several, or a box to tick, with a text that may need two lines. Each is a stop of the Tab
+// key, so no arrow key chooses by accident.
+component ChoiceBase inherits Rectangle {
+    in property <string> text;
+    in property <bool> chosen;
+    in property <bool> tick;
+    in property <bool> enabled: true;
+    callback choose();
+
+    forward-focus: keys;
+    opacity: root.enabled ? 1 : 0.5;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            keys.focus();
+            root.choose();
+        }
+    }
+    keys := FocusScope {
+        x: 0;
+        width: 0; // clicks belong to the area above
+        enabled: root.enabled;
+        changed has-focus => {
+            if self.has-focus {
+                root.ensure-visible(ScrollBehavior.instant);
+            }
+        }
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                // A held key would tick the box and take it back again and again.
+                if !event.repeat {
+                    root.choose();
+                }
+                return accept;
+            }
+            reject
+        }
+    }
+    HorizontalLayout {
+        padding: 4px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: root.tick ? 3px : 9px;
+                border-width: root.chosen && !root.tick ? 5px : 1px;
+                border-color: root.chosen ? Palette.accent-background : Palette.foreground.with-alpha(0.6);
+                background: root.chosen && root.tick ? Palette.accent-background
+                    : touch.has-hover ? Palette.control-background : transparent;
+                if root.chosen && root.tick: Path {
+                    width: 10px;
+                    height: 8px;
+                    viewbox-width: 10;
+                    viewbox-height: 8;
+                    commands: "M 1 4 L 4 7 L 9 1";
+                    stroke: Palette.accent-foreground;
+                    stroke-width: 2px;
+                }
+            }
+        }
+        Text {
+            text: root.text;
+            min-width: 0;
+            horizontal-stretch: 1;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    Rectangle {
+        border-radius: 4px;
+        border-width: keys.has-focus ? 2px : 0px;
+        border-color: Palette.foreground;
+    }
+}
+
+export component Choice inherits ChoiceBase {
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => {
+        if root.enabled {
+            root.choose();
+        }
+    }
+}
+
+export component TickBox inherits ChoiceBase {
+    tick: true;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.chosen;
+    accessible-action-default => {
+        if root.enabled {
+            root.choose();
+        }
+    }
+}
+
+export component WarningBox inherits Rectangle {
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #b45309;
+    background: #b45309.with-alpha(0.15);
+    VerticalLayout {
+        padding: 12px;
+        spacing: 4px;
+        @children
+    }
+}
+
 // Takes the place of what it asks about. The focus is on Cancel, so Enter alone never confirms.
 export component QuestionBox inherits VerticalLayout {
     in property <string> text;

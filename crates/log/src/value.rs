@@ -51,6 +51,9 @@ pub struct EResult(pub i32);
 /// Process id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pid(pub u32);
+/// Version of fasteam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Version(pub [u16; 3]);
 /// Fixed text from the source code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Code(pub &'static str);
@@ -71,6 +74,14 @@ macro_rules! numbers {
     )+};
 }
 numbers!(Count, Ms, Os, EResult, Pid);
+
+impl sealed::Sealed for Version {}
+impl LogValue for Version {
+    fn write_to(&self, out: &mut String) {
+        let [a, b, c] = self.0;
+        let _ = write!(out, "{a}.{b}.{c}");
+    }
+}
 
 impl sealed::Sealed for bool {}
 impl LogValue for bool {
