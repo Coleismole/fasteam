@@ -17,7 +17,7 @@ impl Version {
 
     /// The name of the setup of this version.
     pub fn setup_name(self) -> String {
-        format!("fasteam-{self}-setup.exe")
+        format!("vapour-{self}-setup.exe")
     }
 }
 
@@ -56,7 +56,7 @@ pub fn parse(text: &[u8], key: [u8; 32]) -> Option<Offer> {
         .split('\n');
     let mut value = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
 
-    if value("fasteam-update")? != "1" {
+    if value("vapour-update")? != "1" {
         return None;
     }
     let version = Version::parse(value("version")?)?;

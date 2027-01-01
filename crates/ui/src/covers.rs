@@ -12,10 +12,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use fasteam_ipc::{art_path_ok, cover_key, Secret};
-use fasteam_log::{log, Count};
-use fasteam_net::{Client, NetError, Site};
 use slint::{Image, Rgb8Pixel, SharedPixelBuffer};
+use vapour_ipc::{art_path_ok, cover_key, Secret};
+use vapour_log::{log, Count};
+use vapour_net::{Client, NetError, Site};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -775,7 +775,7 @@ pub mod tests {
 
     impl Folder {
         pub fn new(name: &str) -> Self {
-            let name = format!("fasteam-ui-{}-{name}", std::process::id());
+            let name = format!("vapour-ui-{}-{name}", std::process::id());
             let path = std::env::temp_dir().join(name);
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();

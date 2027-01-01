@@ -476,10 +476,10 @@ mod tests {
 
     fn fixture() -> Fixture {
         let id = unique_id();
-        let key = ActiveProcess::new(format!("Software\\fasteam-mock\\{id}\\ActiveProcess"));
+        let key = ActiveProcess::new(format!("Software\\vapour-mock\\{id}\\ActiveProcess"));
         key.create().unwrap();
         let stock = Stock {
-            main: format!("fasteam-fake-{id}.exe"),
+            main: format!("vapour-fake-{id}.exe"),
             helper: None,
         };
         Fixture {

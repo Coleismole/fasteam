@@ -9,12 +9,10 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use fasteam_auth::{
-    CallError, Input, MockService, Pace, Service, Session, Start, Step, WebService,
-};
-use fasteam_core::Mode;
-use fasteam_ipc::Note;
-use fasteam_log::{log, EResult};
+use vapour_auth::{CallError, Input, MockService, Pace, Service, Session, Start, Step, WebService};
+use vapour_core::Mode;
+use vapour_ipc::Note;
+use vapour_log::{log, EResult};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -129,7 +127,7 @@ impl SignIn {
         self.waiting.push_back(Job::Revoke(session));
         if let Err(e) = self.next_job() {
             let code = e.raw_os_error().unwrap_or(0) as u32;
-            log!(Warn, "auth.revoke_failed", code = fasteam_log::Os(code));
+            log!(Warn, "auth.revoke_failed", code = vapour_log::Os(code));
         }
     }
 
@@ -201,7 +199,7 @@ fn run(server: Server, job: Job, hwnd: isize) {
             };
             match server.connect() {
                 Ok(mut service) => {
-                    fasteam_auth::run(service.as_mut(), start, &input, &server.pace(), &mut on);
+                    vapour_auth::run(service.as_mut(), start, &input, &server.pace(), &mut on);
                 }
                 Err(error) => {
                     let (note, code) = no_service(error);
@@ -212,12 +210,12 @@ fn run(server: Server, job: Job, hwnd: isize) {
         Job::Revoke(session) => {
             let result = server
                 .connect()
-                .and_then(|mut service| fasteam_auth::revoke(service.as_mut(), &session));
+                .and_then(|mut service| vapour_auth::revoke(service.as_mut(), &session));
             match result {
                 Ok(result) => log!(Info, "auth.revoked", result = EResult(result)),
                 Err(error) => {
                     let (note, code) = no_service(error);
-                    let note = fasteam_log::Code(note.code());
+                    let note = vapour_log::Code(note.code());
                     log!(
                         Warn,
                         "auth.revoke_failed",

@@ -9,12 +9,12 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-fasteam-ipc = { path = "crates/ipc" }
-fasteam-log = { path = "crates/log" }
-fasteam-core = { path = "crates/core" }
-fasteam-net = { path = "crates/net" }
-fasteam-auth = { path = "crates/auth" }
-fasteam-update = { path = "crates/update" }
+vapour-ipc = { path = "crates/ipc" }
+vapour-log = { path = "crates/log" }
+vapour-core = { path = "crates/core" }
+vapour-net = { path = "crates/net" }
+vapour-auth = { path = "crates/auth" }
+vapour-update = { path = "crates/update" }
 windows-sys = "0.61"
 embed-resource = "3.0"
 

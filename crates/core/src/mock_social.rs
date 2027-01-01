@@ -4,12 +4,12 @@
 use crate::mock_apps::{mock_app, mock_app_id};
 use crate::social::{clean, unsupported, Ask, Push, Reply, Session, Ticket};
 use crate::{CoreError, CoreEvent, MockSpec};
-use fasteam_ipc::{
-    FriendRow, Line, LineKind, Mood, Relation, Secret, Shown, SocialReach, MAY_ANNOUNCE, MAY_SAY,
-};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use vapour_ipc::{
+    FriendRow, Line, LineKind, Mood, Relation, Secret, Shown, SocialReach, MAY_ANNOUNCE, MAY_SAY,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MockSocialReach {

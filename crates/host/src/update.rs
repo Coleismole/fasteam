@@ -1,5 +1,5 @@
-//! Looks for new versions of fasteam, loads one after a click, and starts its setup. Everything
-//! that comes from outside is checked by `fasteam-update` before it counts.
+//! Looks for new versions of vapour, loads one after a click, and starts its setup. Everything
+//! that comes from outside is checked by `vapour-update` before it counts.
 //!
 //! The requests run on `fs-update`, a thread that lives only that long. `fs-main` owns the rest.
 
@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use fasteam_core::Mode;
-use fasteam_ipc::{Update, UpdateChoice, UpdateState, UpdateWhy as Why};
-use fasteam_log::{log, Code, Count, Os};
-use fasteam_net::updates::{self as net, LoadError};
-use fasteam_net::NetError;
-use fasteam_update::{
+use vapour_core::Mode;
+use vapour_ipc::{Update, UpdateChoice, UpdateState, UpdateWhy as Why};
+use vapour_log::{log, Code, Count, Os};
+use vapour_net::updates::{self as net, LoadError};
+use vapour_net::NetError;
+use vapour_update::{
     check, newer, Hasher, Offer, PublicKey, Refused, Version, KEYS, MAX_SIG, MAX_TEXT, UPDATES,
 };
 use windows_sys::Win32::Foundation::HWND;
@@ -42,8 +42,8 @@ pub fn release(version: Version) -> [u16; 3] {
     [version.0, version.1, version.2]
 }
 
-pub fn logged(version: Version) -> fasteam_log::Version {
-    fasteam_log::Version(release(version))
+pub fn logged(version: Version) -> vapour_log::Version {
+    vapour_log::Version(release(version))
 }
 
 fn unix_now() -> u64 {
@@ -493,7 +493,7 @@ pub struct Outcome {
 fn parse_outcome(text: &str) -> Option<Outcome> {
     let mut lines = text.strip_suffix("\nend\n")?.split('\n');
     let mut value = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
-    if value("fasteam-result")? != "1" {
+    if value("vapour-result")? != "1" {
         return None;
     }
     let code: u8 = value("code")?.parse().ok()?;

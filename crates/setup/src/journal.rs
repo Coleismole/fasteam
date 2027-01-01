@@ -7,7 +7,7 @@ use crate::list::{FILES, HOST, SETUP};
 use crate::sha::Hash;
 
 /// Later versions must keep reading this number.
-const FIRST_LINE: &str = "fasteam-journal 1";
+const FIRST_LINE: &str = "vapour-journal 1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u16, pub u16, pub u16);
@@ -280,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn fasteam_itself_is_the_last_file() {
+    fn vapour_itself_is_the_last_file() {
         let journal = journal(Phase::Replacing, false);
         let Plan::Forward(names) = plan(&journal, &start(&journal)) else {
             panic!("not forward");
@@ -296,7 +296,7 @@ mod tests {
         seen[0].now = seen[0].new.take();
         // The new copy of another file is damaged: only back is left.
         seen[4].new = Some([9; 32]);
-        assert_eq!(plan(&journal, &seen), Plan::Back(vec!["fasteam-ui.exe"]));
+        assert_eq!(plan(&journal, &seen), Plan::Back(vec!["vapour-ui.exe"]));
         // The old copy of the first one, too.
         seen[0].old = None;
         assert_eq!(plan(&journal, &seen), Plan::Neither);
@@ -331,12 +331,12 @@ mod tests {
         }
         let line = good.lines().nth(4).unwrap();
         for (from, to) in [
-            ("fasteam-journal 1", "fasteam-journal 2"),
+            ("vapour-journal 1", "vapour-journal 2"),
             ("trying", "Trying"),
             ("from 0.5.0", "from 0.05.0"),
             ("to 0.6.0", "to -"),
-            ("fasteam-ui.exe", "fasteam-setup.exe"),
-            ("fasteam-ui.exe", r"..\x.exe"),
+            ("vapour-ui.exe", "vapour-setup.exe"),
+            ("vapour-ui.exe", r"..\x.exe"),
             ("README.txt", "readme.txt"),
             ("end\n", "end\nx\n"),
             ("0202", "02 02"),
@@ -349,7 +349,7 @@ mod tests {
             assert_ne!(bad, good, "{from}");
             assert_eq!(Journal::parse(&bad), None, "{to}");
         }
-        // Without fasteam.exe as the last file.
+        // Without vapour.exe as the last file.
         let cut = good.rfind("file ").unwrap();
         assert_eq!(Journal::parse(&format!("{}end\n", &good[..cut])), None);
     }

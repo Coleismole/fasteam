@@ -1,5 +1,5 @@
 [package]
-name = "fasteam-auth"
+name = "vapour-auth"
 description = "Sign-in to Steam and the saved sign-in"
 version.workspace = true
 edition.workspace = true
@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fasteam-ipc.workspace = true
-fasteam-log.workspace = true
-fasteam-net.workspace = true
+vapour-ipc.workspace = true
+vapour-log.workspace = true
+vapour-net.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security_Cryptography",

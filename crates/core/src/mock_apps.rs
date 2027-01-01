@@ -3,9 +3,7 @@
 //! Public because the bench must know which covers the window will ask for.
 
 use crate::AppRead;
-use fasteam_ipc::{
-    Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
-};
+use vapour_ipc::{Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED};
 
 /// Far above the ids that Steam gives out.
 const FIRST_ID: u32 = 2_000_000_000;
@@ -97,7 +95,7 @@ pub fn mock_app(id: u32, with: &mut dyn FnMut(&Row)) -> AppRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_ipc::art_path_ok;
+    use vapour_ipc::art_path_ok;
 
     #[test]
     fn the_first_fifty_apps_hold_every_special_case() {

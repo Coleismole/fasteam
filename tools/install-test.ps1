@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-  Installs, updates and uninstalls fasteam for real, and checks that nothing of it is left. Only for
+  Installs, updates and uninstalls vapour for real, and checks that nothing of it is left. Only for
   the throwaway machines of GitHub.
 
 .DESCRIPTION
-  -Folder holds fasteam-<version>-setup.exe as it would be published. Ends at once with 2 if this is not
-  a machine of GitHub, or if it has Steam or fasteam. Needs cargo: it builds two more setups from the
+  -Folder holds vapour-<version>-setup.exe as it would be published. Ends at once with 2 if this is not
+  a machine of GitHub, or if it has Steam or vapour. Needs cargo: it builds two more setups from the
   same programs, one with a lower version and one with a higher version that does not start.
-  These machines run everything with admin rights, and then the setup starts no fasteam. So most steps
+  These machines run everything with admin rights, and then the setup starts no vapour. So most steps
   run through a small program that gives the rights up, with the same code as the setup.
   Exit 0: all good. Exit 1: problems, one per line.
 #>
@@ -21,10 +21,10 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     exit 2
 }
 $local = [Environment]::GetFolderPath('LocalApplicationData')
-$programs = Join-Path $local 'Programs\fasteam'
-$data = Join-Path $local 'fasteam'
-$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'fasteam.lnk'
-$entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\fasteam'
+$programs = Join-Path $local 'Programs\vapour'
+$data = Join-Path $local 'vapour'
+$link = Join-Path ([Environment]::GetFolderPath('Programs')) 'vapour.lnk'
+$entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\vapour'
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 foreach ($place in $programs, $data, $link, $entry, 'HKCU:\Software\Valve', 'HKLM:\SOFTWARE\Valve', 'HKLM:\SOFTWARE\WOW6432Node\Valve') {
     if (Test-Path -LiteralPath $place) { Write-Output "This machine is not clean: $place"; exit 2 }
@@ -33,8 +33,8 @@ foreach ($place in $programs, $data, $link, $entry, 'HKCU:\Software\Valve', 'HKL
 $root = Split-Path $PSScriptRoot -Parent
 $work = Join-Path $env:RUNNER_TEMP 'install-test'
 $problems = New-Object Collections.Generic.List[string]
-$names = 'LICENSE.txt', 'README.txt', 'THIRD-PARTY.txt', 'fasteam-setup.exe', 'fasteam-ui.exe', 'fasteam-web.exe', 'fasteam.exe'
-$appId = 'Coleismole.Fasteam'
+$names = 'LICENSE.txt', 'README.txt', 'THIRD-PARTY.txt', 'vapour-setup.exe', 'vapour-ui.exe', 'vapour-web.exe', 'vapour.exe'
+$appId = 'Coleismole.Vapour'
 
 function Assert([bool]$Good, [string]$What) {
     Write-Output "$(if ($Good) { 'ok  ' } else { 'FAIL' }) $What"
@@ -52,7 +52,7 @@ function Invoke-Program([string]$Path, [string[]]$Arguments) {
 }
 function Invoke-Lowered([string]$Path, [string[]]$Arguments) { Invoke-Program $lowered (@($Path) + $Arguments) }
 
-function Get-Hosts { @(Get-CimInstance Win32_Process -Filter "Name='fasteam.exe'" | Where-Object { $_.ExecutablePath -eq "$programs\fasteam.exe" }) }
+function Get-Hosts { @(Get-CimInstance Win32_Process -Filter "Name='vapour.exe'" | Where-Object { $_.ExecutablePath -eq "$programs\vapour.exe" }) }
 
 # A tray icon has no name that a script could ask for. So: it runs, and still does a few seconds later.
 function Wait-Host {
@@ -62,10 +62,10 @@ function Wait-Host {
 }
 
 function Start-Host {
-    # It passes the exit code on, so it would wait for the end of fasteam.
-    Start-Process -FilePath $lowered -ArgumentList "$programs\fasteam.exe", '--tray'
+    # It passes the exit code on, so it would wait for the end of vapour.
+    Start-Process -FilePath $lowered -ArgumentList "$programs\vapour.exe", '--tray'
     $hosts = @(Wait-Host)
-    Assert ($hosts.Count -eq 1) 'fasteam runs in the tray'
+    Assert ($hosts.Count -eq 1) 'vapour runs in the tray'
 }
 
 # Changes the version of a program in its resources. The marker is that of VS_FIXEDFILEINFO.
@@ -92,19 +92,19 @@ function New-Setup([string]$Source, [string]$Payload, [version]$Version) {
     $new = [regex]::Replace($old, '(?ms)(^\[workspace\.package\][^\[]*?^version\s*=\s*)"[^"]+"', "`${1}`"$Version`"")
     if ($new -ceq $old) { throw 'No workspace version in Cargo.toml.' }
     [IO.File]::WriteAllText($manifest, $new)
-    $env:FASTEAM_PAYLOAD = $Payload
+    $env:VAPOUR_PAYLOAD = $Payload
     $env:CARGO_TARGET_DIR = Join-Path $work 'target'
     Push-Location -LiteralPath $Source
     try {
         # Not --locked: the versions of our own crates in Cargo.lock change with it.
-        & cargo build --release -p fasteam-setup | Out-Host
+        & cargo build --release -p vapour-setup | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE." }
     } finally {
         Pop-Location
-        Remove-Item Env:FASTEAM_PAYLOAD, Env:CARGO_TARGET_DIR
+        Remove-Item Env:VAPOUR_PAYLOAD, Env:CARGO_TARGET_DIR
     }
-    $setup = Join-Path $work "fasteam-$Version-setup.exe"
-    Copy-Item -LiteralPath (Join-Path $work 'target\release\fasteam-setup.exe') -Destination $setup
+    $setup = Join-Path $work "vapour-$Version-setup.exe"
+    Copy-Item -LiteralPath (Join-Path $work 'target\release\vapour-setup.exe') -Destination $setup
     $setup
 }
 
@@ -144,7 +144,7 @@ function Get-Machine {
 # changed is only shown, as Windows is never quite still.
 function Compare-Machine($Before, $After, [string]$When) {
     $strict = '\\CurrentVersion\\(Run|RunOnce|Uninstall)(\\| |$)|^HKEY_CURRENT_USER\\Software\\[^\\]+$|^HKEY_CURRENT_USER\\Software\\Classes\\[^\\]+$'
-    $ours = '(?i)fasteam|coleismole'
+    $ours = '(?i)vapour|coleismole'
     $changes = @(foreach ($kind in 'Registry', 'Files') {
             foreach ($name in @($Before[$kind].Keys) + @($After[$kind].Keys) | Sort-Object -Unique) {
                 $was = $Before[$kind][$name]
@@ -159,7 +159,7 @@ function Compare-Machine($Before, $After, [string]$When) {
                 if ($change.Text -match $ours -or $change.Name -match $strict) { $change.Name }
             } elseif ($change.Name -match '\\Temp\\') {
                 # The setup that moved itself may stay.
-                if ($change.Name -match $ours -and $change.Name -notmatch '\\fasteam-setup-\d+\.old$') { $change.Name }
+                if ($change.Name -match $ours -and $change.Name -notmatch '\\vapour-setup-\d+\.old$') { $change.Name }
             } elseif ($change.Name -ne "$local\Programs") { $change.Name } # a folder of Windows, which may be new
         })
     foreach ($kind in 'Services', 'Tasks') {
@@ -175,26 +175,26 @@ function Assert-Installed([version]$Version) {
     Assert (($found -join '|') -eq (($names | Sort-Object) -join '|')) "exactly the seven files: $($found -join ', ')"
     $values = Get-ItemProperty -LiteralPath $entry -ErrorAction SilentlyContinue
     Assert ($values.DisplayVersion -eq "$Version" -and $values.InstallLocation -eq $programs) "the entry in Installed apps names $Version"
-    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo("$programs\fasteam.exe")
-    Assert ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -eq "$Version") "fasteam.exe is $Version"
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo("$programs\vapour.exe")
+    Assert ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -eq "$Version") "vapour.exe is $Version"
     Assert (Test-Path -LiteralPath $link) 'there is a Start menu entry'
     $item = (New-Object -ComObject Shell.Application).Namespace((Split-Path $link)).ParseName((Split-Path $link -Leaf))
     Assert ($item -and $item.ExtendedProperty('System.AppUserModel.ID') -eq $appId) 'with the app id'
-    Assert ($item -and $item.GetLink.Path -eq "$programs\fasteam.exe") 'that leads to fasteam.exe'
-    Assert ($null -eq (Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue).fasteam) 'it does not start with Windows'
+    Assert ($item -and $item.GetLink.Path -eq "$programs\vapour.exe") 'that leads to vapour.exe'
+    Assert ($null -eq (Get-ItemProperty -LiteralPath $run -ErrorAction SilentlyContinue).vapour) 'it does not start with Windows'
 }
 
 try {
     [void](New-Item -ItemType Directory -Path $work)
-    $setups = @(Get-ChildItem -LiteralPath $Folder -Filter 'fasteam-*-setup.exe')
-    if ($setups.Count -ne 1 -or $setups[0].Name -notmatch '^fasteam-(\d+\.\d+\.\d+)-setup\.exe$') { throw "expected one setup in $Folder" }
+    $setups = @(Get-ChildItem -LiteralPath $Folder -Filter 'vapour-*-setup.exe')
+    if ($setups.Count -ne 1 -or $setups[0].Name -notmatch '^vapour-(\d+\.\d+\.\d+)-setup\.exe$') { throw "expected one setup in $Folder" }
     $setup = $setups[0].FullName
     $version = [version]$Matches[1]
 
     # Before the notes, so that nothing of the building counts as a change.
     Push-Location -LiteralPath $root
     try {
-        & cargo build --release --locked -p fasteam-setup --example lowered | Out-Host
+        & cargo build --release --locked -p vapour-setup --example lowered | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with $LASTEXITCODE." }
         $source = Join-Path $work 'source'
         [void](New-Item -ItemType Directory -Path $source)
@@ -215,14 +215,14 @@ try {
     Assert ((Get-Hosts).Count -eq 0) 'nothing was started'
     $good = Join-Path $work 'good'
     Copy-Item -LiteralPath $programs -Destination $good -Recurse
-    Assert ((Invoke-Program "$programs\fasteam-setup.exe" '--uninstall', '--quiet', '--delete-data') -eq 0) 'uninstalls'
+    Assert ((Invoke-Program "$programs\vapour-setup.exe" '--uninstall', '--quiet', '--delete-data') -eq 0) 'uninstalls'
     Compare-Machine $before (Get-Machine) 'after the first round'
 
     # The same programs, called older. And a newer one that only looks healthy.
     $low = [version]'0.0.1'
     $lower = Join-Path $work 'lower'
     Copy-Item -LiteralPath $good -Destination $lower -Recurse
-    Set-FileVersion "$lower\fasteam.exe" $low
+    Set-FileVersion "$lower\vapour.exe" $low
     $lowSetup = New-Setup $source $lower $low
     $high = [version]"$($version.Major + 1).0.0"
     $broken = Join-Path $work 'broken'
@@ -232,7 +232,7 @@ try {
     Push-Location -LiteralPath $root # the pinned toolchain
     try { & rustc -C target-feature=+crt-static -o "$work\broken.exe" "$work\broken.rs" | Out-Host } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw 'rustc failed.' }
-    Copy-Item -LiteralPath "$work\broken.exe" -Destination "$broken\fasteam.exe" -Force
+    Copy-Item -LiteralPath "$work\broken.exe" -Destination "$broken\vapour.exe" -Force
     $highSetup = New-Setup $source $broken $high
     $before = Get-Machine
 
@@ -240,7 +240,7 @@ try {
     Assert ((Invoke-Lowered $lowSetup '--quiet') -eq 0) 'installs the older version'
     Assert-Installed $low
     Start-Host
-    Assert ((Invoke-Lowered "$programs\fasteam.exe" '--quit') -eq 0) 'quits'
+    Assert ((Invoke-Lowered "$programs\vapour.exe" '--quit') -eq 0) 'quits'
     Assert ((Get-Hosts).Count -eq 0) 'and is gone'
 
     Assert ((Invoke-Lowered $setup '--quiet') -eq 0) 'updates while nothing runs'
@@ -250,7 +250,7 @@ try {
     Start-Host
     $old = (Get-Hosts)[0].ProcessId
     $start = Get-Date
-    Assert ((Invoke-Lowered $setup '--quiet') -eq 0) 'installs again while fasteam runs'
+    Assert ((Invoke-Lowered $setup '--quiet') -eq 0) 'installs again while vapour runs'
     Write-Output "     $([int]((Get-Date) - $start).TotalMilliseconds) ms"
     $hosts = @(Wait-Host)
     Assert ($hosts.Count -eq 1 -and $hosts[0].ProcessId -ne $old) 'a new one runs'
@@ -268,8 +268,8 @@ try {
 
     # As "Installed apps" and winget do it.
     $line = (Get-ItemProperty -LiteralPath $entry).QuietUninstallString
-    Assert ($line -eq "`"$programs\fasteam-setup.exe`" --uninstall --quiet") 'the line for a quiet uninstall'
-    Assert ((Invoke-Lowered "$programs\fasteam-setup.exe" '--uninstall', '--quiet', '--delete-data') -eq 0) 'uninstalls while fasteam runs'
+    Assert ($line -eq "`"$programs\vapour-setup.exe`" --uninstall --quiet") 'the line for a quiet uninstall'
+    Assert ((Invoke-Lowered "$programs\vapour-setup.exe" '--uninstall', '--quiet', '--delete-data') -eq 0) 'uninstalls while vapour runs'
     Assert ((Get-Hosts).Count -eq 0) 'nothing runs any more'
     Compare-Machine $before (Get-Machine) 'after the second round'
 } catch {

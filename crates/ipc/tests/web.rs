@@ -2,7 +2,7 @@
 
 use std::io::{ErrorKind, Read};
 
-use fasteam_ipc::*;
+use vapour_ipc::*;
 
 fn to(m: &ToWeb) -> Vec<u8> {
     let mut out = Vec::new();

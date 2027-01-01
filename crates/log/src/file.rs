@@ -66,7 +66,7 @@ mod tests {
     impl Folder {
         fn new(name: &str) -> Self {
             let id = std::process::id();
-            let dir = std::env::temp_dir().join(format!("fasteam-log-{id}-{name}"));
+            let dir = std::env::temp_dir().join(format!("vapour-log-{id}-{name}"));
             fs::create_dir_all(&dir).unwrap();
             Folder(dir)
         }

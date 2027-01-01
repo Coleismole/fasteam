@@ -1,16 +1,16 @@
 //! Every key here is made in the test and thrown away. The secret key of `GOLDEN` was deleted
 //! right after signing.
 
-use fasteam_update::{check, newer, Hasher, Offer, PublicKey, Refused, Version, KEYS, UPDATES};
 use testing::{armor, field, Key, Parts, Random};
+use vapour_update::{check, newer, Hasher, Offer, PublicKey, Refused, Version, KEYS, UPDATES};
 
 mod testing;
 
-const TEXT: &str = "fasteam-update 1
+const TEXT: &str = "vapour-update 1
 version 0.6.0
 date 2027-02-01
 commit 0123456789abcdef0123456789abcdef01234567
-file fasteam-0.6.0-setup.exe
+file vapour-0.6.0-setup.exe
 size 13631488
 sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 end
@@ -84,7 +84,7 @@ fn a_new_key_of_ssh_keygen_works() {
         "-Y",
         "sign",
         "-n",
-        "fasteam-update",
+        "vapour-update",
         "-f",
         "throwaway",
         "update.txt",
@@ -119,9 +119,9 @@ fn a_new_key_of_ssh_keygen_works() {
 fn the_text_of_the_release_script_is_accepted() {
     let folder = testing::Folder::new("script");
     let version = env!("CARGO_PKG_VERSION");
-    let setup = format!("fasteam-{version}-setup.exe");
+    let setup = format!("vapour-{version}-setup.exe");
     std::fs::write(folder.0.join(&setup), "abc").unwrap();
-    std::fs::write(folder.0.join(format!("fasteam-{version}-x64.zip")), "zip").unwrap();
+    std::fs::write(folder.0.join(format!("vapour-{version}-x64.zip")), "zip").unwrap();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/release-text.ps1");
     let done = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script])
@@ -170,9 +170,9 @@ impl Draft {
             let hash = hasher.finish().unwrap();
             hash.iter().map(|b| format!("{b:02x}")).collect::<String>()
         };
-        let (setup, zip) = ("fasteam-0.6.0-setup.exe", "fasteam-0.6.0-x64.zip");
+        let (setup, zip) = ("vapour-0.6.0-setup.exe", "vapour-0.6.0-x64.zip");
         let text = format!(
-            "fasteam-update 1\nversion 0.6.0\ndate {date}\ncommit {}\nfile {setup}\nsize 3\nsha256 {}\nend\n",
+            "vapour-update 1\nversion 0.6.0\ndate {date}\ncommit {}\nfile {setup}\nsize 3\nsha256 {}\nend\n",
             Self::COMMIT,
             hash("abc")
         );
@@ -250,8 +250,8 @@ fn the_sign_script_signs_only_what_it_checked() {
 fn the_sign_script_wants_a_proof_for_every_file() {
     let draft = Draft::new("sign-proof", "2027-02-01");
     for name in [
-        "fasteam-0.6.0-setup.exe",
-        "fasteam-0.6.0-x64.zip",
+        "vapour-0.6.0-setup.exe",
+        "vapour-0.6.0-x64.zip",
         "update.txt",
     ] {
         let (said, signature) = draft.sign("main", &["-Unproven", name]);
@@ -551,14 +551,14 @@ fn only_the_right_values_are_read() {
     assert_eq!(highest.version, Version(65535, 65535, 65535));
 
     for wrong in [
-        "fasteam-0.6.1-setup.exe",
-        "fasteam-0.6.0-Setup.exe",
-        "fasteam-setup.exe",
-        "..\\fasteam-0.6.0-setup.exe",
-        "fasteam-0.6.0-setup.exe.exe",
+        "vapour-0.6.1-setup.exe",
+        "vapour-0.6.0-Setup.exe",
+        "vapour-setup.exe",
+        "..\\vapour-0.6.0-setup.exe",
+        "vapour-0.6.0-setup.exe.exe",
     ] {
         assert_eq!(
-            with("fasteam-0.6.0-setup.exe", wrong),
+            with("vapour-0.6.0-setup.exe", wrong),
             Err(Refused::Text),
             "{wrong}"
         );
@@ -599,7 +599,7 @@ fn only_the_right_values_are_read() {
         }
     }
     assert_eq!(
-        with("fasteam-update 1", "fasteam-update 2"),
+        with("vapour-update 1", "vapour-update 2"),
         Err(Refused::Text)
     );
 }
@@ -610,7 +610,7 @@ fn versions_as_text() {
     assert_eq!(Version(1, 20, 300).to_string(), "1.20.300");
     assert_eq!(
         Version(1, 20, 300).setup_name(),
-        "fasteam-1.20.300-setup.exe"
+        "vapour-1.20.300-setup.exe"
     );
     assert_eq!(Version::parse("1.2"), None);
     assert_eq!(Version::parse("1.2.3.4"), None);

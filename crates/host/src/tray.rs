@@ -3,8 +3,8 @@
 use std::mem::{size_of, zeroed};
 use std::ptr::null;
 
-use fasteam_ipc::{CoreState, ParkReason, Snapshot};
-use fasteam_log::log;
+use vapour_ipc::{CoreState, ParkReason, Snapshot};
+use vapour_log::log;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{

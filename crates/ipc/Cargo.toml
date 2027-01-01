@@ -1,6 +1,6 @@
 [package]
-name = "fasteam-ipc"
-description = "Messages between the fasteam host, its window and its web view"
+name = "vapour-ipc"
+description = "Messages between the vapour host, its window and its web view"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

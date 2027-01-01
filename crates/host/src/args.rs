@@ -1,9 +1,9 @@
-//! Command line of `fasteam.exe`.
+//! Command line of `vapour.exe`.
 
 use std::ffi::OsString;
 
-use fasteam_core::{MockSpec, Mode};
-use fasteam_ipc::ParkReason;
+use vapour_core::{MockSpec, Mode};
+use vapour_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
 pub const NO_ANNOUNCE: &str = "--no-announce";

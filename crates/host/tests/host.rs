@@ -1,4 +1,4 @@
-//! Whole product with a mock core. Build the workspace first: `fasteam-ui.exe` must be there.
+//! Whole product with a mock core. Build the workspace first: `vapour-ui.exe` must be there.
 
 mod common;
 
@@ -8,7 +8,7 @@ use common::{
     close_window, fake_steam_with_registry, message, press_enter, wait_for, Mock, Proc, LONG,
     MENU_QUIT, MENU_RESUME,
 };
-use fasteam_ipc::{control, CoreState, ParkReason};
+use vapour_ipc::{control, CoreState, ParkReason};
 use windows_sys::Win32::System::ErrorReporting::WER_FAULT_REPORTING_FLAG_NOHEAP;
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_ENDSESSION};
 
@@ -17,7 +17,7 @@ const SECOND: Duration = Duration::from_secs(1);
 /// Not a test of its own: a copy of this program runs it to look like stock Steam.
 #[test]
 fn fake_steam_child() {
-    if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {
+    if std::env::var_os("VAPOUR_TEST_FAKE_STEAM").is_some() {
         std::thread::sleep(Duration::from_secs(120));
     }
 }

@@ -7,12 +7,12 @@ use crate::content::{
 use crate::guard::{self, Ask, No, Now};
 use crate::mock_apps::{mock_app, mock_app_id};
 use crate::{Answer, AppRead, CoreError, CoreEvent, Facts, MockSpec, Order, Progress};
-use fasteam_ipc::{
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use vapour_ipc::{
     Act, Folder, Logon, Part, Reach, Why, INSTALLED, INSTALL_KNOWN, LIMIT_OF_STEAM, MINUTES_KNOWN,
     PLAYED_KNOWN, UPDATE_NEEDED,
 };
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::ERROR_GEN_FAILURE;
 
 /// How a job goes wrong.

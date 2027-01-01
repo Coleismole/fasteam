@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{
+use vapour_ipc::{
     read_from_web, write_to_web, FromWeb, Page, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
 };
 use windows::core::BOOL;
@@ -86,9 +86,9 @@ impl Web {
     /// Before the greeting, on which the program waits.
     fn start(name: &str, more: &[&str]) -> Self {
         let instance = format!("mock-web{}{name}", std::process::id());
-        let base = std::env::temp_dir().join(format!("fasteam-{instance}"));
+        let base = std::env::temp_dir().join(format!("vapour-{instance}"));
         fs::create_dir_all(&base).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_fasteam-web"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_vapour-web"))
             .args(["--link", &format!("--instance={instance}")])
             .args(more)
             .env("LOCALAPPDATA", &base)
@@ -161,7 +161,7 @@ impl Web {
     }
 
     fn data(&self, name: &str) -> PathBuf {
-        self.base.join("fasteam").join(&self.instance).join(name)
+        self.base.join("vapour").join(&self.instance).join(name)
     }
 
     fn log(&self) -> String {
@@ -238,7 +238,7 @@ fn native_window() {
     web.open(Page::Store, 0);
     assert!(web.state() == OPEN);
     let window = web.window().unwrap();
-    assert_eq!(title(window), "fasteam - Steam pages");
+    assert_eq!(title(window), "vapour - Steam pages");
     // Another page with the same state is not news.
     web.open(Page::Profile, 10);
     web.open(Page::Cart, 0);
@@ -295,7 +295,7 @@ fn greeting() {
 /// Without `--link` nothing starts, whatever else is asked for.
 #[test]
 fn the_version_ends_at_once() {
-    let status = Command::new(env!("CARGO_BIN_EXE_fasteam-web"))
+    let status = Command::new(env!("CARGO_BIN_EXE_vapour-web"))
         .arg("--version")
         .status();
     assert!(status.unwrap().success());
@@ -309,7 +309,7 @@ fn wrong_arguments() {
         &["--link", "--selftest"],
         &["--link", "https://example.com/"],
     ] {
-        let status = Command::new(env!("CARGO_BIN_EXE_fasteam-web"))
+        let status = Command::new(env!("CARGO_BIN_EXE_vapour-web"))
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -376,7 +376,7 @@ fn selftest() {
         // Only our own window, with our own title.
         let windows = windows_of(web.child.id());
         let titles: Vec<String> = windows.iter().map(|&w| title(w)).collect();
-        assert_eq!(titles, ["fasteam - Steam pages"]);
+        assert_eq!(titles, ["vapour - Steam pages"]);
         assert!(web.job.processes() > 1);
 
         web.open(Page::Cart, 0);

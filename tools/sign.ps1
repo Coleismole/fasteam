@@ -3,14 +3,14 @@
   Signs programs with a certificate from the user or machine store. Without one it does nothing.
 
 .DESCRIPTION
-  The thumbprint comes from -Thumbprint or FASTEAM_SIGN_THUMBPRINT. If both are empty the script
+  The thumbprint comes from -Thumbprint or VAPOUR_SIGN_THUMBPRINT. If both are empty the script
   prints UNSIGNED and exits 0, so the same build works before a certificate exists.
   Exit 1 means that a file is missing or was not signed correctly.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string[]]$Files,
-    [string]$Thumbprint = $env:FASTEAM_SIGN_THUMBPRINT,
+    [string]$Thumbprint = $env:VAPOUR_SIGN_THUMBPRINT,
     [switch]$NoTimestamp
 )
 $ErrorActionPreference = 'Stop'

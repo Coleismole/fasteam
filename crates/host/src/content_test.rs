@@ -9,9 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fasteam_core::{Core, CoreError, Installed, Mode};
-use fasteam_ipc::{Act, Folder, Part, Step, LIMIT_OF_STEAM};
-use fasteam_log::{data_dir, log, Code, Count, EResult};
+use vapour_core::{Core, CoreError, Installed, Mode};
+use vapour_ipc::{Act, Folder, Part, Step, LIMIT_OF_STEAM};
+use vapour_log::{data_dir, log, Code, Count, EResult};
 use windows_sys::Win32::Foundation::FILETIME;
 use windows_sys::Win32::System::ProcessStatus::{
     K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -40,7 +40,7 @@ const SLICE: Duration = Duration::from_millis(8);
 const SLOW_KBPS: u32 = 5_000;
 const FAST_KBPS: u32 = 50_000;
 
-const OUR_FILE: &str = "fasteam-content-test.txt";
+const OUR_FILE: &str = "vapour-content-test.txt";
 /// In the folder for our data: which app the tests have installed, and the speed limit of Steam.
 const NOTE: &str = "content-test.txt";
 
@@ -838,8 +838,8 @@ fn is_game_folder(dir: &Path) -> bool {
 mod tests {
     use super::super::tests::Rig;
     use super::*;
-    use fasteam_core::CoreEvent;
-    use fasteam_ipc::{Logon, Reach};
+    use vapour_core::CoreEvent;
+    use vapour_ipc::{Logon, Reach};
 
     #[test]
     fn scripts_stop_before_they_go_on_and_leave_nothing() {
@@ -919,7 +919,7 @@ mod tests {
         rig.core.owned = vec![10, TEST];
         rig.core.test_app = Some(TEST);
         rig.core.state = Ok(1);
-        let spec = fasteam_core::MockSpec::parse("id=script").unwrap();
+        let spec = vapour_core::MockSpec::parse("id=script").unwrap();
         let mut script = Script::new(test, &Mode::Mock(spec));
         script.note = Some(rig.folder.join(NOTE));
         script.settled = Duration::ZERO;
@@ -1232,7 +1232,7 @@ mod tests {
 
     #[test]
     fn our_file_goes_only_below_common() {
-        let base = std::env::temp_dir().join(format!("fasteam-ct-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("vapour-ct-{}", std::process::id()));
         let game = base.join("common").join("G");
         fs::create_dir_all(&game).unwrap();
         assert!(is_game_folder(&game));

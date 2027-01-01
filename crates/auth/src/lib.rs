@@ -13,7 +13,7 @@ mod token;
 mod vault;
 mod web;
 
-use fasteam_ipc::Secret;
+use vapour_ipc::Secret;
 
 pub use flow::{revoke, run, Input, Pace, Start, Step};
 pub use mock::MockService;

@@ -3,11 +3,11 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fasteam_ipc::{
+use vapour_ipc::{
     AuthView, CodeKind, Note, Secret, Stage, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
     WAY_PHONE,
 };
-use fasteam_log::{log, Code, Count, EResult, Ms, Os};
+use vapour_log::{log, Code, Count, EResult, Ms, Os};
 
 use crate::proto::{self, Guard, Key, PasswordBegun, Polled, QrBegun};
 use crate::rsa::{PublicKey, RsaError};

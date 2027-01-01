@@ -7,8 +7,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use fasteam_core::Order;
-use fasteam_ipc::{Act, Entry, Part, Run, Step, Why};
+use vapour_core::Order;
+use vapour_ipc::{Act, Entry, Part, Run, Step, Why};
 
 use crate::content::{
     INSTALLED, REDIST, RUNNING, SHARED_ONLY, STARTED, UNINSTALLING, UPDATE_REQUIRED,

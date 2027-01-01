@@ -1,6 +1,6 @@
-//! Runs the real bench program against a small stand-in for fasteam, so the gate is tested without
-//! the product. This program plays all roles: copied as `fasteam.exe` it is the host, copied as
-//! `fasteam-ui.exe` it is the window, and otherwise it is the test.
+//! Runs the real bench program against a small stand-in for vapour, so the gate is tested without
+//! the product. This program plays all roles: copied as `vapour.exe` it is the host, copied as
+//! `vapour-ui.exe` it is the window, and otherwise it is the test.
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, Logon, ParkReason, Snapshot};
+use vapour_ipc::{control, CoreState, Logon, ParkReason, Snapshot};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW, GetMessageW, PostMessageW,
@@ -20,8 +20,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 fn main() {
     let exe = std::env::current_exe().unwrap();
     match exe.file_name().unwrap().to_str() {
-        Some("fasteam.exe") => host(&exe),
-        Some("fasteam-ui.exe") => ui(),
+        Some("vapour.exe") => host(&exe),
+        Some("vapour-ui.exe") => ui(),
         _ => tests(&exe),
     }
 }
@@ -88,7 +88,7 @@ const CASES: [Case; 25] = [
         extra: "die_ms=12000",
         expect_fail: "private",
         exit: 2,
-        says: "fasteam.exe ended during a window",
+        says: "vapour.exe ended during a window",
     },
     Case {
         name: "parked",
@@ -247,9 +247,9 @@ const CASES: [Case; 25] = [
 ];
 
 fn tests(exe: &Path) {
-    let root = std::env::temp_dir().join(format!("fasteam-bench-gate-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("vapour-bench-gate-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
-    for role in ["fasteam.exe", "fasteam-ui.exe"] {
+    for role in ["vapour.exe", "vapour-ui.exe"] {
         std::fs::copy(exe, root.join(role)).unwrap();
     }
     // Every case mostly waits, so they run together.
@@ -272,7 +272,7 @@ fn tests(exe: &Path) {
 
 fn check(case: &Case, dir: &Path) -> Result<(), String> {
     let json = dir.join(format!("{}.json", case.name));
-    let out = Command::new(env!("CARGO_BIN_EXE_fasteam-bench"))
+    let out = Command::new(env!("CARGO_BIN_EXE_vapour-bench"))
         .args(["run", "--core", "mock", "--mock-extra", case.extra])
         .args(["--expect-fail", case.expect_fail])
         .args(Some(case.mode).filter(|mode| !mode.is_empty()))
@@ -365,7 +365,7 @@ static SOCIAL: AtomicU32 = AtomicU32::new(0);
 static LIBRARY: AtomicU32 = AtomicU32::new(0);
 static NO_LIBRARY: AtomicU32 = AtomicU32::new(0);
 /// Tells the stand-in window to ignore the mouse wheel.
-const NO_COVERS: &str = "FASTEAM_BENCH_TEST_NO_COVERS";
+const NO_COVERS: &str = "VAPOUR_BENCH_TEST_NO_COVERS";
 static IGNORE_QUIT: AtomicU32 = AtomicU32::new(0);
 
 fn wide(s: &str) -> Vec<u16> {
@@ -467,7 +467,7 @@ fn host(exe: &Path) {
             std::process::exit(9);
         });
     }
-    let ui: PathBuf = exe.with_file_name("fasteam-ui.exe");
+    let ui: PathBuf = exe.with_file_name("vapour-ui.exe");
     UI_EXE.set(ui).unwrap();
     let main = spawn("fs-main", move || window_loop(&class, 0));
     main.join().unwrap();
@@ -484,7 +484,7 @@ static COVERS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
 static UI_EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn ui() {
-    window_loop("fasteam-bench-test-ui", WS_VISIBLE);
+    window_loop("vapour-bench-test-ui", WS_VISIBLE);
 }
 
 fn window_loop(class: &str, style: u32) {

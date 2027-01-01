@@ -24,15 +24,15 @@ mod stock;
 mod testing;
 
 use active_process::ActiveProcess;
-use fasteam_ipc::{
-    Act, Folder, FriendRow, Logon, ParkReason, Reach, Row, Shown, SocialReach, Trust, Why,
-};
 use std::ffi::CStr;
 use std::marker::PhantomData;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use stock::Stock;
+use vapour_ipc::{
+    Act, Folder, FriendRow, Logon, ParkReason, Reach, Row, Shown, SocialReach, Trust, Why,
+};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_ABANDONED, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -465,7 +465,7 @@ mod tests {
 
     #[test]
     fn install_lock_is_exclusive_and_survives_a_dead_owner() {
-        let name = format!("Global\\fasteam-core-mock-lock{}", std::process::id());
+        let name = format!("Global\\vapour-core-mock-lock{}", std::process::id());
         let busy_elsewhere = || {
             let name = name.clone();
             std::thread::spawn(move || matches!(InstallLock::take(&name), Err(CoreError::Busy)))

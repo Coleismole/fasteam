@@ -13,13 +13,13 @@ use crate::{
     social, Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Facts, InstallLock, Login,
     OpenError, Order, Progress, Refusal, Site,
 };
-use fasteam_ipc::{Act, Folder, FriendRow, Logon, Presence, Reach, Row, Shown, SocialReach, Trust};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use vapour_ipc::{Act, Folder, FriendRow, Logon, Presence, Reach, Row, Shown, SocialReach, Trust};
 use windows_sys::Win32::Foundation::{ERROR_NOT_SUPPORTED, ERROR_REGISTRY_IO_FAILED};
 
 /// How reading the library goes.
@@ -47,7 +47,7 @@ pub enum MockHang {
     Say,
 }
 
-/// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
+/// Values of `signin`. `MockService::new` of `vapour-auth` knows the same names; this crate must
 /// not depend on that one.
 const SIGN_INS: [&str; 12] = [
     "ok",
@@ -178,7 +178,7 @@ impl MockSpec {
             ballast_mb: 0,
             spin_pct: 0,
             tick_ms: None,
-            stock: "fasteam-fake-steam.exe".to_owned(),
+            stock: "vapour-fake-steam.exe".to_owned(),
             signed_in: false,
             signin: SIGN_INS[0],
             logon: 1,
@@ -374,7 +374,7 @@ impl MockSpec {
     /// The folder of this instance, as the host uses it.
     pub(crate) fn folder(&self) -> Option<PathBuf> {
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-        Some(base.join(format!("fasteam/mock-{}", self.id)))
+        Some(base.join(format!("vapour/mock-{}", self.id)))
     }
 }
 
@@ -421,14 +421,11 @@ fn refusal(number: u16) -> Option<Refusal> {
 }
 
 pub(crate) fn site(spec: &MockSpec) -> Result<Site, CoreError> {
-    let key = ActiveProcess::new(format!(
-        "Software\\fasteam-mock\\{}\\ActiveProcess",
-        spec.id
-    ));
+    let key = ActiveProcess::new(format!("Software\\vapour-mock\\{}\\ActiveProcess", spec.id));
     key.create()?;
     Ok(Site {
         dir: None,
-        lock: format!("Global\\fasteam-core-mock-{}", spec.id),
+        lock: format!("Global\\vapour-core-mock-{}", spec.id),
         key,
         stock: Stock {
             main: spec.stock.clone(),
@@ -905,7 +902,7 @@ mod tests {
         assert_eq!((s.id.as_str(), s.open_ms, s.refuse), ("a1", 300, 0));
         assert_eq!((s.games, s.step_hang_after, s.close_hang), (0, None, false));
         assert_eq!((s.ballast_mb, s.spin_pct, s.tick_ms), (0, 0, None));
-        assert_eq!(s.stock, "fasteam-fake-steam.exe");
+        assert_eq!(s.stock, "vapour-fake-steam.exe");
         assert_eq!((s.signed_in, s.signin), (false, "ok"));
         assert_eq!((s.logon, s.logon_ms, s.kick), (1, 200, 0));
         assert_eq!((s.log_off_ms, s.hang), (0, MockHang::None));
@@ -1115,7 +1112,7 @@ mod tests {
     /// Own id and own fake Steam name, so tests do not see each other.
     fn setup(extra: &str) -> (Mode, Site, String, KeyCleanup) {
         let id = unique_id();
-        let stock = format!("fasteam-fake-{id}.exe");
+        let stock = format!("vapour-fake-{id}.exe");
         let spec = format!("id={id},open_ms=0,stock={stock}{extra}");
         let mode = Mode::Mock(MockSpec::parse(&spec).unwrap());
         let site = Site::new(&mode).unwrap();
@@ -1480,7 +1477,7 @@ mod tests {
 
     #[test]
     fn facts_of_the_special_apps() {
-        use fasteam_ipc::{Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY};
+        use vapour_ipc::{Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY};
         let (mut core, _site, _cleanup) = content_core("");
         let both = CAN_VERIFY | CAN_UNINSTALL;
         for (n, can, why) in [
@@ -1517,7 +1514,7 @@ mod tests {
 
     #[test]
     fn an_install_from_start_to_end() {
-        use fasteam_ipc::{Part, UPDATE_NEEDED};
+        use vapour_ipc::{Part, UPDATE_NEEDED};
         let (mut core, _site, _cleanup) = content_core(",size_mb=20");
         let app = mock_app_id(1);
         assert_eq!(core.order(&install(1)), Ok(Answer::Sent));
@@ -1538,7 +1535,7 @@ mod tests {
         });
         assert_eq!(run_until(core.as_mut(), quiet), [(1, 4, 0)]);
         assert_eq!(core.rate(), Ok(0));
-        let want = fasteam_ipc::INSTALLED | fasteam_ipc::INSTALL_KNOWN;
+        let want = vapour_ipc::INSTALLED | vapour_ipc::INSTALL_KNOWN;
         assert_eq!(flags(core.as_mut(), 1) & (want | UPDATE_NEEDED), want);
 
         // The redistributables are there now.
@@ -1570,7 +1567,7 @@ mod tests {
         run_until(core.as_mut(), |c| !quiet(c));
         assert!(done(core.as_mut()) >= before);
         assert_eq!(core.rate(), Ok(1_000_000));
-        let steam = Order::Limit(fasteam_ipc::LIMIT_OF_STEAM);
+        let steam = Order::Limit(vapour_ipc::LIMIT_OF_STEAM);
         assert_eq!(core.order(&steam), Ok(Answer::Sent));
         run_until(core.as_mut(), state_is(9, 4));
 
@@ -1579,13 +1576,13 @@ mod tests {
         core.hold().unwrap();
         run_until(core.as_mut(), state_is(1, 0x402));
         assert!(quiet(core.as_mut()));
-        let partly = flags(core.as_mut(), 1) & fasteam_ipc::PARTLY;
+        let partly = flags(core.as_mut(), 1) & vapour_ipc::PARTLY;
         assert_ne!(partly, 0);
     }
 
     #[test]
     fn verify_and_uninstall() {
-        use fasteam_ipc::{Part, Why};
+        use vapour_ipc::{Part, Why};
         let (mut core, _site, _cleanup) = content_core(",size_mb=5,uninstall_ms=60");
         let app = mock_app_id(6);
         assert_eq!(core.order(&Order::Verify(app)), Ok(Answer::Sent));
@@ -1679,7 +1676,7 @@ mod tests {
         run_until(core.as_mut(), |c| !quiet(c));
         step_until(core.as_mut(), Logon::Out);
         assert_eq!((core.downloading(), core.rate()), (Ok(app), Ok(0)));
-        let no = Ok(Answer::No(fasteam_ipc::Why::SignedOut, 0));
+        let no = Ok(Answer::No(vapour_ipc::Why::SignedOut, 0));
         assert_eq!(core.order(&install(1)), no);
         log_on(core.as_mut());
         step_until(core.as_mut(), Logon::In);
@@ -1692,14 +1689,14 @@ mod tests {
 
     #[test]
     fn games_come_from_the_file_if_there_is_one() {
-        use fasteam_ipc::Why;
+        use vapour_ipc::Why;
         let (mut core, site, _cleanup) = content_core(",games=1");
         let go = Order::Go(mock_app_id(9));
         assert_eq!(core.order(&go), Ok(Answer::No(Why::GameRuns, 0)));
-        // `%LOCALAPPDATA%\fasteam\mock-<id>`, as the host uses it.
+        // `%LOCALAPPDATA%\vapour\mock-<id>`, as the host uses it.
         let id = site.lock.rsplit('-').next().unwrap();
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-        let dir = base.join("fasteam").join(format!("mock-{id}"));
+        let dir = base.join("vapour").join(format!("mock-{id}"));
         std::fs::create_dir_all(&dir).unwrap();
         let read = ["0\r\n", "3", "x"].map(|text| {
             std::fs::write(dir.join("games"), text).unwrap();
@@ -1732,7 +1729,7 @@ mod tests {
     fn less_reach_means_no_orders() {
         for reach in ["none", "hold"] {
             let (mut core, _site, _cleanup) = content_core(&format!(",reach={reach}"));
-            let no = Ok(Answer::No(fasteam_ipc::Why::Unsupported, 0));
+            let no = Ok(Answer::No(vapour_ipc::Why::Unsupported, 0));
             assert_eq!(core.order(&Order::Go(mock_app_id(9))), no);
             let facts = core.facts(mock_app_id(9)).ok().unwrap();
             assert_eq!((facts.can, facts.state), (0, 6));
@@ -1745,7 +1742,7 @@ mod tests {
     fn a_content_test_of_the_mock_has_one_app() {
         let (mut core, _site, _cleanup) = content_core("");
         assert_eq!(core.content_test(None, true), Ok(false));
-        let no = Ok(Answer::No(fasteam_ipc::Why::Unsupported, 0));
+        let no = Ok(Answer::No(vapour_ipc::Why::Unsupported, 0));
         assert_eq!(core.order(&install(1)), no);
         let app = core.find_test_app().unwrap();
         assert_eq!(app, Some(mock_app_id(1)));
@@ -1809,7 +1806,7 @@ mod tests {
                     "link" => drop(core.link_open()),
                     _ => drop(core.ask(social::Ask::Say {
                         friend: crate::mock_friend_id(1),
-                        text: fasteam_ipc::Secret::from_vec(b"Hi".to_vec()),
+                        text: vapour_ipc::Secret::from_vec(b"Hi".to_vec()),
                     })),
                 }
                 drop(tx);

@@ -11,7 +11,7 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        let name = format!("fasteam-update-{}-{name}", std::process::id());
+        let name = format!("vapour-update-{}-{name}", std::process::id());
         let folder = Self(std::env::temp_dir().join(name));
         let _ = fs::remove_dir_all(&folder.0);
         fs::create_dir_all(folder.site()).unwrap();
@@ -48,15 +48,15 @@ const SETUP: &[u8] = &[7; 200_000];
 fn publish(folder: &Folder, key: &Key, version: &str, announced: &[u8], setup: &[u8]) {
     let (size, sha) = (announced.len(), hex(&sha256(announced)));
     let text = format!(
-        "fasteam-update 1\nversion {version}\ndate 2027-02-01\ncommit {}\n\
-         file fasteam-{version}-setup.exe\nsize {size}\nsha256 {sha}\nend\n",
+        "vapour-update 1\nversion {version}\ndate 2027-02-01\ncommit {}\n\
+         file vapour-{version}-setup.exe\nsize {size}\nsha256 {sha}\nend\n",
         "0".repeat(40)
     );
     let site = folder.site();
     fs::write(site.join("update.txt"), &text).unwrap();
     let signature = Parts::new(key, text.as_bytes()).file();
     fs::write(site.join("update.txt.sig"), signature).unwrap();
-    fs::write(site.join(format!("fasteam-{version}-setup.exe")), setup).unwrap();
+    fs::write(site.join(format!("vapour-{version}-setup.exe")), setup).unwrap();
 }
 
 fn worker(folder: &Folder, key: &Key) -> Worker {
@@ -151,7 +151,7 @@ fn a_look_is_due_once_a_day() {
 
 #[test]
 fn the_result_of_the_setup() {
-    let text = |code: &str| format!("fasteam-result 1\ncode {code}\nfrom 0.5.0\nto 0.6.0\nend\n");
+    let text = |code: &str| format!("vapour-result 1\ncode {code}\nfrom 0.5.0\nto 0.6.0\nend\n");
     let outcome = |good, not_started| Outcome {
         good,
         not_started,
@@ -184,11 +184,11 @@ fn a_loaded_setup_cannot_be_changed() {
     // What an earlier try has left is no hurdle.
     let own = folder.target().join("9.0.0");
     fs::create_dir_all(&own).unwrap();
-    fs::write(own.join("fasteam-9.0.0-setup.exe"), "old").unwrap();
+    fs::write(own.join("vapour-9.0.0-setup.exe"), "old").unwrap();
 
     let ready = load(&worker, &offer, &folder).unwrap();
     assert_eq!(worker.progress.percent.load(SeqCst), 100);
-    assert_eq!(ready.path, own.join("fasteam-9.0.0-setup.exe"));
+    assert_eq!(ready.path, own.join("vapour-9.0.0-setup.exe"));
     assert!(fs::read(&ready.path).unwrap() == SETUP);
     let other = folder.0.join("other.exe");
     fs::write(&other, "bad").unwrap();

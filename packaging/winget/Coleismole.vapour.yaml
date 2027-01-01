@@ -1,7 +1,7 @@
 # Template. tools/release-text.ps1 -WingetDir fills in what stands in braces. Only the owner sends it to
 # winget, after the first public releases (docs/phase6/SPEC.md 14).
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
-PackageIdentifier: Coleismole.fasteam
+PackageIdentifier: Coleismole.vapour
 PackageVersion: {VERSION}
 DefaultLocale: en-US
 ManifestType: version

@@ -4,8 +4,8 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use fasteam_ipc::WebWhy;
-use fasteam_log::{log, Code};
+use vapour_ipc::WebWhy;
+use vapour_log::{log, Code};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{Interface, Result, BOOL, HSTRING, PCWSTR, PWSTR};
@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use crate::rules::{is_this_pc, Address, Guard, Verdict};
 
 /// The page of `--selftest`. Such a name exists nowhere, and we answer for it ourselves.
-pub const SELFTEST: &str = "https://fasteam.invalid/";
+pub const SELFTEST: &str = "https://vapour.invalid/";
 const SELFTEST_PAGE: &[u8] = include_bytes!("selftest.html");
 
 /// Patterns that catch every address of this PC. They also catch others, so each request is
@@ -591,7 +591,7 @@ impl View {
                         return Ok(());
                     };
                     let body = SHCreateMemStream(Some(body));
-                    let reason = HSTRING::from("Answered by fasteam");
+                    let reason = HSTRING::from("Answered by vapour");
                     let headers = HSTRING::from(headers);
                     let answer =
                         env.CreateWebResourceResponse(body.as_ref(), status, &reason, &headers)?;
@@ -635,10 +635,10 @@ fn selftest_report(report: &str) {
 /// The addresses of the built-in page that must have been stopped.
 fn selftest_refused(address: &str) {
     const STOPPED: [(&str, &str); 6] = [
-        ("fasteam-selftest:frame", "frame"),
-        ("fasteam-selftest:nested", "nested"),
+        ("vapour-selftest:frame", "frame"),
+        ("vapour-selftest:nested", "nested"),
         ("http://plain.invalid/", "plain"),
-        ("fasteam-selftest:page", "scheme"),
+        ("vapour-selftest:page", "scheme"),
         ("https://other.invalid/", "elsewhere"),
         ("https://window.invalid/", "window"),
     ];

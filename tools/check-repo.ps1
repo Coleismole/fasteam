@@ -38,7 +38,7 @@ $listed = (Invoke-Tool 'git' @('ls-files', '-z', '--cached', '--others', '--excl
 $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Sort-Object -Unique)
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
-# What fasteam keeps on the PC of its user, and what the window may never offer.
+# What vapour keeps on the PC of its user, and what the window may never offer.
 $privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state'
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
@@ -55,7 +55,7 @@ $mayNameHosts = '^crates/(net|web)/src/|^spike/'
 # Names that end up on the PCs of users have one place in the code: brand.rs. The product name alone
 # stands in many texts and folders, so only what is unmistakable is looked for.
 $brand = 'crates/ipc/src/brand.rs', 'crates/net/src/updates.rs' # the second one in a test of addresses
-$brandNames = 'https://github\.com/|Coleismole\.Fasteam'
+$brandNames = 'https://github\.com/|Coleismole\.Vapour'
 foreach ($file in $files) {
     $name = ($file -split '/')[-1]
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
@@ -142,7 +142,7 @@ if ($packages.Count -lt 10) { throw 'cargo listed too few packages.' }
 foreach ($line in $packages) {
     $package, $licence = $line -split '\|', 2
     # Our own crates show their folder. Theirs is in LICENSE.
-    if ($package -match '^fasteam[a-z-]* v[^ ]+ \(') { continue }
+    if ($package -match '^vapour[a-z-]* v[^ ]+ \(') { continue }
     if (-not (Test-Licence $licence)) { $problems.Add("dependency ${package}: licence '$licence' is not allowed") }
 }
 
@@ -152,11 +152,11 @@ foreach ($line in $packages) {
 # never touches the network, the host draws nothing, only the web view has a browser, and the setup
 # knows nothing but names. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
-    @('fasteam-ui', '^(fasteam-(core|auth|update)|webview2-com[a-z-]*) '),
-    @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
-    @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
-    @('fasteam-web', '^(fasteam-(core|auth|update) |(i-)?slint[a-z-]* )'),
-    @('fasteam-setup', '^(fasteam-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
+    @('vapour-ui', '^(vapour-(core|auth|update)|webview2-com[a-z-]*) '),
+    @('vapour-core', '^(vapour-(net|auth)|webview2-com[a-z-]*) '),
+    @('vapour', '^((i-)?slint|webview2-com)[a-z-]* '),
+    @('vapour-web', '^(vapour-(core|auth|update) |(i-)?slint[a-z-]* )'),
+    @('vapour-setup', '^(vapour-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

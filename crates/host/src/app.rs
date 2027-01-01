@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use fasteam_auth::{Input, Start, Step, Vault};
-use fasteam_core::{KeyWatch, Site};
-use fasteam_ipc::{
+use vapour_auth::{Input, Start, Step, Vault};
+use vapour_core::{KeyWatch, Site};
+use vapour_ipc::{
     control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Own, Page, ParkReason, Show,
     Snapshot, UiMsg, BUILD_ID, PROTO,
 };
-use fasteam_log::{data_dir, log, Code, Count, Os};
+use vapour_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

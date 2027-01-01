@@ -1,5 +1,5 @@
 //! HTTPS requests to Valve's sign-in service, to its two picture servers and, for updates of
-//! fasteam, to GitHub. To nothing else.
+//! vapour, to GitHub. To nothing else.
 //!
 //! This crate does no logging, and no error or type here can return a path: one of the paths
 //! carries the account name.
@@ -11,7 +11,7 @@ mod winhttp;
 use std::time::{Duration, Instant};
 
 pub use crash::keep_heap_out_of_crash_reports;
-use fasteam_ipc::Secret;
+use vapour_ipc::Secret;
 use winhttp::{Connection, Request, Wiped, TIMED_OUT, WRONG_LENGTH};
 
 /// The slowest answer that still counts: all time limits of the single steps together. Without it

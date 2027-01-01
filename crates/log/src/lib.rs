@@ -67,7 +67,7 @@ fn open(proc: Proc, dir: Option<PathBuf>) -> bool {
     opened
 }
 
-/// Folder for everything that fasteam keeps: `%LOCALAPPDATA%\fasteam`, or `<instance>` below it.
+/// Folder for everything that vapour keeps: `%LOCALAPPDATA%\vapour`, or `<instance>` below it.
 ///
 /// `None` if there is no local app data folder or `instance` is not a plain name. The folder may
 /// not exist yet.
@@ -76,7 +76,7 @@ pub fn data_dir(instance: Option<&str>) -> Option<PathBuf> {
     if !base.is_absolute() {
         return None;
     }
-    let mut dir = base.join("fasteam");
+    let mut dir = base.join("vapour");
     if let Some(name) = instance {
         // The name comes from a command line, so it must not be able to leave our folder.
         let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
@@ -108,20 +108,20 @@ fn open_in(dir: &Path, proc: Proc) -> Option<LogFile> {
 ///
 /// The event name is checked when compiling:
 /// ```
-/// use fasteam_log::{log, Code, Count, EResult, Ms, Os, Pid};
+/// use vapour_log::{log, Code, Count, EResult, Ms, Os, Pid};
 /// log!(Info, "test.plain");
 /// log!(Warn, "test.values", a = Count(1), b = Ms(2), c = Os(3), d = EResult(-4));
 /// log!(Error, "test.more_1", pid = Pid(5), code = Code("six"), ok = true,);
 /// ```
 /// ```compile_fail,E0080
-/// fasteam_log::log!(Info, "Not a valid name");
+/// vapour_log::log!(Info, "Not a valid name");
 /// ```
 /// ```compile_fail,E0080
-/// fasteam_log::log!(Info, "");
+/// vapour_log::log!(Info, "");
 /// ```
 /// ```compile_fail
 /// let name = "test.runtime";
-/// fasteam_log::log!(Info, name);
+/// vapour_log::log!(Info, name);
 /// ```
 #[macro_export]
 macro_rules! log {

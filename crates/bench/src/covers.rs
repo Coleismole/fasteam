@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fasteam_core::{mock_app, mock_app_id};
-use fasteam_ipc::{cover_key, Kind};
+use vapour_core::{mock_app, mock_app_id};
+use vapour_ipc::{cover_key, Kind};
 
 const PICTURE: &[u8] = include_bytes!("../assets/cover.jpg");
 
@@ -64,7 +64,7 @@ mod tests {
 
     #[test]
     fn every_expected_cover_is_there() {
-        let mock = std::env::temp_dir().join(format!("fasteam-covers-{}", std::process::id()));
+        let mock = std::env::temp_dir().join(format!("vapour-covers-{}", std::process::id()));
         let folder = mock.join("covers");
         let covers = Covers::create(folder.clone(), 2000).unwrap();
         // More games than the window can keep in memory, and more covers than links to one file.

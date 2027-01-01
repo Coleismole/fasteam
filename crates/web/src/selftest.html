@@ -2,9 +2,9 @@
 <html lang="en">
 <meta charset="utf-8">
 <title>This title must not be shown</title>
-<p>fasteam self-test. This page is built in and asks nobody.</p>
-<iframe src="fasteam-selftest:frame"></iframe>
-<iframe srcdoc="<iframe src='fasteam-selftest:nested'></iframe>"></iframe>
+<p>vapour self-test. This page is built in and asks nobody.</p>
+<iframe src="vapour-selftest:frame"></iframe>
+<iframe srcdoc="<iframe src='vapour-selftest:nested'></iframe>"></iframe>
 <iframe src="http://plain.invalid/"></iframe>
 <iframe src="about:blank"></iframe>
 <script>
@@ -40,7 +40,7 @@
     window.open('https://window.invalid/');
     location.href = 'https://other.invalid/';
     await pause(300);
-    location.href = 'fasteam-selftest:page';
+    location.href = 'vapour-selftest:page';
     await pause(300);
     const link = document.createElement('a');
     link.href = '/file';
@@ -48,7 +48,7 @@
     document.body.append(link);
     link.click();
     await pause(500);
-    const stayed = location.href === 'https://fasteam.invalid/';
+    const stayed = location.href === 'https://vapour.invalid/';
     // No navigation, and the browser keeps the sign. The host must still be shown.
     history.replaceState(null, '', '/?\\');
     await pause(300);

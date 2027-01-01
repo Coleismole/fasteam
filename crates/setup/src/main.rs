@@ -1,4 +1,4 @@
-//! `fasteam-setup.exe`: installs, updates, repairs and uninstalls fasteam for one user.
+//! `vapour-setup.exe`: installs, updates, repairs and uninstalls vapour for one user.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod args;
@@ -20,8 +20,8 @@ mod wide;
 
 use std::process::ExitCode;
 
-use fasteam_ipc::brand;
-use fasteam_log::{log, Count, Proc};
+use vapour_ipc::brand;
+use vapour_log::{log, Count, Proc};
 use windows_sys::Win32::System::LibraryLoader::{
     SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -212,7 +212,7 @@ fn work<T: Send>(args: &Args, main: &str, work: impl FnOnce() -> T + Send) -> T 
 fn start_log(place: &Place) {
     let logs = place.logs();
     if files::no_links(&[&place.data, &logs]) {
-        fasteam_log::init_in(Proc::Setup, &logs);
+        vapour_log::init_in(Proc::Setup, &logs);
     }
 }
 
@@ -265,7 +265,7 @@ fn install_with_windows(args: &Args, place: &Place, payload: &Payload, may_start
     }
 }
 
-/// `None`: cancelled. Otherwise whether fasteam starts with Windows.
+/// `None`: cancelled. Otherwise whether vapour starts with Windows.
 fn ask_to_install(place: &Place, payload: &Payload) -> Option<bool> {
     let new = payload.version;
     let main = match shell::version_of(&place.host()) {

@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::Reach;
+use vapour_ipc::Reach;
 
 // Bits of the install state.
 pub const UPDATE_REQUIRED: u32 = 2;

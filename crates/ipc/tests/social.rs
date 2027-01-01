@@ -2,7 +2,7 @@
 
 use std::io::{self, ErrorKind};
 
-use fasteam_ipc::*;
+use vapour_ipc::*;
 
 /// Spaces are only for reading.
 fn hex(text: &str) -> Vec<u8> {

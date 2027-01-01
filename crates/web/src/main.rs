@@ -1,4 +1,4 @@
-//! `fasteam-web.exe`: shows Steam's web pages in a window of their own.
+//! `vapour-web.exe`: shows Steam's web pages in a window of their own.
 //!
 //! The host starts this process with a pipe on stdin and stdout. Nothing else may print. It opens
 //! no page by itself and ends with its window. The host deletes its folder.
@@ -18,10 +18,10 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::thread;
 
-use fasteam_ipc::{
+use vapour_ipc::{
     brand, read_to_web, write_from_web, FromWeb, Page, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
 };
-use fasteam_log::{log, Code, Os, Proc};
+use vapour_log::{log, Code, Os, Proc};
 use windows::core::{w, HSTRING};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
@@ -66,7 +66,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
-    fasteam_net::keep_heap_out_of_crash_reports();
+    vapour_net::keep_heap_out_of_crash_reports();
     // They can add arguments to the browser, such as one that opens it for every other program.
     for (name, _) in std::env::vars_os() {
         if browser_setting(&name.to_string_lossy()) {
@@ -84,7 +84,7 @@ fn main() -> ExitCode {
     let Some(args) = args.and_then(|args| parse_args(args.into_iter())) else {
         return EXIT_BAD_ARGS.into();
     };
-    fasteam_log::init(Proc::Web, args.instance.as_deref());
+    vapour_log::init(Proc::Web, args.instance.as_deref());
     let code = run(args);
     log!(Info, "web.end", code = Os(code.into()));
     // Neither a return, because the reader thread may still wait on stdin, nor a normal exit: when
@@ -100,7 +100,7 @@ fn browser_setting(variable: &str) -> bool {
 
 fn run(args: Args) -> u8 {
     // A test window must not end up behind the button of a real one.
-    if args.instance.is_none() && !fasteam_log::set_app_id(brand::APP_ID) {
+    if args.instance.is_none() && !vapour_log::set_app_id(brand::APP_ID) {
         log!(Warn, "web.no_app_id");
     }
     let Ok(to_host) = io::stdout().as_handle().try_clone_to_owned() else {
@@ -117,7 +117,7 @@ fn run(args: Args) -> u8 {
         return EXIT_FAILED;
     }
     let name = if keep { "web-kept" } else { "web" };
-    let folder = fasteam_log::data_dir(args.instance.as_deref()).map(|dir| dir.join(name));
+    let folder = vapour_log::data_dir(args.instance.as_deref()).map(|dir| dir.join(name));
     // SAFETY: the first use of COM on this thread, which keeps it to its end.
     let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let window = Window::new(args.instance.is_some(), on_window);
@@ -354,10 +354,8 @@ impl App {
             }
             E::Download(file) => {
                 let text = match file {
-                    Some(_) => {
-                        "fasteam does not download files from pages. Your browser can do it."
-                    }
-                    None => "fasteam does not download files from pages.",
+                    Some(_) => "vapour does not download files from pages. Your browser can do it.",
+                    None => "vapour does not download files from pages.",
                 };
                 self.set_note(text.to_owned(), file);
             }
@@ -435,7 +433,7 @@ impl App {
             }
             Verdict::Show(show) => self.to_host.send(&FromWeb::Page(show)),
             Verdict::NeedsSteam => {
-                let text = "This needs Steam. fasteam did not start it.";
+                let text = "This needs Steam. vapour did not start it.";
                 self.set_note(text.to_owned(), None);
             }
         }

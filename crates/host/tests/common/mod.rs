@@ -1,7 +1,7 @@
-//! Runs `fasteam.exe` with a mock core, away from everything the user sees or owns.
+//! Runs `vapour.exe` with a mock core, away from everything the user sees or owns.
 //!
 //! - All windows are on a hidden desktop, so nothing pops up or takes the focus.
-//! - Logs go to the target folder, the registry key is below `Software\fasteam-mock`.
+//! - Logs go to the target folder, the registry key is below `Software\vapour-mock`.
 //! - A job object ends every process we started, even if a test panics.
 #![allow(dead_code)] // each test program uses a part of this
 #![allow(clippy::print_stderr)] // logs of a failed test
@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
+use vapour_ipc::{control, CoreState, ParkReason, Snapshot};
 use windows_sys::core::BOOL;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessCommandLineInformation,
@@ -59,7 +59,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_CONTEXTMENU, WM_KEYDOWN, WM_KEYUP,
 };
 
-pub const EXE: &str = env!("CARGO_BIN_EXE_fasteam");
+pub const EXE: &str = env!("CARGO_BIN_EXE_vapour");
 pub const LONG: Duration = Duration::from_secs(20);
 
 /// Menu commands of the tray icon.
@@ -89,7 +89,7 @@ fn env() -> &'static Env {
         // Inherited by every process below, for the logs.
         std::env::set_var("LOCALAPPDATA", &folder);
 
-        let desktop_name = format!("fasteam-test-{pid}");
+        let desktop_name = format!("vapour-test-{pid}");
         let desktop = CreateDesktopW(
             wide(&desktop_name).as_ptr(),
             null(),
@@ -340,7 +340,7 @@ impl Mock {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         env();
         let id = format!("h{}n{}", std::process::id(), NEXT.fetch_add(1, SeqCst));
-        let stock = format!("fasteam-fake-{id}.exe");
+        let stock = format!("vapour-fake-{id}.exe");
         Self {
             arg: format!("--mock=id={id},open_ms=0,stock={stock}{extra}"),
             id,
@@ -365,7 +365,7 @@ impl Mock {
 
     /// Where this mock keeps its data.
     pub fn data(&self) -> PathBuf {
-        folder().join("fasteam").join(self.instance())
+        folder().join("vapour").join(self.instance())
     }
 
     pub fn start(&self, args: &[&str]) -> Proc {
@@ -476,7 +476,7 @@ impl Mock {
     // --- Registry ---
 
     fn key(&self) -> String {
-        format!("Software\\fasteam-mock\\{}", self.id)
+        format!("Software\\vapour-mock\\{}", self.id)
     }
 
     pub fn value(&self, name: &str) -> Option<u32> {
@@ -523,7 +523,7 @@ impl Mock {
         }
         let child = Command::new(exe)
             .args(["fake_steam_child", "--exact"])
-            .env("FASTEAM_TEST_FAKE_STEAM", "1")
+            .env("VAPOUR_TEST_FAKE_STEAM", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)

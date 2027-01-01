@@ -1,6 +1,6 @@
 [package]
-name = "fasteam-log"
-description = "Privacy-safe file log for fasteam"
+name = "vapour-log"
+description = "Privacy-safe file log for vapour"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

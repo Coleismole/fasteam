@@ -14,12 +14,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "fasteam (unofficial)"
-      VALUE "FileDescription", "fasteam web view (unofficial)"
+      VALUE "CompanyName", "vapour (unofficial)"
+      VALUE "FileDescription", "vapour web view (unofficial)"
       VALUE "FileVersion", "0.1.0.0"
-      VALUE "InternalName", "fasteam-web"
-      VALUE "OriginalFilename", "fasteam-web.exe"
-      VALUE "ProductName", "fasteam (unofficial)"
+      VALUE "InternalName", "vapour-web"
+      VALUE "OriginalFilename", "vapour-web.exe"
+      VALUE "ProductName", "vapour (unofficial)"
       VALUE "ProductVersion", "0.1.0.0"
     END
   END

@@ -1,4 +1,4 @@
-//! What this copy of fasteam is to Windows: installed or not, started with Windows or not.
+//! What this copy of vapour is to Windows: installed or not, started with Windows or not.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -8,8 +8,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use fasteam_ipc::brand;
-use fasteam_log::{data_dir, log, Code, Count};
+use vapour_ipc::brand;
+use vapour_log::{data_dir, log, Code, Count};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevationType, TokenElevationTypeFull, TOKEN_QUERY,
@@ -32,7 +32,7 @@ const MAX_LINE: usize = 259;
 fn software(instance: Option<&str>) -> String {
     match instance.and_then(|name| name.strip_prefix("mock-")) {
         None => r"Software\Microsoft\Windows\CurrentVersion".to_owned(),
-        Some(id) => format!(r"Software\fasteam-mock\{id}\pc"),
+        Some(id) => format!(r"Software\vapour-mock\{id}\pc"),
     }
 }
 
@@ -190,23 +190,23 @@ mod tests {
 
     #[test]
     fn a_mock_has_its_own_place() {
-        assert_eq!(software(Some("mock-a1")), r"Software\fasteam-mock\a1\pc");
+        assert_eq!(software(Some("mock-a1")), r"Software\vapour-mock\a1\pc");
         assert_eq!(
             run_key(None),
             r"Software\Microsoft\Windows\CurrentVersion\Run"
         );
         let folder = update_folder(Some("mock-a1")).unwrap();
-        assert!(folder.ends_with(r"fasteam\mock-a1\pc\fasteam\update"));
-        assert!(update_folder(None).unwrap().ends_with(r"fasteam\update"));
+        assert!(folder.ends_with(r"vapour\mock-a1\pc\vapour\update"));
+        assert!(update_folder(None).unwrap().ends_with(r"vapour\update"));
     }
 
     #[test]
     fn the_line_for_windows() {
         let line = |exe: &str, instance| start_line(Path::new(exe), instance);
-        let exe = r"C:\a b\fasteam.exe";
-        assert_eq!(line(exe, None).unwrap(), r#""C:\a b\fasteam.exe" --tray"#);
+        let exe = r"C:\a b\vapour.exe";
+        assert_eq!(line(exe, None).unwrap(), r#""C:\a b\vapour.exe" --tray"#);
         let mock = line(exe, Some("mock-a1")).unwrap();
-        assert_eq!(mock, r#""C:\a b\fasteam.exe" --tray --mock=id=a1"#);
+        assert_eq!(mock, r#""C:\a b\vapour.exe" --tray --mock=id=a1"#);
         assert_eq!(program_of(&mock.to_string_lossy()), exe);
         assert_eq!(program_of("x.exe --tray"), "x.exe");
         // Two quotes, a space and `--tray` are 9 characters.

@@ -14,13 +14,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::web::EXE_NAME;
 use common::window::{self, *};
 use common::{close_window, folder, wait_for, wide, Mock, Proc, EXE, LONG, MENU_QUIT, MENU_RESUME};
-use fasteam_core::mock_app_id as app;
-use fasteam_ipc::{
+use testing::{Key, Parts};
+use vapour_core::mock_app_id as app;
+use vapour_ipc::{
     Act, CoreState, Denial, HostMsg, Link, Page, ParkReason, Pc, Release, Stage, Step, UiMsg,
     Update, UpdateAct, UpdateChoice, UpdateState, UpdateWhy, WebState, WELCOME,
 };
-use fasteam_update::Hasher;
-use testing::{Key, Parts};
+use vapour_update::Hasher;
 use windows_sys::Win32::System::Registry::{
     RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
@@ -42,7 +42,7 @@ fn text(version: Release) -> String {
 }
 
 fn setup_name(version: Release) -> String {
-    format!("fasteam-{}-setup.exe", text(version))
+    format!("vapour-{}-setup.exe", text(version))
 }
 
 // --- The setup ---
@@ -93,9 +93,9 @@ impl Rig {
         fs::create_dir_all(&site).unwrap();
         fs::create_dir_all(folder().join("wire")).unwrap();
         let own = std::env::current_exe().unwrap();
-        let exe = dir.join("fasteam.exe");
+        let exe = dir.join("vapour.exe");
         fs::copy(EXE, &exe).unwrap();
-        for name in ["fasteam-ui.exe", EXE_NAME, "fasteam-setup.exe"] {
+        for name in ["vapour-ui.exe", EXE_NAME, "vapour-setup.exe"] {
             fs::copy(&own, dir.join(name)).unwrap();
         }
         fs::write(
@@ -113,13 +113,13 @@ impl Rig {
 
     fn installed(extra: &str) -> Self {
         let rig = Self::new(extra);
-        let key = format!(r"{}\Uninstall\fasteam", rig.pc_key());
+        let key = format!(r"{}\Uninstall\vapour", rig.pc_key());
         write_text(&key, "InstallLocation", rig.dir.to_str().unwrap());
         rig
     }
 
     fn pc_key(&self) -> String {
-        format!(r"Software\fasteam-mock\{}\pc", self.mock.id)
+        format!(r"Software\vapour-mock\{}\pc", self.mock.id)
     }
 
     fn site(&self) -> PathBuf {
@@ -140,7 +140,7 @@ impl Rig {
         let sha: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         let (name, version) = (setup_name(version), text(version));
         let text = format!(
-            "fasteam-update 1\nversion {version}\ndate 2027-02-01\ncommit {}\nfile {name}\n\
+            "vapour-update 1\nversion {version}\ndate 2027-02-01\ncommit {}\nfile {name}\n\
              size {}\nsha256 {sha}\nend\n",
             "0".repeat(40),
             setup.len()
@@ -170,7 +170,7 @@ impl Rig {
 
     /// Where setups are loaded to.
     fn updates(&self) -> PathBuf {
-        self.mock.data().join("pc").join("fasteam").join("update")
+        self.mock.data().join("pc").join("vapour").join("update")
     }
 
     fn is_clean(&self) -> bool {
@@ -202,7 +202,7 @@ impl Rig {
     }
 
     fn write_journal(&self, phase: &str) {
-        let text = format!("fasteam-journal 1\nphase {phase}\nfrom -\n");
+        let text = format!("vapour-journal 1\nphase {phase}\nfrom -\n");
         fs::write(self.dir.join("update.state"), text).unwrap();
     }
 
@@ -844,7 +844,7 @@ fn the_result_is_shown_once() {
     let result = |code: u8| {
         fs::create_dir_all(rig.updates().join("9.0.0")).unwrap();
         fs::write(rig.updates().join("9.0.0").join(setup_name(NEW)), "x").unwrap();
-        let text = format!("fasteam-result 1\ncode {code}\nfrom 0.1.0\nto 9.0.0\nend\n");
+        let text = format!("vapour-result 1\ncode {code}\nfrom 0.1.0\nto 9.0.0\nend\n");
         fs::write(rig.updates().join("result"), text).unwrap();
     };
     // A file that was in use says nothing about the version, so it is offered again.
@@ -1044,9 +1044,9 @@ fn an_interrupted_update_goes_to_the_setup() {
 
     // Nobody can repair it.
     phase("back");
-    fs::remove_file(rig.dir.join("fasteam-setup.exe")).unwrap();
+    fs::remove_file(rig.dir.join("vapour-setup.exe")).unwrap();
     let host = rig.mock.start(&[]);
-    let title = wide("fasteam");
+    let title = wide("vapour");
     let text = wait_for("message", LONG, || {
         let hwnd = unsafe { FindWindowW(wide("#32770").as_ptr(), title.as_ptr()) };
         (!hwnd.is_null()).then_some(hwnd)
@@ -1127,7 +1127,7 @@ fn nothing_of_steam_before_the_consent() {
     }
 }
 
-/// The setup would start us again as a normal fasteam, which shows the user to his friends.
+/// The setup would start us again as a normal vapour, which shows the user to his friends.
 fn a_live_test_does_not_become_a_normal_start() {
     let rig = Rig::new("");
     let refused = |n: usize| {
@@ -1187,27 +1187,27 @@ fn start_with_windows() {
     wait_for("denial", LONG, || {
         (window.denials(Denial::NotNow) == 1).then_some(())
     });
-    assert_eq!(read_text(&key, "fasteam"), None);
+    assert_eq!(read_text(&key, "vapour"), None);
 
-    let entry = format!(r"{}\Uninstall\fasteam", rig.pc_key());
+    let entry = format!(r"{}\Uninstall\vapour", rig.pc_key());
     write_text(&entry, "InstallLocation", rig.dir.to_str().unwrap());
     window.send(&UiMsg::SetAutostart(true));
     wait_pc(true, true);
-    let exe = rig.dir.join("fasteam.exe");
+    let exe = rig.dir.join("vapour.exe");
     let line = format!("\"{}\" --tray --mock=id={}", exe.display(), rig.mock.id);
-    assert_eq!(read_text(&key, "fasteam"), Some(line));
+    assert_eq!(read_text(&key, "vapour"), Some(line));
     window.send(&UiMsg::SetAutostart(false));
     wait_pc(true, false);
-    assert_eq!(read_text(&key, "fasteam"), None);
+    assert_eq!(read_text(&key, "vapour"), None);
 
     // A line that starts something else is not ours.
-    write_text(&key, "fasteam", r"C:\other\fasteam.exe --tray");
+    write_text(&key, "vapour", r"C:\other\vapour.exe --tray");
     window.send(&UiMsg::SetAutostart(false));
     wait_for("log", LONG, || {
         (count(&rig.mock, "host.autostart on=false code=0") == 2).then_some(())
     });
-    let line = read_text(&key, "fasteam");
-    assert_eq!(line.as_deref(), Some(r"C:\other\fasteam.exe --tray"));
+    let line = read_text(&key, "vapour");
+    assert_eq!(line.as_deref(), Some(r"C:\other\vapour.exe --tray"));
     rig.mock.quit();
 }
 
@@ -1215,7 +1215,7 @@ fn start_with_windows() {
 
 /// Only if this names a setup with a payload that was built from the same code. It is not built here,
 /// because that takes minutes.
-const REAL_SETUP: &str = "FASTEAM_TEST_SETUP";
+const REAL_SETUP: &str = "VAPOUR_TEST_SETUP";
 
 fn the_real_setup() {
     let mock = Mock::new("");
@@ -1225,8 +1225,8 @@ fn the_real_setup() {
         let args = [args, &[&id]].concat();
         Proc::start(&setup, &args).exit_code(6 * LONG)
     };
-    let programs = mock.data().join("pc").join("Programs").join("fasteam");
-    let mock = mock.with_exe(programs.join("fasteam.exe"));
+    let programs = mock.data().join("pc").join("Programs").join("vapour");
+    let mock = mock.with_exe(programs.join("vapour.exe"));
     assert_eq!(run(&["--quiet"]), Some(0));
     assert!(mock.window().is_none(), "nothing ran before");
 
@@ -1241,7 +1241,7 @@ fn the_real_setup() {
         let result = mock
             .data()
             .join("pc")
-            .join("fasteam")
+            .join("vapour")
             .join("update")
             .join("result");
         assert!(!result.exists());
@@ -1262,7 +1262,7 @@ fn the_real_setup() {
     mock.wait_state("parked again", |s| s.park == ParkReason::StockSteam);
 
     // The one without payload, from the folder of the programs.
-    let own = programs.join("fasteam-setup.exe");
+    let own = programs.join("vapour-setup.exe");
     let remove = Proc::start(&own, &["--uninstall", "--quiet", &id]);
     assert_eq!(remove.exit_code(6 * LONG), Some(0));
     assert!(mock.window().is_none() && !programs.exists());

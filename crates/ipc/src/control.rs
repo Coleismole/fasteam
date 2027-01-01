@@ -4,15 +4,15 @@
 
 pub fn window_class(instance: Option<&str>) -> String {
     match instance {
-        None => "fasteam.host".to_owned(),
-        Some(name) => format!("fasteam.host.{name}"),
+        None => "vapour.host".to_owned(),
+        Some(name) => format!("vapour.host.{name}"),
     }
 }
 
 pub fn host_mutex(instance: Option<&str>) -> String {
     match instance {
-        None => "Local\\fasteam-host".to_owned(),
-        Some(name) => format!("Local\\fasteam-host-{name}"),
+        None => "Local\\vapour-host".to_owned(),
+        Some(name) => format!("Local\\vapour-host-{name}"),
     }
 }
 
@@ -20,18 +20,18 @@ pub fn host_mutex(instance: Option<&str>) -> String {
 /// `host_mutex`. It tells `--quit` that a free mutex does not mean that nothing runs.
 pub fn successor_event(instance: Option<&str>) -> String {
     match instance {
-        None => "Local\\fasteam-successor".to_owned(),
-        Some(name) => format!("Local\\fasteam-successor-{name}"),
+        None => "Local\\vapour-successor".to_owned(),
+        Some(name) => format!("Local\\vapour-successor-{name}"),
     }
 }
 
 // Window messages, registered with RegisterWindowMessageW.
-pub const MSG_SHOW: &str = "fasteam.show";
-pub const MSG_QUIT: &str = "fasteam.quit";
+pub const MSG_SHOW: &str = "vapour.show";
+pub const MSG_QUIT: &str = "vapour.quit";
 /// From `--quit-for-setup`. As `MSG_QUIT`, but it never forces an end and says nothing to the user.
-pub const MSG_QUIT_FOR_SETUP: &str = "fasteam.quit-for-setup";
+pub const MSG_QUIT_FOR_SETUP: &str = "vapour.quit-for-setup";
 /// Read-only. The WPARAM is one of the `QUERY_` values.
-pub const MSG_QUERY: &str = "fasteam.query";
+pub const MSG_QUERY: &str = "vapour.query";
 
 /// Result: `(fs-main wait returns as u32) << 32 | fs-core wait returns`.
 pub const QUERY_WAKES: usize = 0;
@@ -65,14 +65,14 @@ mod tests {
 
     #[test]
     fn names_match_the_spec() {
-        assert_eq!(window_class(None), "fasteam.host");
-        assert_eq!(window_class(Some("mock-a1")), "fasteam.host.mock-a1");
-        assert_eq!(host_mutex(None), r"Local\fasteam-host");
-        assert_eq!(host_mutex(Some("mock-a1")), r"Local\fasteam-host-mock-a1");
-        assert_eq!(successor_event(None), r"Local\fasteam-successor");
+        assert_eq!(window_class(None), "vapour.host");
+        assert_eq!(window_class(Some("mock-a1")), "vapour.host.mock-a1");
+        assert_eq!(host_mutex(None), r"Local\vapour-host");
+        assert_eq!(host_mutex(Some("mock-a1")), r"Local\vapour-host-mock-a1");
+        assert_eq!(successor_event(None), r"Local\vapour-successor");
         assert_eq!(
             successor_event(Some("mock-a1")),
-            r"Local\fasteam-successor-mock-a1"
+            r"Local\vapour-successor-mock-a1"
         );
     }
 }

@@ -26,7 +26,7 @@ export component Portrait inherits Rectangle {
     }
 }
 
-// What fasteam announces, and the way to change it.
+// What vapour announces, and the way to change it.
 component OwnState inherits VerticalLayout {
     // The control that has the focus: the menu, or one of the buttons from 1 on.
     in-out property <int> inside: -1;
@@ -374,7 +374,7 @@ component SidePanel inherits ScrollView {
         }
         if Friends.can-choose: Text { text: "Your state"; font-weight: 600; }
         if Friends.can-choose: Hint {
-            text: "fasteam announces this each time it signs in, until you change it. Online turns to away after 5 minutes without keyboard or mouse. A phone or browser that is signed in can show another state.";
+            text: "vapour announces this each time it signs in, until you change it. Online turns to away after 5 minutes without keyboard or mouse. A phone or browser that is signed in can show another state.";
         }
     }
 }

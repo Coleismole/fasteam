@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use fasteam_update::PublicKey;
+use vapour_update::PublicKey;
 use windows_sys::Win32::Security::Cryptography::*;
 
 /// The number of points of P-256. r and s must be below it.
@@ -123,7 +123,7 @@ impl Parts {
             curve: b"nistp256".to_vec(),
             point: [&[4][..], &key.public().0].concat(),
             key_tail: vec![],
-            namespace: b"fasteam-update".to_vec(),
+            namespace: b"vapour-update".to_vec(),
             reserved: vec![],
             hash: b"sha512".to_vec(),
             signature_type: b"ecdsa-sha2-nistp256".to_vec(),
@@ -256,7 +256,7 @@ pub struct Folder(pub PathBuf);
 
 impl Folder {
     pub fn new(name: &str) -> Self {
-        let name = format!("fasteam-update-test-{name}-{}", std::process::id());
+        let name = format!("vapour-update-test-{name}-{}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).unwrap();
         Folder(path)

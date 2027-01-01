@@ -1,5 +1,5 @@
 [package]
-name = "fasteam-update"
+name = "vapour-update"
 description = "Checks the signed text that offers a new version"
 version.workspace = true
 edition.workspace = true

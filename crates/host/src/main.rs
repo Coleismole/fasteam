@@ -1,4 +1,4 @@
-//! `fasteam.exe`: tray icon, core thread, and the link to the window process.
+//! `vapour.exe`: tray icon, core thread, and the link to the window process.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod account;
@@ -27,9 +27,9 @@ use std::process::ExitCode;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use fasteam_core::{Mode, Site};
-use fasteam_ipc::{brand, control, CoreState, Snapshot, WELCOME};
-use fasteam_log::{log, Proc};
+use vapour_core::{Mode, Site};
+use vapour_ipc::{brand, control, CoreState, Snapshot, WELCOME};
+use vapour_log::{log, Proc};
 use windows_sys::Win32::Foundation::{HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentThread, OpenProcess, ReleaseMutex, SetThreadDescription,
@@ -51,7 +51,7 @@ pub const PRODUCT: &str = brand::PRODUCT;
 const EXIT_FAILED: u8 = 1;
 const EXIT_BAD_ARGS: u8 = 2;
 const EXIT_STILL_RUNNING: u8 = 3;
-/// The live test was not begun: another fasteam runs, the first page was not accepted yet, or an
+/// The live test was not begun: another vapour runs, the first page was not accepted yet, or an
 /// update is not finished.
 const EXIT_NOT_TESTED: u8 = 4;
 
@@ -66,7 +66,7 @@ const SETUP_LOOK: Duration = Duration::from_millis(100);
 const QUERY_LIMIT_MS: u32 = 500;
 
 fn main() -> ExitCode {
-    fasteam_net::keep_heap_out_of_crash_reports();
+    vapour_net::keep_heap_out_of_crash_reports();
     // Before the core is loaded. Such a variable can give a browser other arguments.
     let environment = spawn::Environment::without("WEBVIEW2_");
     let Ok(args) = Args::parse(std::env::args_os().skip(1)) else {
@@ -76,7 +76,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let instance = args.mode().instance();
-    fasteam_log::init(Proc::Host, instance.as_deref());
+    vapour_log::init(Proc::Host, instance.as_deref());
     unsafe { SetThreadDescription(GetCurrentThread(), wide("fs-main").as_ptr()) };
     if args.repair {
         // A host that runs needs its entry.
@@ -100,7 +100,7 @@ fn main() -> ExitCode {
             Next::Start => {}
             // The setup would start us without the arguments of the test.
             _ if args.is_live_test() => {
-                log!(Warn, "host.stopped", why = fasteam_log::Code("update"));
+                log!(Warn, "host.stopped", why = vapour_log::Code("update"));
                 return EXIT_NOT_TESTED.into();
             }
             Next::Leave => {
@@ -115,7 +115,7 @@ fn main() -> ExitCode {
         Ok(mutex) => mutex,
         #[cfg(feature = "attended")]
         Err(_) if (args.content_test.is_some() || args.social_test.is_some()) && !quits => {
-            let why = fasteam_log::Code("already-running");
+            let why = vapour_log::Code("already-running");
             match args.content_test {
                 Some(_) => log!(Warn, "probe.content.stopped", why = why),
                 None => log!(Warn, "probe.social.stopped", why = why),
@@ -134,7 +134,7 @@ fn main() -> ExitCode {
         parked = args.parked.is_some()
     );
     let journal = folder.as_deref().map(journal::path);
-    let keeper = Keeper::new(fasteam_log::data_dir(instance.as_deref()), journal);
+    let keeper = Keeper::new(vapour_log::data_dir(instance.as_deref()), journal);
     let counts = match args.mode() {
         Mode::Real => true,
         Mode::Mock(spec) => spec.welcome,
@@ -142,11 +142,11 @@ fn main() -> ExitCode {
     let welcome = counts && keeper.now().welcome < WELCOME;
     if welcome && args.is_live_test() {
         // Only the user can accept the first page, in a normal start.
-        log!(Warn, "host.stopped", why = fasteam_log::Code("welcome"));
+        log!(Warn, "host.stopped", why = vapour_log::Code("welcome"));
         return EXIT_NOT_TESTED.into();
     }
     if args.mock.is_none() {
-        fasteam_log::set_app_id(brand::APP_ID);
+        vapour_log::set_app_id(brand::APP_ID);
     }
     match app::run(args, instance, mutex, environment, keeper, welcome) {
         Ok(()) => {
@@ -155,7 +155,7 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             let code = e.raw_os_error().unwrap_or(0) as u32;
-            log!(Error, "host.start_failed", code = fasteam_log::Os(code));
+            log!(Error, "host.start_failed", code = vapour_log::Os(code));
             EXIT_FAILED.into()
         }
     }
@@ -175,7 +175,7 @@ fn recover(args: &Args, instance: Option<&str>, folder: &std::path::Path) -> Exi
         Warn,
         "host.recover",
         started = started.is_ok(),
-        code = fasteam_log::Os(code.unwrap_or(0) as u32)
+        code = vapour_log::Os(code.unwrap_or(0) as u32)
     );
     if started.is_ok() {
         return ExitCode::SUCCESS;

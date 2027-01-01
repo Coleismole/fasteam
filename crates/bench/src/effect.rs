@@ -74,7 +74,7 @@ const SECONDS: u64 = 60;
 pub struct Measured {
     pub phase: Phase,
     pub window: Window,
-    /// Threads of `fasteam.exe`, busiest first. The label is the same in every phase.
+    /// Threads of `vapour.exe`, busiest first. The label is the same in every phase.
     pub host_threads: Vec<(String, f64)>,
 }
 
