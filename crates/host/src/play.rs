@@ -306,6 +306,9 @@ pub struct Machine {
     cloud_dead: bool,
     binaries: bool,
     said: Vec<Said>,
+    /// A live test reads only. Games of others get no entry then: a later build with its gates shut
+    /// could never take it off the list again.
+    pub only_reads: bool,
 }
 
 impl Machine {
@@ -329,6 +332,7 @@ impl Machine {
             cloud_dead: false,
             binaries: false,
             said: Vec::new(),
+            only_reads: false,
         }
     }
 
@@ -700,6 +704,10 @@ impl Machine {
     pub fn end_session(&mut self, now: u64) {
         self.session_ends.get_or_insert(now);
         self.cancel_for(PlayWhy::Cancelled);
+    }
+
+    pub fn has_session_ended(&self) -> bool {
+        self.session_ends.is_some()
     }
 
     /// The core has to go.
@@ -1465,7 +1473,7 @@ impl Machine {
     fn list_if_cloud(&mut self, app: u32, core: &mut dyn PlayCore, keep: &mut dyn Keep) {
         if self.note.get(app).is_none() {
             // Nothing could ever take it off the list again.
-            if !core.watches_saves() {
+            if self.only_reads || !core.watches_saves() {
                 return;
             }
             let kind = if self.cloud_dead {
@@ -1514,7 +1522,7 @@ impl Machine {
             if self.note.get(app).is_some() {
                 let stage = Some(Stage::Started);
                 self.end_unsaved(app, PlayWhy::Foreign, stage, (seen.now, seen.now), keep);
-            } else if !core.watches_saves() {
+            } else if self.only_reads || !core.watches_saves() {
                 // It is on no list, but the user has to hear of it.
                 self.view = View {
                     app,

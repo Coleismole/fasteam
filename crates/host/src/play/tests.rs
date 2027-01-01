@@ -1326,6 +1326,22 @@ fn a_foreign_game_gets_no_order_and_an_entry() {
         desk.tick();
     }
     assert!(desk.step() == RunStep::Idle && desk.entry().is_none());
+
+    // A live test that only reads leaves nothing that a later build could not take away again.
+    let mut desk = Desk::new(6, "foreign_game=1");
+    desk.machine.only_reads = true;
+    desk.until(RunStep::Running);
+    assert!(desk.entry().is_none());
+    for _ in 0..20_000 {
+        if desk.step() == RunStep::Idle {
+            break;
+        }
+        desk.tick();
+    }
+    let view = desk.machine.view();
+    assert!(view.step == RunStep::Idle && view.why == PlayWhy::Foreign);
+    assert!(desk.entry().is_none() && desk.orders().is_empty());
+    desk.is_clean();
 }
 
 #[test]

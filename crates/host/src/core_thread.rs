@@ -163,6 +163,8 @@ pub struct Shared {
     pub play: AtomicU32,
     /// The core ends so that stock Steam can start a game.
     errand: AtomicBool,
+    /// A save did not get into the cloud when it was too late to tell the user.
+    not_told: AtomicBool,
     run: Mutex<RunState>,
     /// The page that `fs-main` has to open, and the one that is open.
     licence: Mutex<Option<LicencePage>>,
@@ -200,6 +202,7 @@ impl Shared {
             downloads: AtomicU32::new(0),
             play: AtomicU32::new(0),
             errand: AtomicBool::new(false),
+            not_told: AtomicBool::new(false),
             run: Mutex::new(RunState::NONE),
             licence: Mutex::new(None),
             licence_open: Mutex::new(None),
@@ -430,6 +433,11 @@ impl Shared {
     }
 
     /// Whether the core ends as for a Quit, although this process goes on parked.
+    /// Whether the next process has to say it.
+    pub fn has_untold_save(&self) -> bool {
+        self.not_told.load(SeqCst)
+    }
+
     pub fn has_errand(&self) -> bool {
         self.errand.load(SeqCst)
     }
@@ -587,6 +595,10 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 mode,
                 revoke_only,
             };
+            #[cfg(feature = "attended")]
+            {
+                thread.games.machine.only_reads = thread.play_script.is_some();
+            }
             thread.run(site, parked.is_some());
             unsafe { SetEvent(shared.finished_event()) };
             thread.post(FINISHED);
@@ -1522,8 +1534,7 @@ impl CoreThread {
         let since = Instant::now();
         if limits == Limits::FORCED {
             // The Windows session ends. The save of a game that has just ended goes first.
-            let now = self.shared.now();
-            self.games.machine.end_session(now);
+            self.session_ends(core.as_mut());
             self.wait_for_run(core.as_mut());
         }
         self.end_run();
@@ -1547,16 +1558,24 @@ impl CoreThread {
     /// Frees the Steam install for stock Steam as soon as no game depends on our core.
     fn hand_over(&mut self, mut core: Box<dyn Core>, end: End) {
         self.begin_stop(end);
-        self.last_sign_out();
+        // With a run it has to wait: it would cut off the game from its exit step.
+        if !self.games.has_run() {
+            self.last_sign_out();
+        }
         self.drop_content();
         self.stop_and_wait(core.as_mut(), Limits::TAKEOVER, None);
         self.end_social(core.as_mut(), false);
         // Without a connection no save could go up.
         self.wait_for_run(core.as_mut());
         self.end_run();
+        self.last_sign_out();
         self.log_off(core.as_mut(), Limits::TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
+            // `wait_for_run` may have used up the command.
+            if self.games.machine.has_session_ended() {
+                break;
+            }
             self.update(|s| s.games = games.try_into().unwrap_or(u16::MAX));
             self.wait(self.idle_ms);
             if self.take(FORCE_QUIT) {

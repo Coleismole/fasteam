@@ -149,6 +149,8 @@ struct App {
     #[cfg(feature = "attended")]
     web_script: Option<WebScript>,
     watchdog: bool,
+    /// It has the long limit of a run.
+    watches_run: bool,
     /// Windows shows a reason if somebody ends the session now.
     blocks_end: bool,
     quit_wanted: bool,
@@ -260,6 +262,7 @@ pub fn run(
         #[cfg(feature = "attended")]
         web_script: None,
         watchdog: false,
+        watches_run: false,
         blocks_end: false,
         quit_wanted: false,
         quit_pending: false,
@@ -287,6 +290,9 @@ pub fn run(
     // The first state may have been posted before there was an app to handle it.
     app.core_changed();
     app.auth_changed();
+    if app.args.not_saved {
+        app.save_not_safe();
+    }
     APP.set(Some(app));
 
     message_loop();
@@ -635,6 +641,7 @@ impl App {
                 } else {
                     // The watchdog takes over from here.
                     self.quit_answered();
+                    self.end_run_watch();
                     self.start_watchdog(match self.shared.end() {
                         Some(End::Quit) => QUIT_LIMIT_MS,
                         _ if self.shared.has_errand() => QUIT_LIMIT_MS,
@@ -657,10 +664,10 @@ impl App {
             log!(Info, "host.foreign_steam");
             self.shared.send(core_thread::TAKEOVER);
             // The core thread may hang, so do not wait for its answer to start the clock.
-            self.start_watchdog(match self.shared.run().clock {
-                RunClock::NoRun => TAKEOVER_LIMIT_MS,
-                _ => RUN_LIMIT_MS,
-            });
+            match self.shared.run().clock {
+                RunClock::NoRun => self.start_watchdog(TAKEOVER_LIMIT_MS),
+                _ => self.watch_run(RUN_LIMIT_MS),
+            }
         }
     }
 
@@ -683,7 +690,8 @@ impl App {
         }
         if self.snapshot.state == CoreState::Stopping {
             match run.clock {
-                RunClock::NoRun if self.snapshot.games == 0 && !self.watchdog => {
+                RunClock::NoRun if self.snapshot.games == 0 => {
+                    self.end_run_watch();
                     self.start_watchdog(TAKEOVER_LIMIT_MS);
                 }
                 RunClock::NoRun => {}
@@ -699,13 +707,26 @@ impl App {
             RunClock::Game => return self.stop_watchdog(),
             RunClock::At(at) => at.saturating_sub(self.shared.now()),
         };
+        self.watch_run(limit.clamp(1, RUN_LIMIT_MS.into()) as u32);
+    }
+
+    fn watch_run(&mut self, limit_ms: u32) {
         self.stop_watchdog();
-        self.start_watchdog(limit.clamp(1, RUN_LIMIT_MS.into()) as u32);
+        self.start_watchdog(limit_ms);
+        self.watches_run = true;
+    }
+
+    /// The run is over, and two live cores side by side get no more time than without one.
+    fn end_run_watch(&mut self) {
+        if self.watches_run {
+            self.stop_watchdog();
+        }
     }
 
     /// Without a name, whatever the user has chosen for notices.
     fn save_not_safe(&mut self) {
         if self.link.is_none() && self.shared.settings().notify != Notify::Off {
+            log!(Info, "play.told");
             self.balloon(TEXT_NOT_SAVED, false);
         }
     }
@@ -1275,6 +1296,7 @@ impl App {
 
     fn stop_watchdog(&mut self) {
         self.watchdog = false;
+        self.watches_run = false;
         unsafe { KillTimer(self.hwnd, TIMER_WATCHDOG) };
     }
 
@@ -1628,6 +1650,10 @@ impl App {
         }
         if !with_ui {
             args.push("--tray".to_owned());
+            // Of a run that the core thread has not ended, nobody has said anything yet.
+            if self.shared.has_untold_save() || self.shared.run().blocks_end {
+                args.push(args::NOT_SAVED.to_owned());
+            }
         }
         match spawn::start_self(&args) {
             Ok(child) => {

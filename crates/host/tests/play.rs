@@ -649,6 +649,105 @@ fn the_windows_session_ends() {
     no_faults(&test.mock);
 }
 
+/// The game ends first, and the end of the session comes before our next look at it.
+fn the_windows_session_ends_after_the_game() {
+    let test = Test::new(",signed_in=1,apps=30,play_ms=3000,sync_ms=100,tick_ms=6000");
+    test.begin(RunStep::Running);
+    std::thread::sleep(Duration::from_millis(3300));
+    assert_eq!(test.orders().len(), 2, "not seen yet");
+    test.mock.post(WM_ENDSESSION, 1);
+    wait_for("end", LONG, || {
+        test.mock.host_log_has("host.session_end").then_some(())
+    });
+    assert_eq!(test.orders(), GOOD);
+    assert!(note(&test.mock).is_empty());
+    no_faults(&test.mock);
+}
+
+/// And a start that is under way does not go on because of that look.
+fn the_windows_session_ends_before_the_start() {
+    let test = Test::new(&format!("{QUICK},tick_ms=6000,sync_ms=3000"));
+    test.begin(RunStep::Cloud);
+    std::thread::sleep(3 * SECOND);
+    test.mock.post(WM_ENDSESSION, 1);
+    wait_for("end", LONG, || {
+        test.mock.host_log_has("host.session_end").then_some(())
+    });
+    assert!(!test.orders().contains(&"start".to_owned()));
+    no_faults(&test.mock);
+}
+
+fn the_windows_session_ends_during_a_takeover() {
+    let test = Test::new(LASTING);
+    test.begin(RunStep::Running);
+    let steam = test.mock.start_fake_steam();
+    publish_steam(&test.mock, &steam);
+    wait_for("takeover", LONG, || {
+        test.mock.host_log_has("core.takeover").then_some(())
+    });
+    std::thread::sleep(2 * SECOND);
+    test.mock.post(WM_ENDSESSION, 1);
+    wait_for("end", LONG, || {
+        test.mock.host_log_has("host.session_end").then_some(())
+    });
+    assert!(test.mock.host_log_has("host.session_end closed=true"));
+    no_faults(&test.mock);
+}
+
+/// The click wakes the thread, and in the same round it finds stock Steam.
+fn a_sign_out_with_a_takeover_waits_for_the_game() {
+    let test = Test::new(",signed_in=1,apps=30,play_ms=9000,sync_ms=100,tick_ms=5000");
+    test.begin(RunStep::Running);
+    let steam = test.mock.start_fake_steam();
+    test.window.send(&UiMsg::SignOut);
+    assert_eq!(test.host.exit_code(3 * LONG), Some(0));
+    assert_eq!(test.orders(), GOOD);
+    assert!(note(&test.mock).is_empty());
+    assert!(
+        !test.mock.data().join("session.bin").exists(),
+        "the sign-out still counts"
+    );
+    no_faults(&test.mock);
+    drop(steam);
+}
+
+/// The icon of the old process is gone before anybody could read its balloon.
+fn a_lost_save_is_told_after_a_takeover() {
+    let test = Test::new(",signed_in=1,apps=30,play_ms=5000,sync_ms=100,up=silent");
+    test.begin(RunStep::Running);
+    test.window.close();
+    let steam = test.mock.start_fake_steam();
+    publish_steam(&test.mock, &steam);
+    assert!(test.host.exit_code(Duration::from_secs(60)).is_some());
+    let parked = test
+        .mock
+        .wait_parked(&test.host, ParkReason::StockSteam, LONG);
+    assert!(parked.command_line().contains("--not-saved"));
+    wait_for("balloon", LONG, || {
+        (count(&test.mock, "play.told") == 1).then_some(())
+    });
+    assert_eq!(note(&test.mock).len(), 1);
+    test.mock.quit();
+}
+
+/// A start that is cancelled leaves no run, so a core that hangs then gets only the short time.
+fn a_takeover_before_the_start_has_the_short_clock() {
+    let test = Test::new(&format!("{QUICK},script=never,hang=log-off"));
+    test.begin(RunStep::Preparing);
+    std::thread::sleep(SECOND);
+    let since = Instant::now();
+    let steam = test.mock.start_fake_steam();
+    publish_steam(&test.mock, &steam);
+    assert!(test.host.exit_code(Duration::from_secs(45)).is_some());
+    let took = since.elapsed().as_secs();
+    assert!((4..12).contains(&took), "{took}");
+    assert!(test.mock.host_log_has("host.watchdog"));
+    assert!(test.orders().is_empty());
+    test.mock
+        .wait_parked(&test.host, ParkReason::StockSteam, LONG);
+    test.mock.quit();
+}
+
 // --- After a crash ---
 
 fn killed_while_the_game_runs() {
@@ -979,6 +1078,12 @@ fn main() {
         quit_while_preparing,
         a_sign_out_keeps_the_list,
         the_windows_session_ends,
+        the_windows_session_ends_after_the_game,
+        the_windows_session_ends_before_the_start,
+        the_windows_session_ends_during_a_takeover,
+        a_sign_out_with_a_takeover_waits_for_the_game,
+        a_lost_save_is_told_after_a_takeover,
+        a_takeover_before_the_start_has_the_short_clock,
         a_damaged_list_stops_every_start,
         a_game_that_somebody_else_has_started,
         downloads_wait_for_a_game,

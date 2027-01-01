@@ -7,6 +7,8 @@ use fasteam_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
 pub const NO_ANNOUNCE: &str = "--no-announce";
+/// For a parked successor: tell the user that a save did not get into the cloud.
+pub const NOT_SAVED: &str = "--not-saved";
 const SOCIAL_TEST: &str = "--social-test";
 const CONTENT_TEST: &str = "--content-test";
 const REVOKE_ONLY: &str = "--revoke-only";
@@ -25,6 +27,8 @@ pub struct Args {
     pub version: bool,
     /// Start without opening the core, and say why.
     pub parked: Option<(ParkReason, u16)>,
+    /// The process before this one could not say any more that a save is only on this PC.
+    pub not_saved: bool,
     pub mock: Option<Mock>,
     /// Never read the library. Only for the live tests with the owner.
     pub no_library: bool,
@@ -139,6 +143,7 @@ impl Args {
                 {
                     out.content_test = Some(ContentTest::from_name(name)?);
                 }
+                None if arg == NOT_SAVED => out.not_saved = true,
                 None if arg == NO_ANNOUNCE => out.no_announce = true,
                 Some((SOCIAL_TEST, name))
                     if cfg!(feature = "attended") && out.social_test.is_none() =>
@@ -232,6 +237,8 @@ mod tests {
         assert!(!all.quit_for_setup && !all.repair);
         let setup = parse(&["--quit-for-setup", "--repair"]).unwrap_or_default();
         assert!(setup.quit_for_setup && setup.repair && !setup.quit);
+        let next = parse(&["--parked=stock-steam:0", "--tray", NOT_SAVED]).unwrap_or_default();
+        assert!(next.not_saved && next.parked.is_some() && !none.not_saved);
     }
 
     #[test]

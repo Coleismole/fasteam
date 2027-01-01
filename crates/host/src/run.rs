@@ -2,6 +2,7 @@
 //! and passes on what comes of it (docs/phase5/SPEC.md, section 8).
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering::SeqCst;
 use std::time::Instant;
 
 use fasteam_auth::Risk;
@@ -269,9 +270,7 @@ impl CoreThread {
             clock,
         };
         let query = machine.query().into();
-        self.shared
-            .play
-            .store(query, std::sync::atomic::Ordering::SeqCst);
+        self.shared.play.store(query, SeqCst);
         let awake = machine.keeps_awake();
         let old = std::mem::replace(&mut *lock(&self.shared.run), state);
         if old != state {
@@ -308,7 +307,11 @@ impl CoreThread {
         };
         let is_open = lock(&self.shared.desk).is_open();
         if told.unsaved.iter().any(is_new) && !is_open {
-            self.post(SAVE_NOT_SAFE);
+            match *lock(&self.shared.end) {
+                // The balloon would go with our icon.
+                Some(_) => self.shared.not_told.store(true, SeqCst),
+                None => self.post(SAVE_NOT_SAFE),
+            }
         }
         self.games.page.is_due = true;
         self.games.is_due = false;
@@ -668,11 +671,27 @@ impl CoreThread {
 
     /// The core is about to end. What is not finished stays in the note.
     pub(super) fn end_run(&mut self) {
+        let old = self.games.unsaved();
         let Games { machine, keep, .. } = &mut self.games;
         machine.core_ends(keep);
         self.games.off = true;
+        let is_new = |one: &UnsavedApp| !old.iter().any(|known| known.app == one.app);
+        if self.games.unsaved().iter().any(is_new) && !lock(&self.shared.desk).is_open() {
+            self.shared.not_told.store(true, SeqCst);
+        }
         self.publish_run(None);
         self.log_run();
+    }
+
+    /// The Windows session ends. The game is asked to end before us, so this step can be the first one
+    /// that sees its end, and there is no other one for the exit step.
+    pub(super) fn session_ends(&mut self, core: &mut dyn Core) {
+        let now = self.shared.now();
+        self.games.machine.end_session(now);
+        // Before the start of the game there is nothing to save, and no new order goes out.
+        if self.games.machine.blocks_session_end() {
+            let _ = self.step(core);
+        }
     }
 
     /// Until the core may log off: after the game, and after its save.
@@ -683,8 +702,7 @@ impl CoreThread {
         }
         loop {
             if self.take(FORCE_QUIT) {
-                let now = self.shared.now();
-                self.games.machine.end_session(now);
+                self.session_ends(core);
             }
             let games = core.games_running().ok();
             let leave = self.games.machine.leave(self.shared.now(), games);

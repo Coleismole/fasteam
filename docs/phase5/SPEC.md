@@ -367,7 +367,7 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 | `Saving` | denied, `Denial::Saving = 4`: "Your save is being copied to the Steam cloud." After 60 s in this state the next Quit from the menu, the window or `--quit` is accepted; the balloon says "Quit again to stop. This save then stays on this PC only." The app stays in the unsaved list, and only with stage 3 can it be tried again. **`--quit-for-setup` is always denied** | the same |
 | an unsaved app, no run | allowed. The window asks first: "One save is only on this PC." | allowed after the same question; 8.5 |
 
-"A run is open" decides, not `NumGamesRunning`: between the end of the game and the upload that number is already 0, and the rule of Phase 1 would quit there. The watchdog of 10 s starts only when the core has begun to end, never in `Saving`. `--quit` and `--quit-for-setup` return 3 when denied; every denial comes within one tick, because both wait only 15 s.
+"A run is open" decides, not `NumGamesRunning`: between the end of the game and the upload that number is already 0, and the rule of Phase 1 would quit there. In `Saving` the window asks before a Quit or a Sign out: "A save is still being copied to the Steam cloud. If that is stopped, it may stay only on this PC." With a damaged list it says that, too. The watchdog of 10 s starts only when the core has begun to end, never in `Saving`. `--quit` and `--quit-for-setup` return 3 when denied; every denial comes within one tick, because both wait only 15 s.
 
 ### 8.3 Takeover and end of session
 
@@ -383,15 +383,17 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 | only a later try (7.6) runs | 5 s |
 | `NumGamesRunning` answers with an error | as in Phase 1: the core closes. No exit step |
 
-- **Watchdog.** Today `fs-main` arms 5 s as soon as the registry names a foreign Steam, and stops them only for `games > 0`. That would end the core in the middle of an upload. New: `fs-main` reads the state of the run first. Run open: 35 s until `fs-core` has answered, none in `Running`, 35 s from the end of the game. No run: 5 s as before.
+- **Watchdog.** Today `fs-main` arms 5 s as soon as the registry names a foreign Steam, and stops them only for `games > 0`. That would end the core in the middle of an upload. New: `fs-main` reads the state of the run first. Run open: 35 s until `fs-core` has answered, none in `Running`, 35 s from the end of the game. No run, or none any more because its start was cancelled: 5 s as before.
+- **A Sign out that comes together with the takeover** counts only after the run. Else it would cut the game off from its exit step.
+- **A save that is not safe at the end of a takeover:** our icon goes at once, and a balloon with it. So with no window open the parked successor gets `--not-saved` and says it once.
 - *Why 30 s, although two cores then live side by side:* that already happens during the whole game. Ending the upload in the middle is the one case whose result we do not know (G-5).
 - **Not known:** whether Valve lets both sign-ins of one account live side by side (L-7 has only seen us log off first), and whether stock Steam syncs the running game by itself in the background, as its window does for unfinished apps [B]. G-7 answers both. If our connection is thrown out, the second to last case applies.
 
-**End of the Windows session.** `ShutdownBlockReasonCreate` with "A game is running" or "Saving to the Steam cloud" while a run is open, and `WM_QUERYENDSESSION` answers no in `Running` and `Saving`; Windows then lets the user decide. This is new: Phase 3 never denies the end of the session. It stays so without a run. `SetProcessShutdownParameters(0x200, 0)`, so that the game is asked before us. At `WM_ENDSESSION`: if the game has ended, `run_close` and at most 4 s; if it still runs, **no exit step**, only the note.
+**End of the Windows session.** `ShutdownBlockReasonCreate` with "A game is running" or "Saving to the Steam cloud" while a run is open, and `WM_QUERYENDSESSION` answers no in `Running` and `Saving`; Windows then lets the user decide. This is new: Phase 3 never denies the end of the session. It stays so without a run. `SetProcessShutdownParameters(0x200, 0)`, so that the game is asked before us. At `WM_ENDSESSION` one more step of the core comes first, as the game has often ended since the last one: if the game has ended, `run_close` and at most 4 s; if it still runs, **no exit step**, only the note.
 
 ### 8.4 Games that fasteam did not start, and crashes
 - A notice "started" for an app without an open run, or `NumGamesRunning` above 0 without one: the state is `Running` with the flag "foreign". Quit, takeover and downloads behave as for our own game.
-- With `PROVEN_READ` shut, such a game gets no entry: no cloud may be asked then, so nothing could take it off the list again. After its end the user is told once, with `Foreign` and without an entry. An entry that is there already goes back to stage 2 when the game starts, whatever its cloud.
+- With `PROVEN_READ` shut, and during R-1, which opens it for one run only, such a game gets no entry: no cloud may be asked then, so nothing could take it off the list again. After its end the user is told once, with `Foreign` and without an entry. An entry that is there already goes back to stage 2 when the game starts, whatever its cloud.
 - After its end **nothing is sent**. *Why not an upload:* the core has no list of the files at the start and skips new ones [B], and the state of the cloud before the game is unknown. If the game has a cloud (`On`), it goes to the unsaved list with `Foreign`: "Not backed up. Start and close it once in Steam."
 - A second start of our own app during `Saving`, for example by a launcher that comes back: the running upload is left alone, no further order, then the same as foreign. `NumGamesRunning` alone is enough for this, if it is too high in two steps in a row.
 - **A game started from its own shortcut:** one made by Steam starts stock Steam, so it is a takeover. An exe that starts by itself finds our core and is foreign. Its save can be older than the cloud, and nothing can stop it. The entry `Foreign` and its assertive message are all we can do.
@@ -405,7 +407,7 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 
 *Why stage 3 comes after and not before the order:* a kill in between would leave a note that says "registered" for files that nobody has registered. State 2 would then look like "saved".
 
-**No app in the list can be started by fasteam,** whatever its reason. **Done in Steam** takes it off the list, after the question: "Did you start and close this game in Steam, and did Steam show the cloud as up to date?" The host takes it off only if `GetLastKnownSyncState` is 2, or the cloud is `Off`; otherwise `CloudFailed`, and it stays.
+**No app in the list can be started by fasteam,** whatever its reason. **Done in Steam** takes it off the list, after the question: "Did you start and close this game in Steam, and did Steam show the cloud as up to date?" For the damaged list (app 0): "Have you checked in Steam that the saves of your last games are in the cloud?" The focus is on Cancel. The host takes it off only if `GetLastKnownSyncState` is 2, or the cloud is `Off`; otherwise `CloudFailed`, and it stays.
 
 ### 8.5 `play.bin`
 `<data_dir>\play.bin`: `FSP1`, version u8 = 1, count u8 (max 32), per entry app u32, stage u8, why u8; count u16 (max 1,024), the apps marked "Always start in Steam". Written like the vault (`play.tmp`, flush, rename), but the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, so that a power cut finds it on the disk. If stage 1 or 2 cannot be written, there is no start (`Disk`).
@@ -519,7 +521,7 @@ pub const CAN_EDIT: u8 = 16;
 |---|---|---|
 | 0x17 | `Play` | app u32, can u8, why u8, cloud u8, always u8, count u8 (max 16), then per option: number u32, text str8 (max 64) |
 | 0x18 | `Run` | app u32, step u8, why u8, code u8, flags u8 (1 foreign, 2 stays: nothing of its saves comes from the cloud or goes there in this step) |
-| 0x19 | `Unsaved` | count u8 (max 33), then per app: app u32, why u8, again u8 (1 = **Try again** is possible). App 0 with `Disk`: there is a `play.bad`. A complete picture |
+| 0x19 | `Unsaved` | count u8 (max 33), then per app: app u32, why u8, flags u8 (1 **Try again** is possible, 2 this build may **Start in Steam**). App 0 with `Disk`: there is a `play.bad`, and no flag. A complete picture |
 | 0x1A S | `LaunchText` | app u32, state u8 (0 unknown, 1 known, 2 too long to edit), length u16 (max 1,024), text |
 | 0x1B | `Licences` | app u32, count u8 (max 10), then: id str8 (max 64), version i32, state u8 (0 open, 1 accepted, 2 only in Steam, 3 its page is open) |
 | 0x1C | `Goals` | app u32, flags u8 (1 first, 2 last, 4 failed), count u8, then: flags u8 (1 achieved, 2 hidden), time u32, name str8 (max 128), text str8 (max 255) |
@@ -687,7 +689,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 - **json:** 100,000 random inputs, cut at each byte, 17 levels, large numbers, double keys.
 - **Privacy:** the earlier test plus a marker launch text, a marker collection name, a marker save path and a marker achievement: in no log, file, command line or environment. `play.bin` holds no marker.
 
-**Logging, never:** app, name, path, option, any text, licence id, number of achievements, DLC, collections or hidden games, times of saves, the reason together with anything that names a game. Events: `play.reach reach`, `play.step step ms`, `play.refused why`, `play.down result state ms`, `play.closed how ms`, `play.up result state ms`, `play.end why code`, `play.lost`, `play.blocked`, `handover.started ms code`, `config.set op ok`, `groups.loaded ok ms`. How long a game ran is not logged.
+**Logging, never:** app, name, path, option, any text, licence id, number of achievements, DLC, collections or hidden games, times of saves, the reason together with anything that names a game. Events: `play.reach reach`, `play.step step ms`, `play.refused why`, `play.down result state ms`, `play.closed how ms`, `play.up result state ms`, `play.end why code`, `play.lost`, `play.told`, `play.blocked`, `handover.started ms code`, `config.set op ok`, `groups.loaded ok ms`. How long a game ran is not logged.
 
 **Lifetime E**, mock with `signed_in=1,apps=2000,play_ms=600000`:
 
