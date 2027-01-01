@@ -298,11 +298,15 @@ impl Pc {
         self.programs().join(name)
     }
 
-    /// Quits and removes the programs. One that is just ending can still hold them for a moment.
+    /// Quits and removes the programs. One that is just ending can still hold them for a moment, and
+    /// one of several starts can have waited for its turn, which comes only now.
     pub fn wipe(&self) {
         self.quit();
         let programs = self.programs();
         wait("an empty folder", || {
+            if self.state().is_some() {
+                self.quit();
+            }
             !programs.exists() || fs::remove_dir_all(&programs).is_ok()
         });
     }
