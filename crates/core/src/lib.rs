@@ -8,9 +8,20 @@ mod builds;
 // These four are not joined to `Core` yet: its trait changes only after Phase 4 is merged.
 #[allow(dead_code)]
 mod cloud;
+// This one and the other parts of section 10 wait for the same.
+#[allow(dead_code)]
+mod config;
 mod content;
+#[allow(dead_code)]
+mod extras;
+#[allow(dead_code)]
+mod goals;
 mod guard;
+#[allow(dead_code)]
+mod json;
 mod library;
+#[allow(dead_code)]
+mod licence;
 mod mock;
 mod mock_apps;
 mod mock_content;
