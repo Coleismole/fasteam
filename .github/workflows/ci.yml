@@ -146,7 +146,11 @@ jobs:
       - name: Static rules
         run: ./target/release/fasteam-bench.exe pe $env:APP\fasteam.exe $env:APP\fasteam-ui.exe $env:APP\fasteam-web.exe $env:APP\fasteam-setup.exe $env:SETUP
       - name: Start on a PC without Steam, as far as the first page
-        run: ./target/release/fasteam-bench.exe no-steam --dir $env:APP
+        run: |
+          cmd /c "target\release\fasteam-bench.exe no-steam --dir ""$env:APP"" 2>&1" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=Without Steam::$($output -join '%0A')" }
+          exit $code
       - name: Benchmark with the mock core
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json
       - name: Must fail, 64 MB more memory
@@ -247,4 +251,9 @@ jobs:
         with:
           name: fasteam-${{ github.sha }}
           path: ${{ runner.temp }}\release
-      - run: ./tools/install-test.ps1 -Folder "$env:RUNNER_TEMP\release"
+      - name: Install, update and uninstall for real
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\install-test.ps1 -Folder "$env:RUNNER_TEMP\release" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=Install test::$(($output | Select-Object -Last 120) -join '%0A')" }
+          exit $code

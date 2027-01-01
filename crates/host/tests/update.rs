@@ -17,7 +17,7 @@ use common::{close_window, folder, wait_for, wide, Mock, Proc, EXE, LONG, MENU_Q
 use fasteam_core::mock_app_id as app;
 use fasteam_ipc::{
     Act, CoreState, Denial, HostMsg, Link, Page, ParkReason, Pc, Release, Stage, Step, UiMsg,
-    Update, UpdateAct, UpdateChoice, UpdateState, UpdateWhy, WELCOME,
+    Update, UpdateAct, UpdateChoice, UpdateState, UpdateWhy, WebState, WELCOME,
 };
 use fasteam_update::Hasher;
 use testing::{Key, Parts};
@@ -175,6 +175,19 @@ impl Rig {
 
     fn is_clean(&self) -> bool {
         fs::read_dir(self.updates()).map_or(true, |mut all| all.next().is_none())
+    }
+
+    /// Only in `Starting` a setup was started. It needs a moment to leave its mark.
+    #[track_caller]
+    fn check_started(&self, state: UpdateState) {
+        match state {
+            UpdateState::Starting => {
+                wait_for("the setup", LONG, || {
+                    self.wire("started").exists().then_some(())
+                });
+            }
+            _ => assert!(!self.wire("started").exists(), "{}", state.code()),
+        }
     }
 
     #[track_caller]
@@ -664,14 +677,11 @@ fn refusals_before_the_loading() {
         id: 0,
     });
     wait_for("payment", LONG, || {
-        act(&window, UpdateAct::Install(NEW));
-        std::thread::sleep(SECOND / 10);
-        // It may still have been too early.
-        act(&window, UpdateAct::Cancel);
-        rig.mock
-            .host_log_has("update.refused why=payment")
-            .then_some(())
+        let is_open =
+            |msg: &HostMsg| matches!(msg, HostMsg::Social(s) if s.web == WebState::Payment);
+        window.messages().iter().any(is_open).then_some(())
     });
+    refused(&window, UpdateWhy::Payment);
     let web = common::web::wait_web(&rig.mock);
     web.order("close");
     wait_for("the end of the payment", LONG, || {
@@ -798,7 +808,7 @@ fn quit_in_every_state() {
         assert_eq!(host.exit_code(LONG), Some(0), "{}", state.code());
         // A setup that was started runs from there.
         assert!(state == UpdateState::Starting || rig.is_clean());
-        assert_eq!(rig.wire("started").exists(), state == UpdateState::Starting);
+        rig.check_started(state);
     }
 }
 
@@ -807,7 +817,7 @@ fn takeover_in_every_state() {
         let (rig, host, _window) = in_state(state);
         let (steam, _parked) = take_over(&rig.mock, &host, state.code());
         assert!(state == UpdateState::Starting || rig.is_clean());
-        assert_eq!(rig.wire("started").exists(), state == UpdateState::Starting);
+        rig.check_started(state);
         drop(steam);
         rig.mock.quit();
     }

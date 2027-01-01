@@ -886,7 +886,9 @@ pub fn no_steam(dir: &Path) -> Result<ParkReason, String> {
         dir,
         mock_spec: None,
         kill_on_close: true, // no Valve code can be loaded here
-        announce: false,
+        // Without a core nothing can be announced. With `--no-announce` the host refuses to start
+        // before its first page was accepted, as for every live test.
+        announce: true,
     })?;
     let parked = wait_for(Duration::from_secs(10), || match host.snapshot() {
         Ok(s) if s.state == CoreState::Starting => None,
