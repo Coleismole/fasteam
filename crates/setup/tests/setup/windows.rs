@@ -161,7 +161,10 @@ pub fn update() {
     assert_eq!(finish(setup), 5);
     assert_eq!(pc.whole(), NEW);
     pc.quit();
-    fs::remove_dir_all(pc.programs()).unwrap();
+    // Windows can hold the file of a program for a moment after its end.
+    wait("the folder is gone", || {
+        fs::remove_dir_all(pc.programs()).is_ok() || !pc.programs().exists()
+    });
 }
 
 pub fn uninstall() {
