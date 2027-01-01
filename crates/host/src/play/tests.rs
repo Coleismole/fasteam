@@ -11,6 +11,7 @@ struct Paper {
     note: Note,
     full: bool,
     bad: bool,
+    spoiled: bool,
     /// The stage of `app` each time something was written.
     stages: Vec<Option<Stage>>,
     app: u32,
@@ -27,12 +28,16 @@ impl Keep for Paper {
     fn write(&mut self, note: &Note) -> bool {
         if !self.full {
             self.note = note.clone();
+            self.spoiled = false;
             let stage = note.get(self.app).map(|entry| entry.stage);
             if self.stages.last() != Some(&stage) {
                 self.stages.push(stage);
             }
         }
         !self.full
+    }
+    fn spoil(&mut self) {
+        self.spoiled = true;
     }
     fn forget_bad(&mut self) -> bool {
         self.bad = false;
@@ -168,16 +173,11 @@ impl Desk {
     /// A kill of the host. Only what is on the disk is left.
     fn kill(&mut self) {
         self.core.restart();
-        self.machine = Machine::new(self.paper.note.clone(), &self.paper);
-    }
-
-    /// A full disk and a crash at the same time are more than a note can survive, if the entry was
-    /// not one that a start had to wait for. `a_sign_out_that_the_disk_does_not_know` has that case.
-    fn die(&mut self) {
-        if self.machine.dirty {
-            self.paper.note = self.machine.note.clone();
+        self.paper.bad |= std::mem::take(&mut self.paper.spoiled);
+        if self.paper.bad {
+            self.paper.note.no_more_tries();
         }
-        self.kill();
+        self.machine = Machine::new(self.paper.note.clone(), &self.paper);
     }
 
     fn is_clean(&self) {
@@ -304,6 +304,12 @@ fn what_stops_a_start_at_once() {
     desk.paper.bad = true;
     desk.kill();
     assert_eq!(desk.start(), PlayWhy::Disk);
+    // Nobody knows which save an uninstall would take.
+    let app = desk.app;
+    assert!(desk.machine.blocks_uninstall(app) && !desk.machine.blocks_work(app));
+    assert_eq!(desk.machine.query(), 4);
+    desk.machine.trouble = Trouble::Closed;
+    assert!(desk.machine.blocks_uninstall(app) && desk.machine.query() == 4);
     let done = desk
         .machine
         .done_in_steam(0, &mut desk.core, &mut desk.paper);
@@ -644,11 +650,19 @@ fn a_sign_out_that_the_disk_does_not_know() {
     assert!(!desk.machine.signed_out(&mut desk.paper));
     desk.kill();
     let app = desk.app;
-    assert!(desk.machine.can_try(app));
-    desk.own_account = false;
+    // The next process does not trust the file.
+    assert!(!desk.machine.can_try(app) && desk.machine.trouble() == Trouble::Bad);
+    desk.paper.full = false;
     let seen = desk.seen(&[]);
     let why = desk.machine.try_again(app, &seen, &mut desk.core);
-    assert_eq!((why, desk.orders().len()), (PlayWhy::Account, 2));
+    assert_eq!((why, desk.orders().len()), (PlayWhy::Failed, 2));
+    // Also not once the user has looked after his games.
+    let done = desk
+        .machine
+        .done_in_steam(0, &mut desk.core, &mut desk.paper);
+    desk.kill();
+    assert!(done == PlayWhy::None && !desk.machine.can_try(app));
+    assert!(desk.machine.trouble() == Trouble::None && desk.entry().is_some());
 }
 
 #[test]
@@ -667,6 +681,97 @@ fn no_try_by_itself_while_the_account_is_not_known() {
     desk.own_account = true;
     desk.tick();
     assert_eq!(desk.orders(), ["1,2", "4,4", "2,0"]);
+}
+
+#[test]
+fn a_number_that_is_many_steps_behind_ends_no_game() {
+    for late in 1..=6 {
+        for sync in [1, 200, 1000] {
+            let keys = format!("late_number={late},sync_ms={sync},play_ms=60000");
+            let mut desk = Desk::new(6, &keys);
+            desk.start();
+            assert_eq!(desk.end(), ENDED, "{keys}");
+            assert!(!desk.core.is_running(desk.app), "{keys}");
+            assert!(desk.core.is_backed_up(desk.app), "{keys}");
+            desk.is_clean();
+        }
+    }
+}
+
+#[test]
+fn a_few_wrong_zeros_end_no_game() {
+    let mut desk = Desk::new(6, "play_ms=60000");
+    desk.start();
+    desk.until(RunStep::Running);
+    for games in [1, 0, 0, 0, 1, 0, 0] {
+        desk.now += 1100;
+        let events = desk.core.step(1100);
+        let mut seen = desk.seen(&events);
+        seen.games = Some(games);
+        desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+        assert_eq!(desk.step(), RunStep::Running);
+    }
+    assert_eq!(desk.end(), ENDED);
+    desk.is_clean();
+}
+
+#[test]
+fn the_exit_step_goes_out_in_the_step_of_the_end() {
+    let mut desk = Desk::new(6, "");
+    desk.start();
+    desk.until(RunStep::Running);
+    while desk.core.is_running(desk.app) {
+        desk.tick();
+    }
+    assert_eq!(desk.orders(), ["1,2", "2,4"]);
+}
+
+#[test]
+fn notices_and_number_that_do_not_agree_cost_only_time() {
+    let played = |keys: &str| {
+        let mut desk = Desk::new(6, &format!("{keys},play_ms=5000"));
+        desk.start();
+        desk.until(RunStep::Starting);
+        while !desk.core.is_running(desk.app) {
+            desk.tick();
+        }
+        while desk.core.is_running(desk.app) {
+            desk.tick();
+        }
+        (desk.now, desk)
+    };
+    // The end is not reported, or the start is not, or the number has never shown the game.
+    for (keys, wait) in [
+        ("lose=notice", LAG),
+        ("launch=no-notice", LAG),
+        ("late_number=100", NEVER_SHOWN),
+    ] {
+        let (ended, mut desk) = played(keys);
+        desk.until(RunStep::Saving);
+        assert!(desk.now - ended <= wait + 1100, "{keys}");
+        assert_eq!(desk.orders(), ["1,2", "2,4"], "{keys}");
+        desk.core.change(|spec| spec.late_number = 0);
+        assert_eq!(desk.end(), ENDED, "{keys}");
+        desk.is_clean();
+    }
+}
+
+#[test]
+fn a_start_that_nothing_else_confirms_gets_no_exit_step() {
+    // The number is of no use, and the game still runs.
+    let mut desk = Desk::new(6, "late_number=100,play_ms=60000");
+    desk.start();
+    while desk.machine.is_open() {
+        desk.now += u64::from(desk.machine.tick_ms());
+        let events = desk.core.step(desk.machine.tick_ms());
+        let mut seen = desk.seen(&events);
+        seen.games = Some(0);
+        desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+    }
+    assert!(desk.core.is_running(desk.app));
+    assert_eq!(desk.orders(), ["1,2"]);
+    assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Crashed)));
+    desk.is_clean();
 }
 
 #[test]
@@ -709,6 +814,196 @@ fn the_late_end_of_an_earlier_run_does_not_end_the_next_one() {
     assert_eq!(desk.end(), ENDED);
     assert!(desk.core.is_backed_up(app));
     desk.is_clean();
+}
+
+#[test]
+fn the_late_end_after_the_start_of_the_next_one_does_not_end_it() {
+    for late in [0, 1, 3] {
+        let keys = format!("late_number={late},sync_ms=1,play_ms=60000");
+        let mut desk = Desk::new(6, &keys);
+        desk.start();
+        desk.until(RunStep::Starting);
+        let app = desk.app;
+        let mut told = false;
+        while !told {
+            desk.now += 250;
+            let mut events = desk.core.step(250);
+            told = !events.is_empty();
+            if told {
+                events.push(PlayEvent::Game { app, ended: true });
+            }
+            let seen = desk.seen(&events);
+            desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+        }
+        assert_eq!(desk.end(), ENDED, "{late}");
+        assert!(desk.core.is_backed_up(app) && !desk.core.is_running(app));
+        desk.is_clean();
+    }
+}
+
+#[test]
+fn an_exit_step_that_has_found_nothing_leaves_the_save_on_the_list() {
+    let mut desk = Desk::new(6, "deaf_look=1");
+    desk.start();
+    desk.until(RunStep::Running);
+    desk.core.set_online(false);
+    assert_eq!(desk.end(), unsaved(PlayWhy::Offline));
+    assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Offline)));
+    desk.core.set_online(true);
+    for _ in 0..4000 {
+        desk.tick();
+    }
+    assert!(desk.core.is_only_here(desk.app) && desk.entry().is_some());
+    assert_eq!(desk.orders(), ["1,2", "4,4"]);
+
+    // Another process cannot know it either.
+    desk.machine
+        .note
+        .set(desk.app, Stage::Closed, PlayWhy::Offline);
+    desk.paper.note = desk.machine.note.clone();
+    desk.kill();
+    let (app, seen) = (desk.app, desk.seen(&[]));
+    let why = desk.machine.try_again(app, &seen, &mut desk.core);
+    assert_eq!(why, PlayWhy::CloudFailed);
+    assert!(desk.machine.note().get(app).is_some());
+}
+
+#[test]
+fn a_full_disk_and_a_kill_do_not_hide_a_save() {
+    let mut desk = Desk::new(6, "");
+    desk.paper.full = true;
+    desk.core.start_past_us(desk.app);
+    for _ in 0..10 {
+        desk.tick();
+    }
+    assert!(desk.entry().is_some() && desk.paper.spoiled);
+    desk.kill();
+    assert!(desk.core.is_only_here(desk.app) && desk.entry().is_none());
+    assert_eq!(desk.machine.trouble(), Trouble::Bad);
+    assert_eq!((desk.start(), desk.machine.query()), (PlayWhy::Disk, 4));
+
+    // With room again, the file is right again.
+    let mut desk = Desk::new(6, "");
+    desk.paper.full = true;
+    desk.core.start_past_us(desk.app);
+    desk.tick();
+    desk.paper.full = false;
+    desk.tick();
+    desk.kill();
+    assert!(desk.machine.trouble() == Trouble::None && desk.entry().is_some());
+
+    // An entry that is only too careful is no reason.
+    let mut desk = Desk::new(6, "");
+    desk.start();
+    desk.until(RunStep::Running);
+    desk.paper.full = true;
+    assert_eq!(desk.end(), ENDED);
+    assert!(desk.machine.dirty && !desk.paper.spoiled);
+}
+
+#[test]
+fn a_game_that_only_the_number_shows_during_a_later_try() {
+    let mut desk = Desk::new(6, "up=fail");
+    desk.play();
+    desk.core.change(|spec| {
+        (spec.up, spec.launch) = ("ok", "no-notice");
+        (spec.sync_ms, spec.play_ms) = (3000, 4000);
+    });
+    while desk.orders().len() < 3 {
+        desk.tick();
+    }
+    desk.core.start_past_us(desk.app);
+    for _ in 0..40 {
+        desk.tick();
+    }
+    assert!(desk.core.is_only_here(desk.app));
+    assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Foreign)));
+    desk.is_clean();
+}
+
+#[test]
+fn saves_that_have_another_place_at_the_end_get_no_order() {
+    let mut desk = Desk::new(6, "");
+    desk.start();
+    desk.until(RunStep::Running);
+    desk.core.move_saves();
+    assert_eq!(desk.end(), unsaved(PlayWhy::Folder));
+    assert_eq!(desk.orders(), ["1,2"]);
+    desk.is_clean();
+}
+
+#[test]
+fn a_sync_notice_that_we_cannot_read_makes_no_save_safe() {
+    for retry in [false, true] {
+        let mut desk = Desk::new(6, if retry { "up=fail" } else { "sync_ms=2000" });
+        desk.start();
+        if retry {
+            desk.end();
+            desk.core
+                .change(|spec| (spec.up, spec.sync_ms) = ("ok", 2000));
+            while desk.machine.retry.is_none() {
+                desk.tick();
+            }
+        } else {
+            desk.until(RunStep::Saving);
+        }
+        desk.now += 250;
+        let mut events = desk.core.step(250);
+        events.push(PlayEvent::Strange { cloud: true });
+        let seen = desk.seen(&events);
+        desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+        for _ in 0..20 {
+            desk.tick();
+        }
+        assert_eq!(desk.entry().map(|entry| entry.1), Some(PlayWhy::Crashed));
+        assert!(!desk.machine.can_try(desk.app));
+    }
+}
+
+#[test]
+fn our_result_can_come_one_step_after_that_of_an_earlier_job() {
+    for retry in [false, true] {
+        let mut desk = Desk::new(6, if retry { "up=fail" } else { "" });
+        desk.start();
+        if retry {
+            desk.end();
+            desk.core.change(|spec| spec.up = "ok");
+            while desk.machine.retry.is_none() {
+                desk.tick();
+            }
+        } else {
+            desk.until(RunStep::Saving);
+        }
+        let app = desk.app;
+        let mut results = vec![1, 2].into_iter();
+        while desk.machine.is_open() || desk.machine.retry.is_some() {
+            desk.now += 250;
+            let mut events = desk.core.step(250);
+            events.clear();
+            if !desk.core.saved(app).unwrap().busy {
+                events.extend(results.next().map(|result| PlayEvent::Synced {
+                    app,
+                    up: true,
+                    result,
+                }));
+            }
+            let seen = desk.seen(&events);
+            desk.machine.tick(&seen, &mut desk.core, &mut desk.paper);
+        }
+        let why = desk.entry().map(|entry| entry.1);
+        assert_eq!(why, Some(PlayWhy::CloudFailed), "{retry}");
+    }
+}
+
+#[test]
+fn a_game_past_us_lowers_an_old_entry_at_its_start() {
+    let mut desk = Desk::new(22, "");
+    let app = desk.app;
+    desk.machine.note.set(app, Stage::Closed, PlayWhy::Offline);
+    desk.core.start_past_us(app);
+    desk.tick();
+    assert_eq!(desk.step(), RunStep::Running);
+    assert_eq!(desk.entry(), Some((Stage::Started, PlayWhy::Foreign)));
 }
 
 #[test]
@@ -1052,6 +1347,10 @@ fn with_the_gates_shut_only_an_old_entry_changes() {
         }
         let new = old.map(|_| (Stage::Started, PlayWhy::Foreign));
         assert_eq!(desk.entry(), new);
+        // The user hears of it in both cases.
+        let view = desk.machine.view();
+        assert!(view.app == app && view.why == PlayWhy::Foreign);
+        assert_eq!(view.foreign, old.is_none());
     }
 }
 
@@ -1206,8 +1505,9 @@ fn random_spec(dice: &mut Dice, spec: &mut PlaySpec) {
     spec.own_sync = [0, 0, 0, 900, 700_000][dice.roll(5) as usize];
     spec.other_sync = [0, 0, 0, 900][dice.roll(4) as usize];
     spec.start_ms = [100, 100, 700, 5000][dice.roll(4) as usize];
+    spec.deaf_look = dice.roll(4) == 0;
     // With neither a notice nor the right number nobody can know that a game runs.
-    if spec.late_number && spec.launch == "no-notice" {
+    if spec.late_number > 0 && spec.launch == "no-notice" {
         spec.launch = "ok";
     }
     spec.processes = 1 + dice.roll(2) as u32;
@@ -1251,7 +1551,7 @@ fn check_orders(desk: &Desk, before: usize, stage: Option<Stage>, seed: u64) {
 fn one_life(seed: u64) -> (usize, usize) {
     let mut dice = Dice(seed);
     let mut desk = Desk::new([6, 6, 6, 22, 21][dice.roll(5) as usize], "");
-    let late_number = dice.roll(3) == 0;
+    let late_number = [0, 0, 1, 2, 4, 6][dice.roll(6) as usize];
     desk.core.change(|spec| spec.late_number = late_number);
     let mut last = Vec::new();
     // Whether the machine goes on after a takeover does not matter to the cloud: the core is gone.
@@ -1274,14 +1574,14 @@ fn one_life(seed: u64) -> (usize, usize) {
                 desk.core.change(|spec| random_spec(&mut roll, spec));
             }
             9 if dice.roll(3) == 0 => {
-                desk.die();
+                desk.kill();
                 desk.own_account = true;
                 leaving = false;
             }
             10 => {
                 if desk.machine.quit(desk.now, dice.roll(2) == 0).is_ok() && dice.roll(2) == 0 {
                     desk.machine.core_ends(&mut desk.paper);
-                    desk.die();
+                    desk.kill();
                     leaving = false;
                 }
             }
@@ -1336,6 +1636,14 @@ fn one_life(seed: u64) -> (usize, usize) {
                 desk.own_account = dice.roll(2) == 0;
             }
             21 => desk.own_account = true,
+            // The list was lost, and he has looked after all of them.
+            22 if desk.machine.trouble() == Trouble::Bad
+                && !desk.core.is_running(desk.app)
+                && !desk.core.is_only_here(desk.app) =>
+            {
+                desk.machine
+                    .done_in_steam(0, &mut desk.core, &mut desk.paper);
+            }
             _ => {}
         }
         check_orders(&desk, before, stage, seed);
@@ -1352,7 +1660,7 @@ fn one_life(seed: u64) -> (usize, usize) {
                 let games = Some(desk.core.games_running());
                 if desk.machine.leave(desk.now, games) == Leave::Now {
                     desk.machine.core_ends(&mut desk.paper);
-                    desk.die();
+                    desk.kill();
                     leaving = false;
                 }
             }
@@ -1365,7 +1673,9 @@ fn one_life(seed: u64) -> (usize, usize) {
         );
         // A save that is only on this PC is on the list, unless something still happens to it.
         let settled = !desk.machine.is_open() && !desk.core.is_running(desk.app);
-        if settled && desk.app == mock_app_id(6) && desk.machine.note().get(desk.app).is_none() {
+        let listed =
+            desk.machine.note().get(desk.app).is_some() || desk.machine.trouble() == Trouble::Bad;
+        if settled && desk.app == mock_app_id(6) && !listed {
             assert!(
                 !desk.core.is_only_here(desk.app),
                 "seed {seed}: a save that nobody knows of {last:?} {:?}",
@@ -1377,7 +1687,7 @@ fn one_life(seed: u64) -> (usize, usize) {
             let kept = desk.paper.note.get(desk.app);
             let kept = kept.map(|kept| kept.stage);
             assert!(
-                desk.paper.full || kept <= Some(entry.stage) && kept.is_some(),
+                desk.paper.spoiled || desk.paper.bad || kept <= Some(entry.stage) && kept.is_some(),
                 "seed {seed}"
             );
         }
@@ -1399,6 +1709,6 @@ fn no_save_is_lost_in_ten_thousand_lives() {
         let parts = threads.into_iter().map(|thread| thread.join().unwrap());
         parts.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
     });
-    // Lives in which nothing happens would prove nothing.
-    assert!(sums.0 > 20_000 && sums.1 > 50_000, "{sums:?}");
+    // Lives in which nothing happens would prove nothing. Some lose their list and start no more.
+    assert!(sums.0 > 20_000 && sums.1 > 40_000, "{sums:?}");
 }

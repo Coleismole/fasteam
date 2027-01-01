@@ -38,8 +38,10 @@ pub struct PlaySpec {
     pub other_sync: u32,
     /// From `LaunchApp` to the start of the game.
     pub start_ms: u32,
-    /// The number of games is that of the step before, so it comes after the notices.
-    pub late_number: bool,
+    /// How many steps the number of games is behind the notices.
+    pub late_number: u32,
+    /// An exit step without an upload finds no new files.
+    pub deaf_look: bool,
     pub processes: u32,
     /// The cloud gets a newer file from another PC after each game.
     pub elsewhere: bool,
@@ -87,7 +89,8 @@ impl Default for PlaySpec {
             own_sync: 0,
             other_sync: 0,
             start_ms: 100,
-            late_number: false,
+            late_number: 0,
+            deaf_look: false,
             processes: 1,
             elsewhere: false,
             accounts: 1,
@@ -115,7 +118,8 @@ impl PlaySpec {
             "own_sync" => self.own_sync = number(86_400_000)?,
             "other_sync" => self.other_sync = number(86_400_000)?,
             "start_ms" => self.start_ms = number(86_400_000)?,
-            "late_number" => self.late_number = number(1)? == 1,
+            "late_number" => self.late_number = number(100)?,
+            "deaf_look" => self.deaf_look = number(1)? == 1,
             "processes" => self.processes = number(2)?.max(1),
             "accounts" => self.accounts = number(9)?,
             "elsewhere" => self.elsewhere = number(1)? == 1,
@@ -173,11 +177,6 @@ struct Saves {
     folder: bool,
     /// Another number is another folder at the same place.
     install: Option<u8>,
-    /// The step in which the game has ended, or the last sync, whichever was later. `None` if the
-    /// host cannot know that a game has run.
-    over: Option<u64>,
-    /// There was a notice of that end.
-    told: bool,
 }
 
 impl Saves {
@@ -194,8 +193,6 @@ impl Saves {
             ready: false,
             folder: true,
             install: Some(1),
-            over: None,
-            told: false,
         }
     }
 }
@@ -219,20 +216,17 @@ struct Game {
     processes: u32,
     /// The core that has started it is gone.
     hidden: bool,
-    /// It was still there at the end of a step.
-    seen: bool,
 }
 
 struct State {
     spec: PlaySpec,
     now: u64,
-    step: u64,
     online: bool,
     events: Vec<PlayEvent>,
     jobs: VecDeque<Job>,
     games: Vec<Game>,
-    /// How many of them ran at the end of the step before.
-    before: u32,
+    /// How many of them ran at the end of each step before, the last one first.
+    before: VecDeque<u32>,
     apps: HashMap<u32, Saves>,
     /// App, error and time of the answers to `launch`.
     results: Vec<(u32, i32, u64)>,
@@ -243,6 +237,8 @@ struct State {
     /// The next call that returns more than a number fails.
     broken: bool,
     no_more_orders: bool,
+    /// The user has given the folder for saved games another place.
+    moved: bool,
     journal: Vec<String>,
     faults: Vec<&'static str>,
 }
@@ -314,17 +310,14 @@ impl State {
     }
 
     fn pass(&mut self, ms: u64) {
-        self.step += 1;
-        self.before = self.count();
+        self.before.push_front(self.count());
+        self.before.truncate(100);
         let end = self.now + ms;
         while let Some(at) = self.next().filter(|at| *at <= end) {
             self.now = at;
             self.happen();
         }
         self.now = end;
-        for game in self.games.iter_mut().filter(|game| game.running) {
-            game.seen = true;
-        }
     }
 
     fn happen(&mut self) {
@@ -354,7 +347,6 @@ impl State {
             notices: self.spec.launch != "no-notice",
             processes: self.spec.processes,
             hidden: false,
-            seen: false,
         });
     }
 
@@ -372,12 +364,6 @@ impl State {
             if game.processes == 2 && !game.second[0] {
                 game.second[0] = true;
                 events.push(false);
-            }
-        }
-        if events.first() == Some(&false) {
-            // From now on the number of games no longer says that an earlier one has ended.
-            for saves in self.apps.values_mut().filter(|saves| !saves.told) {
-                saves.over = None;
             }
         }
         if game.running && !game.saved && now >= half {
@@ -413,26 +399,18 @@ impl State {
             saves.here.insert(format!("new{new}"), new);
         }
         if end {
-            let running = |all: bool| {
-                let games = self.games.iter().filter(|game| game.running);
-                games.filter(|game| all || game.app == app).count()
-            };
-            // With a notice, or because no game is left.
-            let told = notices && self.spec.lose != "notice" && running(false) == 1;
-            let known = told || running(true) == 1 && (notices || self.games[n].seen);
-            self.end_game(app, known, told);
+            self.end_game(app);
         }
     }
 
-    fn end_game(&mut self, app: u32, known: bool, told: bool) {
-        let (step, now) = (self.step, self.now);
+    fn end_game(&mut self, app: u32) {
+        let now = self.now;
         let lose = self.spec.lose;
         let elsewhere = self.spec.elsewhere.then(|| {
             let old = self.saves(app).there.get("slot2").copied().unwrap_or(0);
             self.new_content(old)
         });
         let saves = self.saves(app);
-        (saves.over, saves.told) = (known.then_some(step), told);
         saves.ready = false;
         if let Some(newer) = elsewhere {
             for files in [&mut saves.there, &mut saves.ever] {
@@ -475,10 +453,6 @@ impl State {
                 Some(ends) if ends <= now => {
                     self.jobs.pop_front();
                     self.end_job(app, order);
-                    // Every exit step had to wait for it.
-                    for saves in self.apps.values_mut() {
-                        saves.over = saves.over.map(|_| self.step);
-                    }
                 }
                 Some(_) => break,
             }
@@ -487,6 +461,7 @@ impl State {
 
     /// The steps on this PC come before the network.
     fn begin_job(&mut self, app: u32, order: Option<Order>) {
+        let deaf = self.spec.deaf_look;
         let saves = self.saves(app);
         match order {
             Some(Order::Down | Order::Note) => {
@@ -507,6 +482,9 @@ impl State {
                 let Some(record) = saves.record.take() else {
                     return;
                 };
+                if deaf && order == Some(Order::Look) {
+                    return;
+                }
                 for name in record.keys().filter(|name| !saves.here.contains_key(*name)) {
                     saves.changed.insert(name.clone(), None);
                 }
@@ -641,10 +619,7 @@ impl State {
         if self.syncing(0) {
             self.fault("an order behind another one");
         }
-        // One step for a notice that did not come, and one for a number that is late.
-        let last = self
-            .step
-            .saturating_sub(1 + u64::from(self.spec.late_number));
+        let moved = self.moved;
         let saves = self.saves(app);
         let mut faults = Vec::new();
         match order {
@@ -655,7 +630,7 @@ impl State {
                 match &saves.record {
                     None => faults.push("an exit step without a record"),
                     Some(record) => {
-                        if !record.is_empty() && (saves.here.is_empty() || !saves.folder) {
+                        if !record.is_empty() && (saves.here.is_empty() || !saves.folder || moved) {
                             faults.push("an exit step with a missing folder");
                         }
                     }
@@ -663,14 +638,8 @@ impl State {
                 if saves.install != Some(1) {
                     faults.push("an exit step without the install folder");
                 }
-                if saves.over.is_some_and(|over| over < last) {
-                    faults.push("an exit step that is late");
-                }
             }
             _ => {}
-        }
-        if matches!(order, Order::Down | Order::Note) {
-            saves.over = None;
         }
         for fault in faults {
             self.fault(fault);
@@ -701,7 +670,6 @@ impl State {
             self.fault("a second game");
         }
         let saves = self.saves(app);
-        saves.over = None;
         if has_cloud(n) && (!saves.ready || saves.record.is_none()) {
             self.fault("a start without a good download");
         }
@@ -878,9 +846,9 @@ impl Known for Model {
     }
     fn games(&self) -> Option<u32> {
         let state = self.state();
-        Some(match state.spec.late_number {
-            true => state.before,
-            false => state.count(),
+        Some(match state.spec.late_number as usize {
+            0 => state.count(),
+            late => state.before.get(late - 1).copied().unwrap_or(0),
         })
     }
     fn text(&self, app: u32, key: &CStr) -> Result<String, CoreError> {
@@ -961,7 +929,8 @@ impl Disk for Model {
         Some(1_600_000_000)
     }
     fn known(&self, _root: Root) -> Option<PathBuf> {
-        Some(SAVES.into())
+        let moved = self.state().moved;
+        Some(if moved { "M:\\moved" } else { SAVES }.into())
     }
 }
 
@@ -984,12 +953,11 @@ impl MockPlay {
             model: Model(RefCell::new(State {
                 spec,
                 now: 0,
-                step: 0,
                 online: true,
                 events: Vec::new(),
                 jobs: VecDeque::new(),
                 games: Vec::new(),
-                before: 0,
+                before: VecDeque::new(),
                 apps: HashMap::new(),
                 results: Vec::new(),
                 script: None,
@@ -998,6 +966,7 @@ impl MockPlay {
                 foreign_at,
                 broken: false,
                 no_more_orders: false,
+                moved: false,
                 journal: Vec::new(),
                 faults: Vec::new(),
             })),
@@ -1048,6 +1017,11 @@ impl MockPlay {
         self.model.state().broken = true;
     }
 
+    /// The core looks at another place for the saves from now on. The old one stays as it is.
+    pub fn move_saves(&mut self) {
+        self.model.state().moved = true;
+    }
+
     /// What the shipped program has until the live tests have passed.
     pub fn shut_gates(&mut self) {
         self.play = Play::with(Gates {
@@ -1065,7 +1039,7 @@ impl MockPlay {
         state.events.clear();
         state.results.clear();
         state.script = None;
-        state.before = 0;
+        state.before.clear();
         (state.broken, state.no_more_orders) = (false, false);
         let State { games, apps, .. } = &mut *state;
         games.retain(|game| game.running);
@@ -1235,7 +1209,8 @@ mod tests {
             ("own_sync", "5"),
             ("other_sync", "5"),
             ("start_ms", "5"),
-            ("late_number", "1"),
+            ("late_number", "6"),
+            ("deaf_look", "1"),
             ("processes", "2"),
             ("accounts", "0"),
             ("elsewhere", "1"),

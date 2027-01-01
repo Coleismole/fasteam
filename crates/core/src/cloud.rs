@@ -162,6 +162,8 @@ pub struct Saved {
     pub any: bool,
     /// Valve's number.
     pub state: i32,
+    /// The core has found new files since the last run of this game.
+    pub found: bool,
 }
 
 impl Saved {
@@ -364,6 +366,15 @@ impl Places {
                     Some(Look::Missing) => !save.was_there,
                     None => false,
                 })
+    }
+
+    /// Are they at the same places?
+    pub fn same_as(&self, other: &Self) -> bool {
+        let folders = |places: &Self| -> Vec<PathBuf> {
+            let saves = places.saves.iter();
+            saves.map(|save| save.folder.clone()).collect()
+        };
+        self.install == other.install && folders(self) == folders(other)
     }
 
     /// For a try in a process that has not seen the game: then every folder must hold something.
@@ -676,7 +687,12 @@ mod tests {
     fn a_save_is_safe_only_if_everything_says_so() {
         for state in -1..10 {
             for (busy, any) in [(false, false), (false, true), (true, true)] {
-                let saved = Saved { busy, any, state };
+                let saved = Saved {
+                    busy,
+                    any,
+                    state,
+                    found: false,
+                };
                 for result in [None, Some(0), Some(1), Some(2), Some(60), Some(108)] {
                     let good = result == Some(1) && !any && state == 2;
                     let judged = saved.judge(result);

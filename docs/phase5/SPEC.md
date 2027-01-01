@@ -265,7 +265,7 @@ Which of these folders exist, and which of them hold at least one file, is noted
 Flag 1, "ignore what another PC has not finished", and flag 8 are never sent. An order goes out only while no game runs, except that the exit step of our run does not wait for a **different** game that somebody started meanwhile.
 
 ### 7.3 Before the start
-`Good` needs all of: our order was accepted; `Synced { up: false, result: 1 }` for this app **after** our order; `IsAppSyncInProgress(app)` is 0; `GetRemoteStorageSyncState(app)` is 2 (same) or 5 (this PC has newer files). For `Off`, only `IsAppSyncInProgress(app)` = 0 counts [G-1 shows whether a callback comes].
+`Good` needs all of: our order was accepted; `Synced { up: false, result: 1 }` for this app **after** our order; `IsAppSyncInProgress(app)` is 0; `GetRemoteStorageSyncState(app)` is 2 (same) or 5 (this PC has newer files). It has to hold in **two steps in a row**, because the result of an earlier job can come first. For `Off`, only `IsAppSyncInProgress(app)` = 0 counts [G-1 shows whether a callback comes].
 
 | Outcome | Answer | What the window offers |
 |---|---|---|
@@ -279,30 +279,41 @@ Flag 1, "ignore what another PC has not finished", and flag 8 are never sent. An
 In each of these cases the run is closed as in 7.4: as long as a record is open, the core skips the launch step of every later start [B]. After 120 s, or after a Cancel, the download can still be running. Then `run_close` waits for its end. The window says "Stopping", and no other start is possible.
 
 ### 7.4 After the end, or after a cancel
-`run_close` runs **in the same step** in which the notice "ended" for this app was taken out, before brake, chat and downloads.
+`run_close` runs **in the step** in which the run is known to be over, before brake, chat and downloads. If notice and number agree, that is the step of the end.
 
-- **More than one process:** the notices "started" and "ended" of this app are counted. The run ends when they are equal. An "ended" without its "started" is late news of an earlier run and does not count. If `NumGamesRunning` is 0 in two steps in a row after the game was seen, that counts as the end too: a lost notice must not lose a save. Zeros from before that say nothing, and a game of somebody else is not ours. An error of `NumGamesRunning` is never an end.
+- **More than one process:** the notices "started" and "ended" of this app are counted. An "ended" without its "started" is late news of an earlier run and does not count. **Notices and `NumGamesRunning` have to agree**, because nobody knows how far the number is behind [G-1], and an exit step for a game that runs can lose its save:
+
+  | Notices | The number has counted our game | The run is over |
+  |---|---|---|
+  | equal | yes | as soon as the number says that no game but foreign ones runs |
+  | the game runs | yes | after 10 s with 0 and no break: a lost notice must not lose a save |
+  | equal | never | after 30 s without our game and no break |
+  | the game runs | never | after 30 s with 0 it is dropped **without an order**, unsaved with `Crashed`. Nothing says whether it still runs |
+
+  A new "started" for the app begins the time again. If the number answers with an error, only the notices count; an error alone is never an end. For 10 s after the end of a foreign game the number does not show ours. *Price:* in the odd cases the upload starts later. That costs no save, as the folders are checked directly before the order.
+
 - **A sync of any app still runs**, `IsAppSyncInProgress(0)` (the download of a cancelled start, or one that the core made by itself after a sleep): `Closed::Wait`, and `run_close` again in the next step. *Why not at once:* the core does one job at a time, so a second order is queued [B], also behind another app, so its search for files would come long after our check of the folders. After 10 minutes the run is dropped without an order, and the app is unsaved with `CloudFailed`.
 
 Directly before the order:
 1. The install folder is there, and it is the same one (volume and file id as at the start).
 2. Every save folder that was noted (7.1) is still there, and every one that held a file still holds one.
 3. Neither the app nor its folder is part of an uninstall.
-4. `play.bin` need not be writable: the order does not wait for it.
+4. The kind of cloud and the list of save folders are read again and are the same as at the start. *Why:* new app data, or a folder that the user has moved, would let the core look at another place than we did.
+5. `play.bin` need not be writable: the order does not wait for it.
 
 **If one fails: no order, now or later.** `Closed::Refused(Folder)`, the app goes to the unsaved list. *Why:* "missing" would be read as "deleted by the game". A save that stays on this PC only can still be saved; one that was deleted everywhere cannot. A game that deletes its last save on purpose falls under this too; that costs one start in Steam.
 
-While a run is open, from `Preparing` to the end of `Saving`, `Uninstall`, `Verify`, `Go` and `Install` of Phase 3 answer the new `Why::Saving = 18` for **every** app, and for an app in the unsaved list always. Phase 3's jobs check it again directly before their order. Moving a game and removing a folder do not exist in fasteam.
+While a run is open, from `Preparing` to the end of `Saving`, `Uninstall`, `Verify`, `Go` and `Install` of Phase 3 answer the new `Why::Saving = 18` for **every** app, and for an app in the unsaved list always. As long as the list is damaged or cannot be read, `Uninstall` is refused for every app: it could take the only copy of a save with it. Phase 3's jobs check it again directly before their order. Moving a game and removing a folder do not exist in fasteam.
 
 ### 7.5 When a save is safe
-All of: `Synced { up: true, result: 1 }` for this app after our order; `IsAppSyncInProgress(0)` is 0; `GetRemoteStorageSyncState(app)` is 2. Then the app leaves `play.bin`, and the state is `Ended`. As soon as a `Synced { up: true }` for this app came, with whatever result, the exit step is over, because it runs before the network part [B]; the note then gets stage 3. Limit 10 minutes, then unsaved with `CloudFailed`. If `SynchronizeApp` gives 0: unsaved, stage 2 stays. Result 60 or state 6 or 7: unsaved with `Conflict`.
+All of: `Synced { up: true, result: 1 }` for this app after our order; `IsAppSyncInProgress(0)` is 0; `GetRemoteStorageSyncState(app)` is 2; all this in two steps in a row, and no sync callback of an unknown form has come. Then the app leaves `play.bin`, and the state is `Ended`. As soon as a `Synced { up: true }` for this app came, with whatever result, the exit step is over, because it runs before the network part [B]; the note then gets stage 3. Limit 10 minutes, then unsaved with `CloudFailed`. If `SynchronizeApp` gives 0: unsaved, stage 2 stays. Result 60 or state 6 or 7: unsaved with `Conflict`.
 
-After `(app, 4, 4)`: `IsAppSyncInProgress(app)` is 0, at most 30 s. With `Off`, that is `Ended`. Without a connection: stage 3, unsaved with `Offline`. After a start that was cancelled before the download was good, nothing of the user has changed: the app leaves the note.
+After `(app, 4, 4)`: `IsAppSyncInProgress(app)` is 0, at most 30 s. With `Off`, that is `Ended`. Without a connection: unsaved with `Offline`, with stage 3 only if the state is now 5 and was not 5 before the start. Else the stage stays 2. *Why:* no callback says that the exit step has found the new files, and the state can be the one from before the game. If no game was started, nothing of the user has changed: the app leaves the note.
 
 In `Cloud` and `Saving` the host asks Windows not to sleep by itself (`SetThreadExecutionState`). A closed lid still sleeps.
 
 ### 7.6 Later try
-`(app, 2, 0)`, only if the note has **stage 3**, `In`, connected, the account is the only one on this PC (8.5), no game, no other sync, the folder check of 7.4 holds, and `GetRemoteStorageSyncState(app)` is 5. State 2: done, nothing is sent. Any other state: nothing is sent, and the window points to Steam. The result is judged as in 7.5.
+`(app, 2, 0)`, only if the note has **stage 3**, `In`, connected, the account is the only one on this PC (8.5), no game, no other sync, the folder check of 7.4 holds, and `GetRemoteStorageSyncState(app)` is 5. State 2: nothing is sent, and it is done only if this process has seen the state at 5 since the run (and it was not 5 before it). Else, and with any other state, it stays on the list: the window points to Steam. The result is judged as in 7.5. If the number of games is too high in two steps in a row during the try, it can be the same game: then `Foreign`, stage 2, whatever the result. *Price:* a game that has changed nothing without a connection needs **Done in Steam** once.
 
 - **By itself** only in the process that ran the game, with the same sign-in, and at most 1 hour after the game: when the connection is back, then after 1, 5 and 30 minutes.
 - **Later, or in another process,** only by the button **Try again**, after a question: "Did you play <name> on another PC or device since then? If so, start it in Steam instead." Focus on Cancel.
@@ -380,7 +391,7 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 
 ### 8.4 Games that fasteam did not start, and crashes
 - A notice "started" for an app without an open run, or `NumGamesRunning` above 0 without one: the state is `Running` with the flag "foreign". Quit, takeover and downloads behave as for our own game.
-- With `PROVEN_PLAY` and `PROVEN_READ` both shut, such a game gets no entry: no cloud may be asked then, so nothing could take it off the list again. An entry that is there already goes back to stage 2.
+- With `PROVEN_READ` shut, such a game gets no entry: no cloud may be asked then, so nothing could take it off the list again. After its end the user is told once, with `Foreign` and without an entry. An entry that is there already goes back to stage 2 when the game starts, whatever its cloud.
 - After its end **nothing is sent**. *Why not an upload:* the core has no list of the files at the start and skips new ones [B], and the state of the cloud before the game is unknown. If the game has a cloud (`On`), it goes to the unsaved list with `Foreign`: "Not backed up. Start and close it once in Steam."
 - A second start of our own app during `Saving`, for example by a launcher that comes back: the running upload is left alone, no further order, then the same as foreign. `NumGamesRunning` alone is enough for this, if it is too high in two steps in a row.
 - **A game started from its own shortcut:** one made by Steam starts stock Steam, so it is a takeover. An exe that starts by itself finds our core and is foreign. Its save can be older than the cloud, and nothing can stop it. The entry `Foreign` and its assertive message are all we can do.
@@ -399,7 +410,8 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 ### 8.5 `play.bin`
 `<data_dir>\play.bin`: `FSP1`, version u8 = 1, count u8 (max 32), per entry app u32, stage u8, why u8; count u16 (max 1,024), the apps marked "Always start in Steam". Written like the vault (`play.tmp`, flush, rename), but the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, so that a power cut finds it on the disk. If stage 1 or 2 cannot be written, there is no start (`Disk`).
 
-- **Missing:** empty. **Unknown version:** no start (`Disk`), the file is not touched. **Damaged:** it becomes `play.bad`, and there is no start **as long as `play.bad` exists**, also in later runs: it may have named a save that is only on this PC. The window shows an entry without a game: "The list of saves that are only on this PC was damaged. Check your last games in Steam." **Done in Steam** with app 0 deletes `play.bad`.
+- **Missing:** empty. **Unknown version:** no start (`Disk`), the file is not touched. **Damaged:** it becomes `play.bad`, and there is no start **as long as `play.bad` exists**, also in later runs: it may have named a save that is only on this PC. The window shows an entry without a game: "The list of saves that are only on this PC was damaged. Check your last games in Steam." **Done in Steam** with app 0 writes the list and deletes `play.bad`. As long as it is there, entries have stage 2 at most, and the bit of `QUERY_PLAY` for the list is set.
+- **A write fails and the disk says less than we know** (an entry is missing, or its stage is too high): `play.bin` is renamed to `play.bad`, which needs no room. If we die then, the next process does not trust the list. What the renamed file names is still read. The next write that works deletes the `play.bad` that we have made. So that there is something to rename, an empty `play.bin` is written at the first start.
 - It holds app numbers and nothing else: no name, no path, no account, no time. Like `session.bin`, it is private and never leaves the PC.
 - More than 32 unsaved entries: no start.
 - **Sign out, or a new sign-in that Phase 4, 7.2 treats as another account:** a run that is open ends without a further order, and the entries **stay**, but go back to stage 2, so that no later try acts on a wrong account. *Why not empty the list:* the same user could sign in again, and nothing would warn of a save that is only here. The marks stay too. For an app that the library does not have, the window says "a game".
@@ -619,7 +631,8 @@ Roles and labels as before. A change of the run is a polite live message; "not i
 | `own_sync` | 0 | ms of a sync that the core itself runs for the app when the game ends |
 | `other_sync` | 0 | the same for another app |
 | `start_ms` | 100 | time from `LaunchApp` to the start of the game |
-| `late_number` | 0 | 1: `NumGamesRunning` is one step behind the notices |
+| `late_number` | 0 | so many steps `NumGamesRunning` is behind the notices |
+| `deaf_look` | 0 | 1: `(app, 4, 4)` finds no new files |
 | `processes` | 1 | 2: two notices "started", the first "ended" comes while the second still runs |
 | `accounts` | 1 | number of made-up account folders |
 | `elsewhere` | 0 | 1: the made-up cloud gets a newer file from "another PC" after the game |
@@ -649,7 +662,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 - **`play_rules.rs`:** each rule of section 5 failing alone; each category from 0 to 255 alone and with 2; no data at all; names in capitals, at depth 6 and 7, behind a link; 20,001 entries.
 - **`cloud.rs`:** every kind of 7.1 with each source missing or contradicting; every result and state of 7.3, 7.5 and 7.6; every save root, unknown ones, wildcards.
 - **core against `FakeImage`:** recorded arguments: the text of `LaunchApp` always empty, `force` and `uninstall` always 0, app never 0, **only the five orders of 7.2**; one mark wrong, one method missing, each `Trust`; the unaligned game id; wrong sizes; `GetAvailableLaunchOptions` above `max`. Gates shut: no call of 4.1 except the reading ones.
-- **Property test,** 10,000 random sequences of notices, results, lost connections, Quit, takeover, cancels, missing folders and kills against the mock: at most one exit step per run; none later than one step after the end, or after the end of the last sync of that app; none while a sync of that app runs; none after an error of a cloud call; no later try with a flag, none without stage 3; none with a missing folder; none after a kill; no order for a running app; no start without a good download; no file lost.
+- **Property test,** 10,000 random sequences of notices, results, lost connections, Quit, takeover, cancels, missing folders and kills against the mock: at most one exit step per run; none while a sync of that app runs; none after an error of a cloud call; no later try with a flag, none without stage 3; none with a missing folder; none after a kill; no order for a running app; no start without a good download; no file lost.
 - **host (mock):**
   - each value of `down`, `up`, `launch`, `script` and `lose` gives its state, its text and its entry in `play.bin`
   - Quit, Sign out, takeover, end of session, loss of the window, loss of the connection and kill in **each** state of 8.1; limits of 8.2 and 8.3; Phase 3's 5 s for a takeover without a run stay
@@ -698,6 +711,8 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 | `PROVEN_ACCEPT`, `core/src/licence.rs` | R-1, G-9 | "Accept it in Steam" |
 | `PROVEN_TEXT`, `core/src/config.rs` | R-1, G-10 | the text can be read, not changed |
 
+`PROVEN_PLAY` counts only together with `PROVEN_READ`: without reading, nothing could tell whether a save is safe.
+
 `PROVEN_PLAY` has no half-open form, for example for games without a cloud. *Why:* `None` in 7.1 is itself a claim that only the tests can carry.
 
 **If the owner declines the G tests,** the phase ends with Part B and **Start in Steam**. That is a complete product: one click more than Play, with Steam's own care for the saves.
@@ -722,12 +737,12 @@ He sits at the PC. The lead says before each one what will be started, what is w
 
 | # | Test | Record | Stop if |
 |---|---|---|---|
-| **G-1** | A: start and close it, three times, the third time with **Stop**; then with the cloud switched off for A in Steam; then a cancel after the download | result and notice arrive, in ms; order of the signals; how many steps `NumGamesRunning` is behind the notices, at the start and at the end; what mode 4 answers, and a quota of 0 if A has none; what `RunInstallScript` answers; does the core end cleanly | crash, `overrun`, the game hangs at its end, the second start is dropped |
-| **G-2** | B: start, let it write a save, close; then look in stock Steam; then delete the local file while **Steam is closed**, start with fasteam: the file is back | 1250002 with 1, state 2; the file is in the cloud, seen in stock Steam; the download brings it back; the file has the same hash. If the core takes the deletion as the user's wish instead, that is written down, and the download then has to be proven by G-13 | a file differs anywhere, or is gone although nobody deleted it |
+| **G-1** | A: start and close it, three times, the third time with **Stop**; then with the cloud switched off for A in Steam; then a cancel after the download | result and notice arrive, in ms; order of the signals; notice and number in each step; how many steps `NumGamesRunning` is behind the notices, at the start and at the end; what mode 4 answers, and a quota of 0 if A has none; what `RunInstallScript` answers; does the core end cleanly | crash, `overrun`, the game hangs at its end, the second start is dropped |
+| **G-2** | B: start, let it write a save, close; then look in stock Steam; then delete the local file while **Steam is closed**, start with fasteam: the file is back | 1250002 with 1, state 2; the file is in the cloud, seen in stock Steam; the download brings it back; the file has the same hash. Once without a connection: `GetRemoteStorageSyncState` before the game, after `(app, 4, 4)`, and with the connection back (7.5: does it turn to 5?). If the core takes the deletion as the user's wish instead, that is written down, and the download then has to be proven by G-13 | a file differs anywhere, or is gone although nobody deleted it |
 | **G-3** | B: cancel right after the download; then start stock Steam and the game there | does Steam speak of an unfinished session; is the file unchanged | a file is missing, or a conflict |
 | **G-4** | B: kill the host while the game runs and has written a new file; then stock Steam: start and close it once | is the new file found afterwards, and by whom; is `Crashed` shown; no exit step was sent | an **old** file is gone |
 | **G-5** | B: a file of 20 MB; end the core in the middle of its upload, first by a takeover, then by a kill | conflict, new try or loss; does 7.6 finish it; hash. If G-2 has shown a download: the same kill in the middle of it | a file is lost or cut off on both sides |
-| **G-6** | B: rename the save folder while the game runs, then close it. **a)** with our check; **a2)** empty the folder instead; **b)** with the check switched off, only in an `attended` build and for this run, and with a copy of the made-up files put aside | a) and a2) nothing is sent, the file in the cloud stays; b) whether the core really deletes in the cloud | a) or a2) sends anything |
+| **G-6** | B: rename the save folder while the game runs, then close it. **a)** with our check; **a2)** empty the folder instead; **b)** with the check switched off, only in an `attended` build and for this run, and with a copy of the made-up files put aside | does the core read `ufs/savefiles` and the known folders again at the exit step; a) and a2) nothing is sent, the file in the cloud stays; b) whether the core really deletes in the cloud | a) or a2) sends anything |
 | **G-7** | B: Steam is started while the game runs; the game goes on for 5 minutes and is closed. Then the same with Quit, Sign out and the end of the Windows session | the game goes on yes/no; both sign-ins live yes/no; **does stock Steam order a sync for B while B runs** yes/no; overlap in ms; upload good within 30 s; Steam then shows the same state; the block text of Windows is seen | the game ends or hangs, a conflict, the watchdog is used, stock Steam syncs B during the game |
 | **G-8** | B: sleep for 10 minutes with the game open, wake up, save, close; once with, once without network on waking | which sync orders the core makes by itself; is the newest file the one in the cloud | an older file replaces a newer one |
 | **G-9** | He reads and accepts one real licence that he wants to accept anyway | stored and read back; Steam does not ask again | Steam asks again, or another key changed |

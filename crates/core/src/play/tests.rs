@@ -582,6 +582,11 @@ fn a_whole_run_and_its_orders() {
     );
     let mut run = open(&mut play, steam).ok().unwrap();
     assert_eq!(play.run_down(steam, &mut run, None).unwrap(), Down::Wait);
+    // Ours can come one step after that of an earlier job.
+    assert_eq!(play.run_down(steam, &mut run, Some(1)).unwrap(), Down::Wait);
+    let clash = play.run_down(steam, &mut run, Some(60)).unwrap();
+    assert_eq!(clash, Down::Bad(PlayWhy::Conflict));
+    assert_eq!(play.run_down(steam, &mut run, Some(1)).unwrap(), Down::Wait);
     assert_eq!(play.run_down(steam, &mut run, Some(1)).unwrap(), Down::Good);
     world(|w| w.answer = 0); // no other session, but a start would give no handle
     play.run_start(steam, &mut run).unwrap();
@@ -623,14 +628,57 @@ fn an_exit_step_without_a_good_download_or_a_connection_uploads_nothing() {
     for (seen, online, how) in [(Some(60), true, 4), (Some(1), false, 4), (Some(1), true, 2)] {
         let mut play = Play::with(Gates {
             play: true,
-            read: false,
+            read: true,
         });
         let mut run = open(&mut play, steam).ok().unwrap();
+        play.run_down(steam, &mut run, seen).unwrap();
         play.run_down(steam, &mut run, seen).unwrap();
         orders();
         play.run_close(steam, run, online).unwrap();
         assert_eq!(orders(), [("sync", vec![APP.into(), how, 4])]);
     }
+}
+
+/// "Same" after a game can be the state from before it, and so can "newer here".
+#[test]
+fn only_a_state_that_has_changed_shows_that_new_files_were_found() {
+    let (_image, calls) = calls();
+    world(|w| (w.count, w.answer) = (1, 1));
+    let steam = steam(&calls);
+    for (before, after, found) in [(2, 2, false), (2, 5, true), (5, 5, false)] {
+        let mut play = Play::with(Gates {
+            play: true,
+            read: true,
+        });
+        world(|w| w.state = before);
+        let mut run = open(&mut play, steam).ok().unwrap();
+        for _ in 0..2 {
+            play.run_down(steam, &mut run, Some(1)).unwrap();
+        }
+        play.run_close(steam, run, false).unwrap();
+        world(|w| w.state = after);
+        assert_eq!(play.saved(steam, APP).found, found, "{before} {after}");
+        world(|w| w.state = 2);
+        let again = play.save_again(steam, APP).unwrap();
+        assert_eq!(again == Again::Done, found, "{before} {after}");
+    }
+}
+
+#[test]
+fn an_exit_step_needs_the_rules_from_before_the_start() {
+    let (_image, calls) = calls();
+    world(|w| (w.count, w.answer) = (1, 1));
+    let steam = steam(&calls);
+    let mut play = Play::with(Gates {
+        play: true,
+        read: true,
+    });
+    let run = open(&mut play, steam).ok().unwrap();
+    orders();
+    // The user has switched the cloud off.
+    world(|w| w.answer = 0);
+    let closed = play.run_close(steam, run, true).unwrap();
+    assert!(matches!(closed, Closed::Refused(PlayWhy::Folder)) && orders().is_empty());
 }
 
 #[test]
@@ -669,6 +717,7 @@ fn after_an_error_of_the_cloud_no_order_goes_out() {
     });
     let mut run = open(&mut play, steam).ok().unwrap();
     play.run_down(steam, &mut run, Some(1)).unwrap();
+    play.run_down(steam, &mut run, Some(1)).unwrap();
     play.notice(PlayEvent::Strange { cloud: false });
     assert_eq!(
         play.prepare(steam, APP, Prepare::Rules).unwrap(),
@@ -687,7 +736,7 @@ fn a_run_that_was_dropped_blocks_the_next_start_of_the_same_game() {
     let steam = steam(&calls);
     let mut play = Play::with(Gates {
         play: true,
-        read: false,
+        read: true,
     });
     let run = open(&mut play, steam).ok().unwrap();
     assert_eq!(open(&mut play, steam).err(), Some(PlayWhy::Busy));
@@ -704,7 +753,7 @@ fn an_unclear_install_script_is_only_good_if_the_game_has_run_since() {
     let steam = steam(&calls);
     let mut play = Play::with(Gates {
         play: true,
-        read: false,
+        read: true,
     });
     // Played at the very second in which the folder was made: not later.
     let ready = play.prepare(steam, APP, Prepare::Script).unwrap();
@@ -753,6 +802,15 @@ fn shut_gates_stop_everything_before_the_core_is_asked() {
     assert!(!play.settled(steam, APP).unwrap() && !play.watches_saves());
     assert_eq!(play.clash(steam, APP).unwrap(), None);
     assert_eq!(play.saved(steam, APP).judge(Some(1)), Down::Wait);
+    assert_eq!(seen(), []);
+
+    // Without the gate for reading nobody could say when a save is safe.
+    let mut play = Play::with(Gates {
+        play: true,
+        read: false,
+    });
+    let ready = play.prepare(steam, APP, Prepare::Rules).unwrap();
+    assert!(ready == Ready::No(PlayWhy::Gate) && !play.watches_saves());
     assert_eq!(seen(), []);
 
     // With the other gate open it only reads.

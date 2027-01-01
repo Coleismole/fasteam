@@ -180,6 +180,9 @@ pub trait Keep {
     fn trouble(&self) -> Trouble;
     /// True once it is safely on the disk.
     fn write(&mut self, note: &Note) -> bool;
+    /// For when `write` has failed and the disk says less than we know: the next process must not
+    /// trust it. The next `write` that works takes this back.
+    fn spoil(&mut self);
     /// The user has looked after his saves. True if the damaged file is gone.
     fn forget_bad(&mut self) -> bool;
 }
@@ -188,6 +191,8 @@ pub struct NoteFile {
     /// `None` if this user has no folder for our data. Then no game is started.
     folder: Option<PathBuf>,
     trouble: Trouble,
+    /// The damaged file is one that we have only called so.
+    spoiled: bool,
 }
 
 impl NoteFile {
@@ -196,18 +201,29 @@ impl NoteFile {
             Some(folder) => load(folder),
             None => (Note::default(), Trouble::Closed),
         };
-        (Self { folder, trouble }, note)
+        let mut file = Self {
+            folder,
+            trouble,
+            spoiled: false,
+        };
+        // `spoil` needs a file, and later the disk may have no room for one.
+        if trouble == Trouble::None && note == Note::default() {
+            file.write(&note);
+        }
+        (file, note)
     }
+}
+
+fn read(folder: &Path, name: &str) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    let file = File::open(folder.join(name))?;
+    file.take(MAX_FILE).read_to_end(&mut data)?;
+    Ok(data)
 }
 
 fn load(folder: &Path) -> (Note, Trouble) {
     let none = Note::default();
-    let read = File::open(folder.join(FILE)).and_then(|file| {
-        let mut data = Vec::new();
-        file.take(MAX_FILE).read_to_end(&mut data)?;
-        Ok(data)
-    });
-    let note = match read {
+    let mut note = match read(folder, FILE) {
         Ok(data) => match Note::from_bytes(&data) {
             Ok(note) => note,
             Err(Broken::Version) => return (none, Trouble::Closed),
@@ -217,13 +233,21 @@ fn load(folder: &Path) -> (Note, Trouble) {
             }
             Err(Broken::Damaged) => none,
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => none,
+        // One that was spoiled is old, but what it names is still right.
+        Err(e) if e.kind() == ErrorKind::NotFound => read(folder, BAD_FILE)
+            .ok()
+            .and_then(|data| Note::from_bytes(&data).ok())
+            .unwrap_or_default(),
         Err(_) => return (none, Trouble::Closed),
     };
     let bad = match fs::symlink_metadata(folder.join(BAD_FILE)) {
         Err(e) if e.kind() == ErrorKind::NotFound => Trouble::None,
         _ => Trouble::Bad,
     };
+    if bad == Trouble::Bad {
+        // A stage can be too high as well.
+        note.no_more_tries();
+    }
     (note, bad)
 }
 
@@ -253,7 +277,22 @@ impl Keep for NoteFile {
             file.write_all(&note.to_bytes())?;
             file.sync_all()
         });
-        written.is_ok() && replace(folder, NEW_FILE, FILE)
+        let written = written.is_ok() && replace(folder, NEW_FILE, FILE);
+        if written && self.spoiled {
+            self.spoiled = fs::remove_file(folder.join(BAD_FILE)).is_err();
+        }
+        written
+    }
+
+    fn spoil(&mut self) {
+        let Some(folder) = &self.folder else {
+            return;
+        };
+        if self.trouble == Trouble::None && !self.spoiled {
+            // A new name needs no room.
+            self.spoiled =
+                replace(folder, FILE, BAD_FILE) || File::create(folder.join(BAD_FILE)).is_ok();
+        }
     }
 
     fn forget_bad(&mut self) -> bool {
@@ -387,6 +426,41 @@ mod tests {
         assert!(file.forget_bad() && file.trouble() == Trouble::None);
         assert!(!folder.has(BAD_FILE));
         assert_eq!(folder.open().0.trouble(), Trouble::None);
+    }
+
+    #[test]
+    fn a_file_that_says_too_little_is_not_trusted() {
+        // Also if nothing was ever written.
+        for first in [true, false] {
+            let folder = Folder::new();
+            let (mut file, _) = folder.open();
+            assert!(folder.has(FILE));
+            if first {
+                assert!(file.write(&sample()));
+            } else {
+                fs::remove_file(folder.0.join(FILE)).unwrap();
+            }
+            file.spoil();
+            file.spoil();
+            assert!(folder.has(BAD_FILE) && !folder.has(FILE));
+            for _ in 0..2 {
+                let (other, note) = folder.open();
+                assert_eq!(other.trouble(), Trouble::Bad);
+                // What it still names counts, but no try.
+                let stage = note.get(10).map(|entry| entry.stage);
+                assert_eq!(stage, first.then_some(Stage::Started));
+                assert_eq!(note.is_always(20), first);
+            }
+            assert!(file.write(&sample()) && !folder.has(BAD_FILE));
+            let (other, note) = folder.open();
+            assert!(other.trouble() == Trouble::None && note == sample());
+        }
+        // One that really was damaged stays.
+        let folder = Folder::new();
+        folder.put(&SAMPLE[..9]);
+        let (mut file, _) = folder.open();
+        file.spoil();
+        assert!(file.write(&sample()) && folder.has(BAD_FILE));
     }
 
     #[test]

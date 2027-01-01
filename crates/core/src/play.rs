@@ -466,8 +466,12 @@ pub struct OpenRun {
     places: Places,
     /// The core has accepted the order before the start.
     accepted: bool,
-    /// That order has ended well.
+    /// That order has ended well, seen in two steps in a row: the result of an earlier job can
+    /// come first, and ours one step later.
     good: bool,
+    good_once: bool,
+    /// The core knew of files that were only here before the game was started.
+    had_new: bool,
     launch: Option<Tried>,
     _alive: Rc<()>,
 }
@@ -581,6 +585,11 @@ pub(crate) struct Play {
     lost: Vec<u32>,
     /// Where the saves of earlier runs of this process were.
     places: HashMap<u32, Places>,
+    /// The apps of which the core has shown since their last run that it has found new files. Only
+    /// then does "same" mean that they are in the cloud. It could be the state from before.
+    found: Vec<u32>,
+    /// The apps that had new files already before their last run, so nothing can show it.
+    unclear: Vec<u32>,
 }
 
 impl Play {
@@ -593,7 +602,11 @@ impl Play {
 
     pub fn with(gates: Gates) -> Self {
         Self {
-            gates,
+            gates: Gates {
+                // Without the other one nothing could ever tell whether a save is safe.
+                play: gates.play && gates.read,
+                ..gates
+            },
             broken: Broken::No,
             page_scan: None,
             scan: None,
@@ -602,11 +615,13 @@ impl Play {
             open: None,
             lost: Vec::new(),
             places: HashMap::new(),
+            found: Vec::new(),
+            unclear: Vec::new(),
         }
     }
 
     pub fn watches_saves(&self) -> bool {
-        self.gates.play || self.gates.read
+        self.gates.read
     }
 
     /// `complete`: there are `Calls`.
@@ -908,6 +923,9 @@ impl Play {
         }
         let alive = Rc::new(());
         self.open = Some((app, Rc::downgrade(&alive)));
+        for list in [&mut self.found, &mut self.unclear] {
+            list.retain(|other| *other != app);
+        }
         let accepted = match kind {
             Kind::None => true,
             Kind::Off => steam.valve.sync(app, Order::Note),
@@ -920,6 +938,8 @@ impl Play {
             places,
             accepted,
             good: false,
+            good_once: false,
+            had_new: false,
             launch: None,
             _alive: alive,
         }))
@@ -950,12 +970,19 @@ impl Play {
             _ => cloud::state::SAME,
         };
         let down = after_down(run.kind, seen, busy, state);
-        if down == Down::Good && !run.good {
+        if down != Down::Good {
+            // A later result can take back an earlier one.
+            (run.good, run.good_once) = (false, false);
+        } else if !run.good_once {
+            run.good_once = true;
+            return Ok(Down::Wait);
+        } else if !run.good {
             // The download can have made folders that were not there before.
             if !run.places.note(steam.disk) {
                 return Ok(Down::Bad(PlayWhy::Folder));
             }
             run.good = true;
+            run.had_new = state == cloud::state::HERE;
         }
         Ok(down)
     }
@@ -1022,8 +1049,9 @@ impl Play {
                 state & STATE_INSTALLED != 0 && state & STATE_UNINSTALLING == 0
             })
         });
-        // Whatever is missing now would be deleted in the cloud and on the other PCs.
-        if !there || !run.places.complete(steam.disk) {
+        // Whatever is missing now would be deleted in the cloud and on the other PCs. The same if the
+        // core looks at other places than we do, because the rules or the folders have changed.
+        if !there || !self.same_places(steam, &run)? || !run.places.complete(steam.disk) {
             return Ok(Closed::Refused(PlayWhy::Folder));
         }
         let upload = run.kind == Kind::On && run.good && online && steam.known.signed_in();
@@ -1032,6 +1060,9 @@ impl Play {
             return Ok(Closed::Refused(PlayWhy::CloudFailed));
         }
         self.open = None;
+        if run.had_new {
+            self.unclear.push(run.app);
+        }
         let mut places = run.places;
         // What the game has made has to be there for a later try as well.
         if places.note(steam.disk) {
@@ -1044,19 +1075,48 @@ impl Play {
         })
     }
 
-    pub fn saved(&self, steam: Steam, app: u32) -> Saved {
+    /// Are the cloud and the folders of this game still those from before its start?
+    fn same_places(&mut self, steam: Steam, run: &OpenRun) -> Result<bool, CoreError> {
+        let sources = self.sources(steam, run.app);
+        let places = sources.and_then(|sources| {
+            let kind = cloud::kind(&sources);
+            let places = self.places_of(steam, run.app, &sources)?;
+            Ok(places.filter(|_| kind == Some(run.kind)))
+        });
+        match self.keep(places, Broken::Play) {
+            Ok(places) => Ok(places.is_some_and(|places| places.same_as(&run.places))),
+            Err(e) if self.broken == Broken::Cloud => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// The state of the saves. Remembers whether new files were found.
+    fn state(&mut self, steam: Steam, app: u32) -> i32 {
+        let state = steam.valve.state(app);
+        let clear = !self.unclear.contains(&app) && !self.found.contains(&app);
+        if state == cloud::state::HERE && clear {
+            self.found.push(app);
+        }
+        state
+    }
+
+    /// Only after the exit step: before it, the state says nothing about the last run.
+    pub fn saved(&mut self, steam: Steam, app: u32) -> Saved {
         // Then there was no order either.
         if !self.gates.play {
             return Saved {
                 busy: true,
                 any: true,
                 state: 0,
+                found: false,
             };
         }
+        let state = self.state(steam, app);
         Saved {
             busy: steam.valve.syncing(app),
             any: steam.valve.syncing(0),
-            state: steam.valve.state(app),
+            state,
+            found: self.found.contains(&app),
         }
     }
 
@@ -1086,8 +1146,8 @@ impl Play {
         if cloud::kind(&sources) != Some(Kind::On) {
             return no(PlayWhy::CloudUnknown);
         }
-        match steam.valve.state(app) {
-            cloud::state::SAME => return Ok(Again::Done),
+        match self.state(steam, app) {
+            cloud::state::SAME if self.found.contains(&app) => return Ok(Again::Done),
             cloud::state::HERE => {}
             cloud::state::BOTH | cloud::state::CONFLICT => return no(PlayWhy::Conflict),
             _ => return no(PlayWhy::CloudFailed),
