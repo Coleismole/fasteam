@@ -81,11 +81,11 @@ jobs:
 
             **Read this before you install it**
             - hushwisp is not made, checked or approved by Valve. Using it may break the Steam Subscriber Agreement, and Valve can restrict or close accounts for that. **You could lose access to your games.**
-            - Quit hushwisp before you play. It cannot start games, and cloud saves have not been tested with it.
+            - Quit hushwisp before you play, or use "Start in Steam". It does not start games by itself, and cloud saves have not been tested with it.
             - Windows will warn you, because the setup is not signed with a certificate. Compare its SHA-256 with `SHA256SUMS` first.
-            - This version does not look for updates.
+            - This version does not look for updates. To update from an older one, run the new setup. Your sign-in and settings stay.
 
-            **What it does:** sign-in by QR code, library, install, update, verify and uninstall of games, friends list, reading chats, and Steam's web pages in a window of their own. Writing to friends and showing them that you are online are switched off.
+            **What it does:** sign-in by QR code, library, install, update, verify and uninstall of games, "Start in Steam", achievements, DLC and launch options of a game, friends list, reading chats, and Steam's web pages in a window of their own. Writing to friends and showing them that you are online are switched off.
 
             You need 64-bit Windows 10 or 11 and an installed Steam. `hushwisp-<version>-setup.exe` is the usual way. More in the [README](https://github.com/Coleismole/hushwisp#readme).
         run: |
