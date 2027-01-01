@@ -306,9 +306,11 @@ impl Library {
             Some(_) => self.text(id, key)?,
             None => String::new(),
         };
-        // The rest may be missing. No rule takes a path like this for a good one.
-        let cut = text.len() >= MAX_TEXT - 1 && key.to_bytes().starts_with(b"ufs/");
-        Ok(if cut { "..".to_owned() } else { text })
+        // The rest may be missing, or a byte was no UTF-8. Then it names another folder than the one
+        // that the core uses. No rule takes a path like ".." for a good one.
+        let wrong = text.len() >= MAX_TEXT - 1 || text.contains(char::REPLACEMENT_CHARACTER);
+        let wrong = wrong && key.to_bytes().starts_with(b"ufs/");
+        Ok(if wrong { "..".to_owned() } else { text })
     }
 
     /// `None` if this build cannot say.

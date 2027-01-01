@@ -135,6 +135,10 @@ pub const CAN_ACCEPT: u8 = 8;
 pub const CAN_EDIT: u8 = 16;
 const ALL_CAN_PLAY: u8 = 31;
 
+// Flags of `Run`.
+const RUN_FOREIGN: u8 = 1;
+const RUN_STAYS: u8 = 2;
+
 // Flags of `Goals`, `Extras` and `Groups`.
 pub const PART_FIRST: u8 = 1;
 pub const PART_LAST: u8 = 2;
@@ -219,6 +223,8 @@ pub enum PlayMsg {
         code: u8,
         /// fasteam has not started it.
         foreign: bool,
+        /// Nothing of its saves comes from the cloud or goes there in this step.
+        stays: bool,
     },
     /// Always the complete list.
     Unsaved(Vec<UnsavedApp>),
@@ -495,10 +501,12 @@ pub(crate) fn encode_play(f: &mut Frame, m: &PlayMsg) -> Option<()> {
             why,
             code,
             foreign,
+            stays,
         } => {
             f.kind(HOST_RUN);
             put_u32(f, *app)?;
-            f.put(&[*step as u8, *why as u8, *code, *foreign as u8])
+            let flags = (*foreign as u8 * RUN_FOREIGN) | (*stays as u8 * RUN_STAYS);
+            f.put(&[*step as u8, *why as u8, *code, flags])
         }
         PlayMsg::Unsaved(apps) => {
             f.kind(HOST_UNSAVED);
@@ -685,13 +693,20 @@ pub(crate) fn decode_play(kind: u8, body: &[u8]) -> Option<PlayMsg> {
                 })
             })?,
         },
-        HOST_RUN => PlayMsg::Run {
-            app: f.u32()?,
-            step: RunStep::from_u8(f.u8()?)?,
-            why: PlayWhy::from_u8(f.u8()?)?,
-            code: f.u8()?,
-            foreign: f.bool()?,
-        },
+        HOST_RUN => {
+            let app = f.u32()?;
+            let step = RunStep::from_u8(f.u8()?)?;
+            let (why, code) = (PlayWhy::from_u8(f.u8()?)?, f.u8()?);
+            let flags = f.bits(RUN_FOREIGN | RUN_STAYS)?;
+            PlayMsg::Run {
+                app,
+                step,
+                why,
+                code,
+                foreign: flags & RUN_FOREIGN != 0,
+                stays: flags & RUN_STAYS != 0,
+            }
+        }
         HOST_UNSAVED => PlayMsg::Unsaved(list(f, MAX_UNSAVED, |f| {
             let (app, why) = (f.u32()?, PlayWhy::from_u8(f.u8()?)?);
             let again = f.bool()?;

@@ -311,7 +311,16 @@ unsafe fn start(
         let get_utils: GetUtilsIface = session.engine.method(GET_UTILS_IFACE);
         let utils = get_utils(engine, session.pipe);
         let storage = interface(GET_STORAGE_IFACE);
-        let rest = [GET_CONFIG_IFACE, GET_STATS_IFACE].map(interface);
+        // Without their gate nothing uses these two, so a start does not depend on their getters.
+        // The live test of that gate does need them.
+        let ask = extras::Gates::PROVEN.read || cfg!(feature = "attended");
+        let rest = [GET_CONFIG_IFACE, GET_STATS_IFACE].map(|slot| {
+            if ask {
+                interface(slot)
+            } else {
+                std::ptr::null_mut()
+            }
+        });
         let of_user = (user, &methods);
         (
             Calls::new(image, trust, of_apps, of_manager, of_user, storage, utils),
@@ -1498,6 +1507,8 @@ mod tests {
         /// Class and methods of the three interfaces of `SOCIAL`, each method with its marks.
         social: [(&'static str, Vec<Marked>); 3],
         tested: bool,
+        /// Of the objects of `play_calls::IFACES`. `None` is a null pointer.
+        play_classes: [Option<&'static str>; 4],
         ids: (User, Pipe),
         missing_export: Option<&'static CStr>,
         /// Runs after the image is built.
@@ -1625,6 +1636,7 @@ mod tests {
                     (class, methods.iter().map(|m| (m.name, m.marks)).collect())
                 }),
                 tested: false,
+                play_classes: play_calls::IFACES.map(|iface| Some(iface.1)),
                 ids: (USER, PIPE),
                 missing_export: None,
                 damage: |_, _, _| {},
@@ -1675,16 +1687,24 @@ mod tests {
                 }
                 class.obj
             });
-            for class in [user, apps, manager] {
-                play_calls::mark(&fake, class);
+            for (class, of) in [
+                (user, "IClientUserMap"),
+                (apps, "IClientAppsMap"),
+                (manager, "IClientAppManagerMap"),
+            ] {
+                play_calls::mark(&fake, class, of);
             }
+            let mut names = self.play_classes.into_iter();
             let play_ifaces = play_calls::IFACES.map(|(_, class, _)| {
+                let Some(name) = names.next().flatten() else {
+                    return std::ptr::null_mut();
+                };
                 let trap = wrong_method as *const () as usize;
                 let mut methods = play_calls::methods(class);
                 methods.extend(NEVER_RESOLVED.map(|name| (name, trap)));
-                let class = fake.add_class(class, &methods);
-                play_calls::mark(&fake, class);
-                class.obj
+                let added = fake.add_class(name, &methods);
+                play_calls::mark(&fake, added, class);
+                added.obj
             });
             (self.damage)(&fake, engine, user);
             social_calls::reset();
@@ -2750,7 +2770,9 @@ mod tests {
             let (friends, play) = calls[5..].split_at(want.len());
             assert_eq!(friends, want);
             let ifaces = ["get utils", "get storage", "get config", "get stats"];
-            assert_eq!(play, if tested { &ifaces[..] } else { &[] });
+            // The last two only for the live test of their gate.
+            let asked = if cfg!(feature = "attended") { 4 } else { 2 };
+            assert_eq!(play, if tested { &ifaces[..asked] } else { &[] });
             // Before the image goes.
             assert!(core.is_ok());
             drop(core);

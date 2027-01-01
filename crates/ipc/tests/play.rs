@@ -114,6 +114,7 @@ fn all_to() -> Vec<PlayMsg> {
             why: PlayWhy::None,
             code: 0,
             foreign: false,
+            stays: false,
         },
         PlayMsg::Unsaved(vec![unsaved(APP, PlayWhy::Offline, true)]),
         PlayMsg::LaunchText {
@@ -316,6 +317,24 @@ fn round_trip_and_every_cut() {
         let frame = from(&m);
         assert_eq!(read_order(&mut &frame[..]).unwrap(), Some(m));
         assert!((1..frame.len()).all(|cut| read_order(&mut &frame[..cut]).is_err()));
+    }
+}
+
+#[test]
+fn the_flags_of_a_run() {
+    for flags in 0..=255 {
+        let frame = [8, 0, 0x18, 0, 10, 0, 0, 0, 4, 0, 0, flags];
+        let read = read_play(&mut &frame[..]);
+        if flags > 3 {
+            assert!(read.is_err());
+            continue;
+        }
+        let read = read.unwrap().unwrap();
+        assert_eq!(to(&read), frame);
+        let PlayMsg::Run { foreign, stays, .. } = read else {
+            panic!();
+        };
+        assert_eq!((foreign, stays), (flags & 1 != 0, flags & 2 != 0));
     }
 }
 

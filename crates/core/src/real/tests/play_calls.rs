@@ -45,12 +45,12 @@ pub(super) fn methods(class: &str) -> Vec<(&'static str, usize)> {
     table(class).into_iter().map(|row| (row.0, row.2)).collect()
 }
 
-/// Puts the marks into the code of all methods of `class` that we look for here.
-pub(super) fn mark(fake: &FakeImage, class: Class) {
+/// Puts the marks into the code of all methods of `class` that we look for in the class `of`.
+pub(super) fn mark(fake: &FakeImage, class: Class, of: &str) {
     let image = fake.image().ok().unwrap();
     // SAFETY: an object of the made-up image.
-    let (name, methods) = unsafe { (image.class_name(class.obj), image.methods(class.obj)) };
-    for (name, marks, _) in table(&name.unwrap_or_default()) {
+    let methods = unsafe { image.methods(class.obj) };
+    for (name, marks, _) in table(of) {
         for (n, mark) in marks.iter().enumerate() {
             if let Some(code) = methods.get(name) {
                 fake.put(code + 0x200 + n * 8, &mark.to_le_bytes());
@@ -286,6 +286,29 @@ fn another_build_has_neither() {
     }
 }
 
+/// What the engine hands out for one of the new slots is nothing, or not what it was.
+#[test]
+fn a_wrong_object_costs_only_what_needs_it() {
+    for (which, (_, _, name)) in IFACES.into_iter().enumerate() {
+        for class in [None, Some("IClientOtherMap")] {
+            let mut setup = tested();
+            setup.play_classes[which] = class;
+            let (test, mut core) = running(setup);
+            assert!(core.sign_in.is_some() && core.reach() == Reach::Change);
+            assert!(core.social_reach() == crate::SocialReach::Full, "{name}");
+            assert_eq!(core.play().is_some(), which >= 2, "{name}");
+            open_gates(&test, &mut core);
+            extra::reset();
+            let page = core.extras().unwrap();
+            let text = page.launch_text(APP);
+            assert_eq!(text == LaunchText::Unknown, name == "get config", "{name}");
+            let goals = page.goals(APP, Instant::now());
+            assert_eq!(goals.is_none(), name == "get stats", "{name}");
+            assert!(!calls().contains(&"bad arguments"));
+        }
+    }
+}
+
 #[test]
 fn a_log_off_ends_everything() {
     let (test, mut core) = ready();
@@ -412,4 +435,19 @@ fn a_rule_about_saves_that_was_cut_off_is_none() {
         w.data.insert((APP, "ufs/savefiles/0/path"), long);
     });
     assert!(!game.play_facts(APP).unwrap().can);
+}
+
+#[test]
+fn a_rule_about_saves_that_is_no_utf8_is_none() {
+    let (test, mut core) = ready();
+    open_gates(&test, &mut core);
+    extra::store_of(APP, "70_eula_0", 1);
+    world(|w| {
+        let name = b"sav\xFFes".to_vec();
+        w.data.insert((APP, "ufs/savefiles/0/path"), name);
+    });
+    let game = core.play().unwrap();
+    while game.play_facts(APP).unwrap().why == PlayWhy::Busy {}
+    let facts = game.play_facts(APP).unwrap();
+    assert_eq!((facts.can, facts.why), (false, PlayWhy::Folder));
 }

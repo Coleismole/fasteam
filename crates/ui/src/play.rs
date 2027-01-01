@@ -34,6 +34,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const MAX_WAY: usize = 40;
 const LIST_DAMAGED: &str = "The list of saves that are only on this PC was damaged.";
 const CHECK_IN_STEAM: &str = "Check your last games in Steam.";
+const NOT_YET_SAVED: &str = "Steam does not say yet that this save is in the cloud.";
 const NO_GOALS: &str = "Steam has no achievements for this game, or did not answer.";
 const NO_DLC: &str = "Steam knows no DLC for this game, or did not answer.";
 const ASKING: &str = "Asking Steam...";
@@ -162,8 +163,10 @@ fn steam_error(code: u8) -> String {
     format!("{text} (code {code})")
 }
 
-fn strip(step: RunStep, name: &str) -> String {
+/// `stays`: nothing of the saves comes from the cloud or goes there.
+fn strip(step: RunStep, stays: bool, name: &str) -> String {
     match step {
+        RunStep::Cloud | RunStep::Saving if stays => "Saves stay on this PC".to_owned(),
         RunStep::Preparing => format!("Preparing {name}"),
         RunStep::Cloud => "Loading saves from the cloud".to_owned(),
         RunStep::Starting => format!("Starting {name}"),
@@ -199,6 +202,7 @@ struct Run {
     why: PlayWhy,
     code: u8,
     foreign: bool,
+    stays: bool,
     /// "Stop" or "Cancel" was sent for this step.
     asked: bool,
     /// The game still runs, long after "Stop".
@@ -225,6 +229,7 @@ struct Waiting {
     app: u32,
     /// It came from a strip, not from the page.
     strip: bool,
+    act: Option<RunAct>,
     /// The launch options that it saves.
     text: Option<Secret>,
 }
@@ -350,6 +355,7 @@ impl State {
             request,
             app,
             strip,
+            act: None,
             text,
         });
         match strip {
@@ -361,6 +367,7 @@ impl State {
 
     fn act(&mut self, app: u32, what: RunAct, strip: bool) -> Option<PlayOrder> {
         let request = self.request(app, strip, None)?;
+        self.waiting.last_mut()?.act = Some(what);
         Some(PlayOrder::Act { request, app, what })
     }
 
@@ -497,7 +504,10 @@ impl State {
                 why,
                 code,
                 foreign,
+                stays,
             } => {
+                // The times of this one, if there are any, come after it.
+                self.clashes.remove(&app);
                 let old = self.run.take();
                 let old = old.filter(|old| (old.app, old.step) == (app, step));
                 let (asked, deaf) = old.map_or((false, false), |old| (old.asked, old.deaf));
@@ -507,6 +517,7 @@ impl State {
                     why,
                     code,
                     foreign,
+                    stays,
                     asked,
                     deaf,
                     read: false,
@@ -516,7 +527,11 @@ impl State {
             PlayMsg::Unsaved(unsaved) => {
                 self.clashes.retain(|app, _| {
                     let run = self.run.as_ref().is_some_and(|run| run.app == *app);
-                    run || unsaved.iter().any(|one| one.app == *app)
+                    match unsaved.iter().find(|one| one.app == *app) {
+                        // As for `Run`.
+                        Some(one) => one.why != PlayWhy::Conflict,
+                        None => run,
+                    }
                 });
                 self.unsaved = unsaved;
             }
@@ -559,7 +574,14 @@ impl State {
                     return;
                 };
                 let open = self.waiting.swap_remove(at);
-                let no = why(reason, code, clash(app, self));
+                let clash = clash(app, self);
+                let no = match open.act {
+                    Some(RunAct::DoneInSteam) if reason == PlayWhy::CloudFailed => {
+                        NOT_YET_SAVED.to_owned()
+                    }
+                    Some(RunAct::DoneInSteam | RunAct::SaveAgain) => why_unsaved(reason, clash),
+                    _ => why(reason, code, clash),
+                };
                 if open.strip {
                     if reason != PlayWhy::None {
                         if let Some(run) = self.run.as_mut().filter(|run| run.app == open.app) {
@@ -900,8 +922,11 @@ impl Games {
                 page.and_then(|page| self.clash(page.app, state)),
             )
         });
-        // With the gate shut nobody has asked the core, so "unknown" would be wrong.
+        // With the gate shut nobody has asked the core, so "unknown" would be wrong. Of a save that
+        // is only here, the strip says more: what the core remembers can be from before the game.
+        let only_here = page.is_some_and(|page| state.unsaved.iter().any(|o| o.app == page.app));
         let cloud = match facts {
+            _ if only_here => "",
             Some(facts) if facts.why != PlayWhy::Gate || facts.cloud != Cloud::Unknown => {
                 cloud(facts.cloud)
             }
@@ -930,7 +955,7 @@ impl Games {
         if let Some(run) = state.run.as_ref().filter(|run| !run.read) {
             let name = self.name(run.app);
             font = fonts::family(&name);
-            text = upper(strip(run.step, &name));
+            text = upper(strip(run.step, run.stays, &name));
             match run.step {
                 RunStep::Running if run.deaf => text = NO_REACTION.to_owned(),
                 RunStep::Running if run.asked => text = "Stopping".to_owned(),

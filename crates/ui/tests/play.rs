@@ -281,6 +281,7 @@ impl Test {
             why,
             code,
             foreign: false,
+            stays: false,
         });
     }
 
@@ -407,6 +408,10 @@ fn the_line_about_the_cloud() {
         options: vec![],
     });
     assert!(!test.has_text("Cloud:"), "nobody has asked the core");
+    test.facts(0, PlayWhy::Crashed, &[]);
+    test.text("Cloud: up to date");
+    test.unsaved(&[(APP, PlayWhy::Crashed, false)]);
+    assert!(!test.has_text("Cloud:"), "it can be from before the game");
 }
 
 #[test]
@@ -520,6 +525,52 @@ fn a_run_from_start_to_end() {
 }
 
 #[test]
+fn a_save_that_stays_here_is_not_promised_to_the_cloud() {
+    let test = Test::new();
+    for step in [RunStep::Cloud, RunStep::Saving] {
+        test.take(PlayMsg::Run {
+            app: APP,
+            step,
+            why: PlayWhy::None,
+            code: 0,
+            foreign: false,
+            stays: true,
+        });
+        test.text("Saves stay on this PC");
+        assert!(!test.has_text("cloud"));
+    }
+}
+
+#[test]
+fn a_new_conflict_does_not_show_the_times_of_an_old_one() {
+    let clash = PlayMsg::Clash {
+        app: APP,
+        here: 5,
+        cloud: 6,
+    };
+    let test = Test::new();
+    test.run(RunStep::Idle, PlayWhy::Conflict, 0);
+    test.take(clash);
+    assert!(test.has_text("This PC: time 5. Cloud: time 6."));
+    test.run(RunStep::Preparing, PlayWhy::None, 0);
+    test.run(RunStep::Cloud, PlayWhy::None, 0);
+    test.run(RunStep::Idle, PlayWhy::Conflict, 0);
+    assert!(test.has_text("differ. Nothing was changed."));
+    test.run(RunStep::Idle, PlayWhy::None, 0);
+
+    let conflict = [(OTHER, PlayWhy::Conflict, false)];
+    test.unsaved(&conflict);
+    test.take(PlayMsg::Clash {
+        app: OTHER,
+        here: 7,
+        cloud: 8,
+    });
+    assert!(test.has_text("This PC: time 7. Cloud: time 8."));
+    test.unsaved(&conflict);
+    assert!(test.has_text("differ. Nothing was changed.") && !test.has_text("time 7"));
+}
+
+#[test]
 fn cancel_and_stop() {
     let test = Test::new();
     test.run(RunStep::Cloud, PlayWhy::None, 0);
@@ -571,6 +622,7 @@ fn a_game_that_fasteam_did_not_start() {
             why,
             code: 0,
             foreign: true,
+            stays: false,
         });
     };
     run(RunStep::Running, PlayWhy::None);
@@ -609,7 +661,23 @@ fn saves_that_are_not_in_the_cloud() {
         why: PlayWhy::CloudFailed,
         code: 0,
     });
-    assert!(test.has_text("The cloud did not answer"));
+    test.text("Steam does not say yet that this save is in the cloud.");
+    for (request, why, text) in [
+        (2, PlayWhy::SignedOut, "The connection was lost. This save"),
+        (3, PlayWhy::Busy, "Something else has to finish first."),
+    ] {
+        test.click("Try again");
+        test.confirm("Try again");
+        assert!(test.sent() == [act(request, OTHER, RunAct::SaveAgain)]);
+        test.unsaved(&[(OTHER, PlayWhy::Crashed, true)]);
+        test.take(PlayMsg::Answer {
+            request,
+            app: OTHER,
+            why,
+            code: 0,
+        });
+        assert!(test.has_text(text) && !test.has_text("starts games only"));
+    }
 
     // Two more, one of them the list itself.
     test.take(PlayMsg::Clash {
@@ -646,7 +714,7 @@ fn saves_that_are_not_in_the_cloud() {
     test.games.open_page(None);
     test.run(RunStep::Idle, PlayWhy::None, 0);
     test.click("Done in Steam");
-    assert!(test.sent() == [act(2, 0, RunAct::DoneInSteam)]);
+    assert!(test.sent() == [act(4, 0, RunAct::DoneInSteam)]);
     test.unsaved(&[]);
     assert!(!test.has_text("cloud") && test.buttons().is_empty());
 }
