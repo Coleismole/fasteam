@@ -12,7 +12,9 @@
 param([Parameter(Mandatory = $true)][string]$Options, [string]$Features = '')
 
 function Invoke-Test([string]$What) {
-    cmd /c "cargo test --locked --no-fail-fast $What $Features 2>&1" | Tee-Object -Variable lines | Out-Host
+    # Alone, the core does not know the features of the host by their name.
+    $own = if ($What -match '^-p hushwisp-core\b' -and $What -notmatch '-p hushwisp(\s|$)') { $Features -replace 'hushwisp/', 'hushwisp-core/' } else { $Features }
+    cmd /c "cargo test --locked --no-fail-fast $What $own 2>&1" | Tee-Object -Variable lines | Out-Host
     [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines }
 }
 function Get-Reasons($Lines) {
@@ -34,7 +36,7 @@ foreach ($program in $again) {
     $second = Invoke-Test $program
     if ($second.Code -eq 0) { continue }
     $bad = $true
-    Write-Output "::error title=Failed twice::$program%0A$(Get-Reasons $second.Lines)"
+    Write-Output "::error title=Failed twice::$program%0A$(Get-Reasons $second.Lines)%0A--- the first time%0A$(Get-Reasons $first.Lines)"
 }
 if ($bad) { exit 1 }
 Write-Output "::warning title=Passed only when run again::$($again -join '%0A')%0A$(Get-Reasons $first.Lines)"
