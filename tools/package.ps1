@@ -29,14 +29,14 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $env:CARGO_TERM_COLOR = 'never'
 
 $readme = @'
-hushwisp VERSION - development build
+hushwisp VERSION - early test version
 ===================================
 
-A lightweight desktop client for Steam on Windows. This is a test version: it can sign in, show your
-library, install, update, verify and uninstall games, and open Steam's web pages. Writing to
-friends and showing them your state are switched off until tests have proven them. So is everything
-about starting games: hushwisp does not start any yet, also not through Steam, and it does not show
-achievements, DLC or launch options. It is meant for developers only.
+A lightweight desktop client for Steam on Windows. It can sign in, show your library, install,
+update, verify and uninstall games, and open Steam's web pages. Writing to friends and showing
+them your state are switched off until tests have proven them. So is everything about starting
+games: hushwisp does not start any yet, also not through Steam, and it does not show achievements,
+DLC or launch options. This is an early test version: use it only if you accept the risks below.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve

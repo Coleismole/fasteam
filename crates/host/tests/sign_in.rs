@@ -841,6 +841,11 @@ fn takeover_at_every_stage() {
         ("sign-out", ",signed_in=1", false, &|_, w| {
             w.wait_stage(Stage::In);
             w.send(&UiMsg::SignOut);
+            // Otherwise stock Steam can be there before the host has read it.
+            wait_for("sign-out", LONG, || {
+                let last = views(w).pop().map(|view| view.stage);
+                (last != Some(Stage::In)).then_some(())
+            });
         }),
     ];
     for (what, extra, stored, prepare) in cases {

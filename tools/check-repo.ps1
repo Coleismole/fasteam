@@ -144,7 +144,7 @@ $packages = @($all | ForEach-Object { $_ -replace ' \(\*\)$', '' } | Where-Objec
 if ($packages.Count -lt 10) { throw 'cargo listed too few packages.' }
 foreach ($line in $packages) {
     $package, $licence = $line -split '\|', 2
-    # Our own crates show their folder. They have no licence until the owner picks one.
+    # Our own crates show their folder. Theirs is in LICENSE.
     if ($package -match '^hushwisp[a-z-]* v[^ ]+ \(') { continue }
     if (-not (Test-Licence $licence)) { $problems.Add("dependency ${package}: licence '$licence' is not allowed") }
 }

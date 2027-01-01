@@ -156,6 +156,8 @@ function Compare-Machine($Before, $After, [string]$When) {
     $bad = @(foreach ($change in $changes) {
             if ($change.Kind -eq 'Registry') {
                 if ($change.Name -match $notes) { continue }
+                # Keys of Windows itself, which a fresh machine does not have yet. They stay, empty.
+                if ($change.Name -match '\\CurrentVersion\\(Run|Uninstall)$') { continue }
                 if ($change.Text -match $ours -or $change.Name -match $strict) { $change.Name }
             } elseif ($change.Name -match '\\Temp\\') {
                 # The setup that moved itself may stay.

@@ -958,11 +958,15 @@ fn windows_leak_nothing() {
         });
         last = window;
         if n == 9 {
+            std::thread::sleep(SECOND);
             handles = host.handles();
         }
     }
-    let after = host.handles();
-    assert!(after <= handles + 3, "{handles} then {after}");
+    // A leak would be one for each of the 40 windows since. Windows itself opens a few now and then:
+    // over 200 windows the number stayed the same but for 2.
+    wait_for("leak check", LONG, || {
+        (host.handles() <= handles + 8).then_some(())
+    });
     assert_eq!(
         query(&mock) & (control::SOCIAL_LIST | control::SOCIAL_CHAT),
         0

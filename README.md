@@ -1,14 +1,14 @@
 # hushwisp
 
-An experiment: a lightweight desktop client for Steam on Windows, written in Rust. It shows its library, friends and
+An unofficial, lightweight desktop client for Steam on Windows, written in Rust. It was called fasteam until the end of 2026. It shows its library, friends and
 downloads without a browser. Only Steam's web pages need one: they open in a program of their own, with the browser part
 of Windows, and nothing of it stays in memory when that window closes.
 
-**Status: for developers.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in, a
+**Status: early test version, for people who accept the risks below.** It has a tray icon that keeps Valve's core loaded, and a window with sign-in, a
 list of your games and of the others that are installed on the PC, friends with chat, downloads, and doors to Steam's web
 pages. Sign-in by QR code, the library and the hand-over to stock Steam are tested with a real account. Not tested with
-one: signing in by password, which is therefore hidden, signing out and in again, and a lost internet connection. There
-are no releases, and the builds are not meant for users.
+one: signing in by password, which is therefore hidden, signing out and in again, and a lost internet connection.
+Installer and updates are tested on throwaway machines only.
 
 **Installing, updating, verifying and uninstalling games work, but are new.** With the real core they were tested with one small
 test app of Valve, not with a large game. They work only with Steam versions that hushwisp knows.
@@ -44,7 +44,7 @@ Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/p
 
 ## Installing
 
-There is nothing to download yet. This is how it works once there is a release, and why Windows warns about it.
+The files are on the [release page](https://github.com/Coleismole/hushwisp/releases).
 
 **Windows will warn you.** hushwisp is not signed with a certificate, because that costs money and a proof of identity.
 
@@ -349,3 +349,9 @@ with exit code 2 if you have not agreed on the first page of hushwisp yet:
   chosen a state.
 - `window-effect` compares the core with a window open, minimised, closed, of another program, and with a slower timer.
   It takes about 12 minutes.
+
+## Licence
+
+The code of hushwisp is under the [MIT licence](LICENSE). That covers neither the name Steam nor anything of Valve. The parts
+that others have written keep their own licences. `THIRD-PARTY.txt` in every package lists them, among them
+[Slint](https://slint.dev), which hushwisp uses under its royalty-free licence.

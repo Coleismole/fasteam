@@ -9,7 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hushwisp_ipc::{control, Snapshot};
@@ -211,9 +211,25 @@ fn stamp(path: &Path, version: Version) {
     assert!(done, "{}", std::io::Error::last_os_error());
 }
 
+/// Nobody else may write into it, as in a real `%LOCALAPPDATA%`. On other drives, like the one of
+/// GitHub's machines, every user may, and then the setup rightly refuses the folder.
 fn root() -> PathBuf {
-    let name = format!("setup-{}", std::process::id());
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    let make = || {
+        let name = format!("setup-{}", std::process::id());
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&root).unwrap();
+        let user = format!("{}:(OI)(CI)F", std::env::var("USERNAME").unwrap());
+        let done = Command::new("icacls")
+            .arg(&root)
+            .args(["/inheritance:r", "/grant:r", &user])
+            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+            .output()
+            .unwrap();
+        assert!(done.status.success());
+        root
+    };
+    ROOT.get_or_init(make).clone()
 }
 
 /// The folder with the files of a version. Made once for all tests.
@@ -282,11 +298,15 @@ impl Pc {
         self.programs().join(name)
     }
 
-    /// Quits and removes the programs. One that is just ending can still hold them for a moment.
+    /// Quits and removes the programs. One that is just ending can still hold them for a moment, and
+    /// one of several starts can have waited for its turn, which comes only now.
     pub fn wipe(&self) {
         self.quit();
         let programs = self.programs();
         wait("an empty folder", || {
+            if self.state().is_some() {
+                self.quit();
+            }
             !programs.exists() || fs::remove_dir_all(&programs).is_ok()
         });
     }

@@ -359,10 +359,17 @@ pub fn risk_file(mock: &Mock) -> PathBuf {
     mock.data().join("risk.bin")
 }
 
-/// Whether there is a mark other than the one for friends and chat. That one is set for 10 s after
-/// every sign-in.
+/// Whether a mark stays, other than the one for friends and chat, which is set for 10 s after every
+/// sign-in. Reading the library sets one of its own for a moment.
 pub fn has_mark(mock: &Mock) -> bool {
-    fs::read(risk_file(mock)).is_ok_and(|mark| mark != [5])
+    let begin = Instant::now();
+    while fs::read(risk_file(mock)).is_ok_and(|mark| mark != [5]) {
+        if begin.elapsed() > 3 * SECOND {
+            return true;
+        }
+        std::thread::sleep(SECOND / 50);
+    }
+    false
 }
 
 pub fn library_sent(mock: &Mock) -> bool {
