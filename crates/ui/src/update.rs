@@ -165,9 +165,19 @@ impl App {
         }));
         updates.on_ask(on(|app| {
             let mut upkeep = app.upkeep.borrow_mut();
-            upkeep.asked = Some(upkeep.update.version);
+            // It failed before this start of the host, which has to find the version again first.
+            let look = upkeep.update.size == 0;
+            if look {
+                upkeep.clicked = true;
+            } else {
+                upkeep.asked = Some(upkeep.update.version);
+            }
             drop(upkeep);
-            app.refresh_updates();
+            if look {
+                app.update_act(UpdateAct::Look);
+            } else {
+                app.refresh_updates();
+            }
         }));
         updates.on_yes(on(|app| {
             let asked = app.upkeep.borrow_mut().asked.take();
@@ -261,7 +271,8 @@ impl App {
             } == new;
         if asking {
             let web_open = !matches!(web, WebState::Closed | WebState::Failed);
-            updates.set_question(text::ask_update(update.size, web_open).into());
+            let version = text::release(update.version);
+            updates.set_question(text::ask_update(&version, update.size, web_open).into());
         }
         updates.set_strip(new.text.into());
         updates.set_percent(new.percent.into());

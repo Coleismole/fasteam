@@ -228,8 +228,9 @@ A setup to try out needs the files of a zip:
 ```powershell
 cargo build --release --locked -p fasteam -p fasteam-ui -p fasteam-web -p fasteam-setup
 powershell -ExecutionPolicy Bypass -File tools\package.ps1 -BinDir target\release -OutDir target\dist
-Expand-Archive target\dist\fasteam-0.1.0-x64.zip target\payload
+Expand-Archive -Force target\dist\fasteam-0.1.0-x64.zip target\payload
 $env:FASTEAM_PAYLOAD = "$PWD\target\payload"; cargo build --release --locked -p fasteam-setup
+Remove-Item Env:FASTEAM_PAYLOAD   # the setup inside the zip must have no payload
 target\release\fasteam-setup.exe --mock=dev   # into the folder of a mock, not for real
 ```
 

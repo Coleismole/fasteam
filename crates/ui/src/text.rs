@@ -179,15 +179,15 @@ pub fn not_updated(version: &str) -> String {
     format!("Version {version} was not installed.")
 }
 
-pub fn ask_update(size: u32, web_open: bool) -> String {
+pub fn ask_update(version: &str, size: u32, web_open: bool) -> String {
     let web = if web_open {
         " The web window closes."
     } else {
         ""
     };
     format!(
-        "fasteam loads {} MB from GitHub, closes, and starts again. A running download stops, and \
-         the list of downloads is lost.{web}",
+        "Update to version {version}? fasteam loads {} MB from GitHub, closes, and starts again. A \
+         running download stops, and the list of downloads is lost.{web}",
         size.div_ceil(1_000_000)
     )
 }
@@ -686,8 +686,9 @@ mod tests {
             "Of 31 December 2027, commit 0123456789ab"
         );
         assert_eq!(built("", commit), "Commit 0123456789ab");
-        assert!(ask_update(12_000_001, false).starts_with("fasteam loads 13 MB from GitHub"));
-        assert!(ask_update(1, true).ends_with("The web window closes."));
+        assert!(ask_update("0.6.0", 12_000_001, false)
+            .starts_with("Update to version 0.6.0? fasteam loads 13 MB from GitHub"));
+        assert!(ask_update("0.6.0", 1, true).ends_with("The web window closes."));
     }
 
     #[test]

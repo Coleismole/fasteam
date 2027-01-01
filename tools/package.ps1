@@ -21,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $programs = 'fasteam.exe', 'fasteam-ui.exe', 'fasteam-web.exe', 'fasteam-setup.exe'
 $sizeLimit = 25MB
+$setupLimit = 3MB # without a payload it has less than 1 MB
 $utf8 = New-Object Text.UTF8Encoding $false
 # cargo writes UTF-8. Windows PowerShell would otherwise read it with the OEM code page.
 [Console]::OutputEncoding = $utf8
@@ -64,7 +65,7 @@ YOUR DATA
   your password), your settings, cover pictures, and logs without names, ids or games. Signing out
   deletes the sign-in and the covers.
 - If you choose it, fasteam asks github.com once a day for a new version. GitHub then sees your IP
-  address and the version you have. Without that choice it asks only when you click "Look now".
+  address and the version you have. Without that choice it asks only when you click "Look now".NOUPDATES
 - Everything else fasteam asks only Valve: its sign-in service, after you ask for that, and its picture servers
   for the covers and the friends that you scroll past. The Steam core has its own connection to Steam.
 - fasteam shows nothing about you to your friends until you choose a state in the tab Friends.
@@ -302,6 +303,12 @@ try {
         }
         Assert-NoUserPath $source
     }
+    if ((Get-Item -LiteralPath $sources[3]).Length -gt $setupLimit) {
+        throw 'fasteam-setup.exe has a payload already. Build it again without FASTEAM_PAYLOAD.'
+    }
+    $keys = [IO.File]::ReadAllText((Join-Path $root 'crates\update\src\keys.rs'))
+    if ($keys -notmatch '(?m)^const TRIED: bool = (true|false);') { throw 'keys.rs does not say whether updates are on.' }
+    $noUpdates = if ($Matches[1] -eq 'false') { "`n  Updates are not switched on in this version yet: it never asks, and has no `"Look now`"." } else { '' }
     $licence = Join-Path $root 'LICENSE'
     $ownLicence = if (Test-Path -LiteralPath $licence -PathType Leaf) { Read-Text $licence }
     elseif ($Release) { throw 'There is no LICENSE. Without one nobody may pass fasteam on, so there is no release.' }
@@ -311,7 +318,7 @@ try {
     $stage = (New-Item -ItemType Directory -Path (Join-Path $out "stage-$([guid]::NewGuid().ToString('N'))")).FullName
     foreach ($source in $sources) { Copy-Item -LiteralPath $source -Destination $stage }
     $crlf = { param([string]$Text) $Text -replace "`r", '' -replace "`n", "`r`n" }
-    [IO.File]::WriteAllText((Join-Path $stage 'README.txt'), (& $crlf ($readme.Replace('VERSION', $version) + "`n")), $utf8)
+    [IO.File]::WriteAllText((Join-Path $stage 'README.txt'), (& $crlf ($readme.Replace('VERSION', $version).Replace('NOUPDATES', $noUpdates) + "`n")), $utf8)
     [IO.File]::WriteAllText((Join-Path $stage 'THIRD-PARTY.txt'), (& $crlf (New-ThirdPartyText)), $utf8)
     [IO.File]::WriteAllText((Join-Path $stage 'LICENSE.txt'), (& $crlf "$ownLicence`n"), $utf8)
 

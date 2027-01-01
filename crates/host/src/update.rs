@@ -531,6 +531,8 @@ pub struct Updates {
     state: UpdateState,
     why: Why,
     offer: Option<Offer>,
+    /// What the setup could not install before this start. Until a look has found something out.
+    failed: Option<Version>,
     /// The user has asked for this look.
     by_user: bool,
     job: Option<Job>,
@@ -575,6 +577,7 @@ impl Updates {
             state,
             why: Why::None,
             offer: None,
+            failed: None,
             by_user: false,
             job: None,
         }
@@ -605,6 +608,7 @@ impl Updates {
             why = hurdle;
         }
         let back = (self.why == Why::WentBack).then_some(self.memory.went_back);
+        let failed = self.failed.filter(|_| self.state == UpdateState::Failed);
         let percent = match (&self.job, self.state) {
             (Some(job), UpdateState::Loading) => job.progress.percent.load(SeqCst) as u8,
             (_, UpdateState::Starting) => 100,
@@ -613,7 +617,7 @@ impl Updates {
         Update {
             state: self.state,
             why,
-            version: release(self.offer().or(back).unwrap_or(NONE)),
+            version: release(self.offer().or(back).or(failed).unwrap_or(NONE)),
             date: self.offer.map_or([0; 10], |offer| offer.date),
             size: self.offer.map_or(0, |offer| offer.size),
             percent,
@@ -673,6 +677,9 @@ impl Updates {
             return false;
         }
         self.by_user = by_user;
+        if !by_user {
+            self.failed = None; // told once is enough
+        }
         // Before the request, so that a crash or a restart does not add another one.
         self.remember(|memory| memory.last_try = unix_now());
         clock.last_try.store(self.memory.last_try, SeqCst);
@@ -818,7 +825,7 @@ impl Updates {
             version = logged(version),
             newer = is_newer
         );
-        self.offer = None;
+        (self.offer, self.failed) = (None, None);
         if !is_newer {
             self.set(UpdateState::Idle, Why::None);
         } else if version == self.memory.went_back {
@@ -894,6 +901,7 @@ impl Updates {
                 true => Why::WentBack,
                 false => Why::Disk,
             };
+            self.failed = Some(outcome.to);
             self.set(UpdateState::Failed, why);
         }
         Some(outcome)

@@ -1290,7 +1290,7 @@ impl Test {
     }
 
     /// The keys of `key` while it is held down for a while.
-    fn hold(&self, key: Key) {
+    pub fn hold(&self, key: Key) {
         for _ in 0..5 {
             let text = key.into();
             self.screen
@@ -1302,7 +1302,7 @@ impl Test {
             .dispatch_event(WindowEvent::KeyReleased { text });
     }
 
-    fn push(&self, key: Key) {
+    pub fn push(&self, key: Key) {
         let text = key.into();
         self.screen.dispatch_event(WindowEvent::KeyPressed { text });
         self.settle();

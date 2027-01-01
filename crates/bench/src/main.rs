@@ -47,8 +47,8 @@ fn main() -> ExitCode {
         None => Err(USAGE.to_owned()),
         Some(Command::Run { options, json }) => run(&options, json.as_deref()),
         Some(Command::WindowEffect { dir, json }) => window_effect(&dir, json.as_deref()),
-        Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|()| {
-            println!("no-steam: parked and quit as expected");
+        Some(Command::NoSteam { dir }) => scenario::no_steam(&dir).map(|park| {
+            println!("no-steam: parked with {} and quit as expected", park.code());
             true
         }),
         Some(Command::Pe(files)) => check_files(&files),

@@ -145,7 +145,7 @@ jobs:
         run: ./tools/release-text.ps1 -Folder $env:DIST -Commit $env:GITHUB_SHA
       - name: Static rules
         run: ./target/release/fasteam-bench.exe pe $env:APP\fasteam.exe $env:APP\fasteam-ui.exe $env:APP\fasteam-web.exe $env:APP\fasteam-setup.exe $env:SETUP
-      - name: Start on a PC without Steam
+      - name: Start on a PC without Steam, as far as the first page
         run: ./target/release/fasteam-bench.exe no-steam --dir $env:APP
       - name: Benchmark with the mock core
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json

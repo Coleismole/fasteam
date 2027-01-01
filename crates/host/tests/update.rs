@@ -841,7 +841,7 @@ fn the_result_is_shown_once() {
     result(1);
     let (_host, window) = start(&rig.mock);
     let update = wait_update(&window, UpdateState::Failed, UpdateWhy::Disk);
-    assert_eq!(update.version, [0; 3]);
+    assert_eq!((update.version, update.size), (NEW, 0));
     act(&window, UpdateAct::Look);
     let update = wait_update(&window, UpdateState::Found, UpdateWhy::None);
     assert_eq!(update.version, NEW);

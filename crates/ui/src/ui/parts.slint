@@ -79,7 +79,10 @@ component ChoiceBase inherits Rectangle {
         }
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
-                root.choose();
+                // A held key would tick the box and take it back again and again.
+                if !event.repeat {
+                    root.choose();
+                }
                 return accept;
             }
             reject

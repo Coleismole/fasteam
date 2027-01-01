@@ -312,11 +312,43 @@ fn the_first_page_knows_this_pc() {
         Some("Without a name")
     );
     // The keys still work after the button is gone.
+    test.press(Key::Tab);
     test.press(Key::Space);
     assert_eq!(
         test.tick("I have understood this").accessible_checked(),
         Some(true)
     );
+}
+
+#[test]
+fn a_held_key_ticks_no_box() {
+    let test = Test::new("welcome-held");
+    test.welcome(
+        IDLE,
+        Pc {
+            steam: false,
+            ..INSTALLED_HERE
+        },
+    );
+    let box_is_on = || test.tick("I have understood this").accessible_checked() == Some(true);
+    // The box, two choices, "Get Steam", "Look again": the consent is not for that button.
+    test.press(Key::Tab);
+    test.press(Key::Tab);
+    test.press(Key::Tab);
+    test.push(Key::Return);
+    test.hold(Key::Return);
+    assert!(test.sent() == [UiMsg::FindSteam]);
+    assert!(!box_is_on());
+
+    test.press(Key::Tab);
+    for on in [true, false] {
+        test.push(Key::Space);
+        test.hold(Key::Space);
+        assert_eq!(box_is_on(), on);
+    }
+    test.push(Key::Return);
+    test.hold(Key::Return);
+    assert!(box_is_on());
 }
 
 #[test]
@@ -487,8 +519,8 @@ fn an_update_is_asked_first() {
     assert!(test.sent() == [UiMsg::Update(UpdateAct::OpenPage)]);
 
     test.click(&test.button("Update"));
-    let question = "fasteam loads 13 MB from GitHub, closes, and starts again. A running download \
-                    stops, and the list of downloads is lost.";
+    let question = "Update to version 0.6.0? fasteam loads 13 MB from GitHub, closes, and starts \
+                    again. A running download stops, and the list of downloads is lost.";
     assert!(test.has_text(question));
     // The focus is on Cancel.
     test.press(Key::Return);
@@ -585,6 +617,28 @@ fn a_failure_can_be_closed_and_tried_again() {
     assert!(test.sent() == [UiMsg::Open(To::Project)]);
     test.event(Event::Lost);
     assert!(!test.has_words("not signed by us"));
+}
+
+#[test]
+fn a_failure_before_the_restart_is_looked_for_again() {
+    let test = Test::new("update-failed-before");
+    test.library(many(3));
+    let failed = Update {
+        state: UpdateState::Failed,
+        why: UpdateWhy::Disk,
+        size: 0,
+        date: [0; 10],
+        ..FOUND
+    };
+    test.update(failed);
+    test.sent();
+    assert!(test.has_words("Version 0.6.0 was not installed."));
+    test.click(&test.button("Try again"));
+    assert!(test.sent() == [UiMsg::Update(UpdateAct::Look)]);
+    assert!(!test.has_words("fasteam loads"));
+    test.update(FOUND);
+    test.click(&test.button("Update"));
+    assert!(test.has_words("Update to version 0.6.0?"));
 }
 
 /// `crates/bench/src/update.rs` presses these keys. Its messages carry no Shift.

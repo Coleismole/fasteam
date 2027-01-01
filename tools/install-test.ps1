@@ -259,8 +259,10 @@ try {
     Assert ((Invoke-Lowered $highSetup '--quiet') -eq 1) 'a version that does not start is refused'
     Assert-Installed $version
     Assert (@(Wait-Host).Count -eq 1) 'the old one runs again'
-    $result = Join-Path $data 'update\result'
-    Assert ((Test-Path -LiteralPath $result) -and [IO.File]::ReadAllText($result).Contains("`ncode 10`nfrom $version`nto $high`n")) 'and can say so'
+    # It has read the result and deleted it at its start.
+    $line = "update\.result good=false not_started=true from=$([regex]::Escape("$version")) to=$([regex]::Escape("$high"))\s*$"
+    Assert (@(@(Get-Content -LiteralPath "$data\logs\host.log") -match $line).Count -eq 1) 'and knows why'
+    Assert (-not (Test-Path -LiteralPath "$data\update\result")) 'and says it only once'
     Assert ((Invoke-Lowered $lowSetup '--quiet') -eq 5) 'an older version is refused'
     Assert-Installed $version
 

@@ -876,8 +876,9 @@ fn combine(windows: &[Window]) -> Totals {
     }
 }
 
-/// On a PC without Steam the shipped program must park cleanly. CI only.
-pub fn no_steam(dir: &Path) -> Result<(), String> {
+/// On a PC without Steam the shipped program must park cleanly. CI only. Returns where it parked: on a
+/// PC that never had fasteam that is the first page, and then nothing has looked for Steam yet.
+pub fn no_steam(dir: &Path) -> Result<ParkReason, String> {
     if steam_is_installed() {
         return Err("Steam is installed here, this check is for CI machines only".into());
     }
@@ -892,7 +893,6 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
         other => Some(other),
     });
     let state = parked.ok_or("the host did not park within 10 s")??;
-    // A PC that never had fasteam stops at the first page, before it looks for Steam.
     let expected = [ParkReason::NoInstall, ParkReason::Welcome];
     if state.state != CoreState::Parked || !expected.contains(&state.park) {
         return Err(format!(
@@ -900,7 +900,8 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
             describe(&state)
         ));
     }
-    host.quit()
+    host.quit()?;
+    Ok(state.park)
 }
 
 fn steam_is_installed() -> bool {

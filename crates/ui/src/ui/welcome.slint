@@ -6,7 +6,7 @@ import { NoticeChoice, StartChoice, UpdateChoice } from "update.slint";
 // The first page. Nothing of Steam is loaded before "Start fasteam".
 export component WelcomePage inherits VerticalLayout {
     // Not on the box: the page is there to be read first.
-    FocusHolder { }
+    page-keys := FocusHolder { }
     scroll := ScrollView {
         vertical-stretch: 1;
         content-width: self.visible-width;
@@ -27,7 +27,7 @@ export component WelcomePage inherits VerticalLayout {
                 Body { text: "While it runs, updates that Steam starts by itself are held back."; }
                 Body { text: "When you open Steam, fasteam gives way."; }
             }
-            understood := TickBox {
+            TickBox {
                 text: "I have understood this";
                 chosen: ThisPc.understood;
                 choose => {
@@ -60,8 +60,9 @@ export component WelcomePage inherits VerticalLayout {
                     AimedButton {
                         text: "Look again";
                         chosen => {
-                            // It may be gone with the answer.
-                            understood.focus();
+                            // It may be gone with the answer. Not to the box: no key for this button
+                            // may reach it.
+                            page-keys.focus();
                             ThisPc.find-steam();
                         }
                     }
