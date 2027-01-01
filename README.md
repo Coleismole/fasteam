@@ -15,10 +15,15 @@ test app of Valve, not with a large game. They work only with Steam versions tha
 
 **With the real core, chats can be read, but not answered. Writing, and showing your state to friends, are built but
 switched off** until live tests have shown that they are safe. Until then they work only with the mock core described below.
-fasteam cannot start games.
+
+**fasteam does not start games yet.** Starting them, with the cloud saves before and after, is built and works with the mock
+core. It stays switched off, and no window shows a Play button, until live tests have shown that no save is lost. The same
+goes for "Start in Steam", achievements, the list of DLC, the launch options and accepting a licence.
 
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md),
-[Phase 3](docs/phase3/SPEC.md), [Phase 4](docs/phase4/SPEC.md) and [Phase 6](docs/phase6/SPEC.md).
+[Phase 3](docs/phase3/SPEC.md), [Phase 4](docs/phase4/SPEC.md), [Phase 5](docs/phase5/SPEC.md) and
+[Phase 6](docs/phase6/SPEC.md). What Steam's own client can do and fasteam cannot is in the
+[parity checklist](docs/phase5/PARITY.md).
 Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md),
 [Phase 2](docs/phase2/REPORT.md), [Phase 3](docs/phase3/REPORT.md) and [Phase 4](docs/phase4/REPORT.md).
 
@@ -70,7 +75,7 @@ your library folders and games appear by themselves.
   It asks `github.com`, which then sees your IP address, the time, and "fasteam" with its version. No id and nothing about
   your PC or Steam is sent.
 - Nothing is installed without a click. fasteam then loads the setup from GitHub, closes, and starts again. It refuses while
-  a game runs or a payment page is open. If the new version does not start, the old one is put back.
+  a game runs, a save is on its way or a payment page is open. If the new version does not start, the old one is put back.
 - **Every update is signed with a key of ours that is not on GitHub**, and fasteam installs nothing else. That does not
   protect your first download: whoever has our GitHub account could put a bad setup there.
 - You can check a signature yourself, with a tool that is part of Windows. Put our public key into a file `key.txt`, as one
@@ -100,8 +105,24 @@ If you use the zip: sign out, quit, and delete its folder and `%LOCALAPPDATA%\fa
 - If you paused a game in Steam and click Update here, that pause is gone in Steam too.
 - When Steam starts, fasteam stops its download and gives way, as with everything else.
 
-Left to Steam: starting and moving games, adding and removing library folders, licence agreements (a game that has one must
+Left to Steam: starting games (see below), moving them, adding and removing library folders, licence agreements (a game that has one must
 be installed in Steam once), DLC and beta versions, rules for automatic updates, and removing a half-finished install.
+
+## Starting games
+
+This describes what is built. As said above, all of it is switched off with the real core.
+
+- **fasteam starts only games that are known to be played alone and that need nothing of Steam's own windows.** Games with
+  anti-cheat software, games that can be played with others, and games of which it cannot tell are left to Steam. So are
+  those that need a launcher, a setup step or a part of Steam that fasteam does not have. The page of a game says why.
+- There is no Steam overlay, no Steam controller layout and no pop-up for achievements.
+- It loads the cloud saves before a start and sends them after the game has ended. It never chooses between two saves: if
+  they differ, it starts nothing and sends you to Steam.
+- **A save that is not in the cloud stands in a line on every tab until it is.** Quit and Sign out ask first.
+- "Start in Steam" closes fasteam's connection, starts Steam and lets it start the game. Downloads here stop.
+- Launch options are those of Steam. A change counts there, too.
+
+A right click on a game in the list, the menu key or Shift+F10 opens its menu. "Open folder" is there.
 
 ## Friends and chat
 

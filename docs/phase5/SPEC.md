@@ -607,7 +607,7 @@ A strip on every tab: "Preparing <name>", "Loading saves from the cloud" with **
 The warning "Quit fasteam before you play" stays everywhere, also in the risk text of Phase 6, until `PROVEN_PLAY` opens. It is then rewritten together with the gate.
 
 ### 12.4 Accessibility
-Roles and labels as before. A change of the run is a polite live message; "not in the cloud" is an assertive one. The menu works with the keyboard.
+The strips take at most 200 px and scroll, so that the page below stays usable; a question in a strip takes the place of its list. They are not on the first page of Phase 6. Roles and labels as before. A change of the run is a polite live message; "not in the cloud" is an assertive one. The menu works with the keyboard.
 
 ## 13. Mock (owners 2 and 3)
 
