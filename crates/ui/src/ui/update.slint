@@ -11,7 +11,7 @@ component Title inherits Text {
 
 export component UpdateChoice inherits VerticalLayout {
     spacing: 4px;
-    Title { text: "Updates of vapour"; }
+    Title { text: "Updates of hushwisp"; }
     Choice {
         text: "Look for a new version once a day. This asks github.com, which then sees your IP address.";
         chosen: Updates.choice == 2;
@@ -50,7 +50,7 @@ export component StartChoice inherits VerticalLayout {
     spacing: 4px;
     Title { text: "Start with Windows"; }
     TickBox {
-        text: "Start vapour when I sign in to Windows";
+        text: "Start hushwisp when I sign in to Windows";
         enabled: ThisPc.installed;
         chosen: ThisPc.autostart;
         choose => {
@@ -60,7 +60,7 @@ export component StartChoice inherits VerticalLayout {
     }
     Hint {
         text: ThisPc.installed
-            ? "Windows' own list of startup apps can still switch this off. If Steam also starts with Windows, vapour gives way to it and waits in the tray."
+            ? "Windows' own list of startup apps can still switch this off. If Steam also starts with Windows, hushwisp gives way to it and waits in the tray."
             : "Only a copy that the setup has installed can start with Windows.";
     }
 }
@@ -94,7 +94,7 @@ export component AboutPage inherits ScrollView {
 
         VerticalLayout {
             spacing: 4px;
-            Heading { text: "vapour"; }
+            Heading { text: "hushwisp"; }
             Body { text: Main.version; }
             Body { text: Main.build; }
             Body { text: "Unofficial. Not affiliated with or endorsed by Valve."; }
@@ -105,7 +105,7 @@ export component AboutPage inherits ScrollView {
                 alignment: start;
                 Button {
                     text: "Look now";
-                    accessible-description: "Look for a new version of vapour. This asks github.com.";
+                    accessible-description: "Look for a new version of hushwisp. This asks github.com.";
                     enabled: Updates.can-look;
                     clicked => { Updates.look(); }
                 }
@@ -118,7 +118,7 @@ export component AboutPage inherits ScrollView {
         }
         VerticalLayout {
             spacing: 4px;
-            Body { text: "vapour is free software under the MIT licence. The parts that others have written have their own."; }
+            Body { text: "hushwisp is free software under the MIT licence. The parts that others have written have their own."; }
             FlexboxLayout {
                 spacing: 8px;
                 Button {

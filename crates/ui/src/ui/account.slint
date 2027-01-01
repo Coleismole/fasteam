@@ -43,7 +43,7 @@ export component AccountPage inherits VerticalLayout {
         no => { asking = false; }
     }
     if ask-sign-out && !Main.unfinished-jobs: QuestionBox {
-        text: "Sign out of vapour on this PC?";
+        text: "Sign out of hushwisp on this PC?";
         confirm: "Sign out";
         yes => {
             asking = false;
@@ -79,10 +79,10 @@ export component AccountPage inherits VerticalLayout {
             }
         }
     }
-    Hint { text: "Closing this window keeps vapour running in the tray."; }
+    Hint { text: "Closing this window keeps hushwisp running in the tray."; }
     WarningBox {
         Body {
-            text: "Quit vapour before you play. Cloud saves have not been tested with it.";
+            text: "Quit hushwisp before you play. Cloud saves have not been tested with it.";
             font-weight: 600;
         }
     }

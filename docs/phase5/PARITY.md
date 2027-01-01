@@ -1,6 +1,6 @@
 # Parity checklist
 
-What Steam's desktop client on Windows offers, and what vapour makes of it. State of the repo: commit 965b787, 2026-12-30.
+What Steam's desktop client on Windows offers, and what hushwisp makes of it. State of the repo: commit 965b787, 2026-12-30.
 
 **Source of the feature names:** the English texts and the menu code in Steam's window scripts (`Steam\steamui`, client package on
 the PC of this repo), read as files. Names in **bold** are Steam's own labels. Features that need SteamOS or a Steam Deck
@@ -9,7 +9,7 @@ the PC of this repo), read as files. Names in **bold** are Steam's own labels. F
 **Marks:** [B] name or text seen in a Valve program, [B-js] in Valve's scripts, [S] public source, [L] live test of this repo,
 [G] guess. A method marked [B] exists; that says nothing about its parameters or whether it works in our host.
 
-**Layer:** *core* = a call or message through `steamclient64.dll`. *own* = our code. *web* = Steam's page in `vapour-web`.
+**Layer:** *core* = a call or message through `steamclient64.dll`. *own* = our code. *web* = Steam's page in `hushwisp-web`.
 *none* = no way found that fits the rules.
 
 **State:** *done* = works with the real core or needs none. *part* = built, but switched off with the real core or incomplete.
@@ -38,8 +38,8 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | **VAC Status** | Shows bans | core `IsVACBanned` [B] | missing | web |
 | **Run Steam when my computer starts** | Autostart | own. Never touch Steam's own entry | missing | now |
 | **Steam Client Language** | Language of the window | own; ours is English only | missing | later |
-| **Check for Steam Client Updates**, **Client Beta Participation** | Updates Valve's files | none: done by `steam.exe` [G]. vapour hands over | missing | never. Evidence: the core's list has no method that updates the client itself [B] |
-| Update of vapour itself | - | own | missing | later |
+| **Check for Steam Client Updates**, **Client Beta Participation** | Updates Valve's files | none: done by `steam.exe` [G]. hushwisp hands over | missing | never. Evidence: the core's list has no method that updates the client itself [B] |
+| Update of hushwisp itself | - | own | missing | later |
 | **Steam Subscriber Agreement**, **Privacy Policy**, **Legal Information** | Texts | web | missing | web |
 
 ## 2. Library
@@ -74,7 +74,7 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | State, **Play Time**, **Last Played**, size, folder | Facts | core [L] | done, P2/P3 | - |
 | Right-click menu of a game | Play, Add to, Manage, Properties | own | missing | now |
 | **Browse local files** | Opens the folder | own, path from the core | missing | now |
-| **Add desktop shortcut** | Icon on the desktop | own. Steam writes `steam://rungameid/<id>` [B], which would start stock Steam; ours must point to vapour | missing | now, with launching |
+| **Add desktop shortcut** | Icon on the desktop | own. Steam writes `steam://rungameid/<id>` [B], which would start stock Steam; ours must point to hushwisp | missing | now, with launching |
 | **Achievements** | List with progress | core `GetNumAchievements`, `GetAchievement`, `GetAchievementDisplayAttribute` [B] | missing | now: read only |
 | **Global Achievements**, compare with friends | Percentages | core `RequestGlobalAchievementPercentages`, `RequestUserStats` [B] | missing | later |
 | **Cloud Status** | Up to date, conflict, failed | core `GetRemoteStorageSyncState` [B] | missing | now, with launching |
@@ -116,7 +116,7 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | Queue, order, **Pause**, **Resume**, progress | List of downloads | core + own | part, P3: gate shut | now: open gate |
 | **Limit download speed** | Throttle | core, session only | part, P3: the same | now: open gate |
 | Hold back unasked updates | Not in Steam | core `SetDownloadingEnabled(0)` | part, P3: runs, but not proven with a real download | now: T-3 |
-| **Automatic Updates** per game and in general | Always, at launch, first | core `SetAppAutoUpdateBehavior`, `SetGlobalAppUpdateBehavior` [B]. Shared with stock Steam | missing | later. vapour could keep rules of its own |
+| **Automatic Updates** per game and in general | Always, at launch, first | core `SetAppAutoUpdateBehavior`, `SetGlobalAppUpdateBehavior` [B]. Shared with stock Steam | missing | later. hushwisp could keep rules of its own |
 | **Schedule auto-updates** | Time window | core [B] or own | missing | later |
 | **Allow downloads during gameplay** | Background | core [B] or own | missing | later |
 | **Download region** | Server | core `SetCellID` [B, that it is this setting: G]. Shared | missing | later |
@@ -141,7 +141,7 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | Account in use elsewhere (**takeover**) | Question | core `BIsOtherSessionPlaying`, `BKickOtherPlayingSession` [B] | missing | now: say it; kick only by click |
 | DRM wrapper, tickets | Licence check | core, unmodified [L, P0] | missing; proven once in the test program of P0 | now, comes with **Play** |
 | Steamworks: stats, achievements, lobbies, networking, inventory | API for games | core serves the game [L for one achievement; the rest G] | missing | now, comes with **Play** |
-| VAC and other anti-cheat | Secured servers | none that is safe to claim. Never tested on purpose (P0) | missing | never in vapour: hand these games to stock Steam. There is no evidence that it fails; a test could cost an account a ban, so none is made |
+| VAC and other anti-cheat | Secured servers | none that is safe to claim. Never tested on purpose (P0) | missing | never in hushwisp: hand these games to stock Steam. There is no evidence that it fails; a test could cost an account a ban, so none is made |
 | Third-party launchers and keys | EA, Ubisoft, ... | core plus install script [G] | missing | later: test one |
 | **Compatibility** (Proton) | Linux games | not used for Windows games on Windows | missing | never. Evidence: the page belongs to other systems [B-js, G] |
 | **Start SteamVR** | VR | core `StartSteamVR` [B]; panels need Big Picture | missing | never. Evidence: the VR panel is served by the Big Picture scripts [B, B-js] |
@@ -227,7 +227,7 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | **Controller Configurator** | Edit every button | the calls are in the core (156 methods) [B], the editor only in the scripts | missing | never as a copy. Evidence: more than 2,000 texts in the scripts belong to controllers, most of them to this editor. Layouts made in stock Steam stay usable [G] |
 | Calibration, rumble, light, firmware | Device settings | core [B] | missing | later: rumble and light. Firmware never: a mistake can break the device |
 | Battery and connection notices | Notice | core `GetControllerStatusEvent` [B] | missing | later |
-| Use vapour with a controller | Couch use | own | missing | later |
+| Use hushwisp with a controller | Couch use | own | missing | later |
 | **Big Picture Mode** | Full-screen window | none: written only in the scripts, needs the `SteamClient` object of `SteamUI.dll` [B-js] | missing | never. See section 13 |
 | On-screen keyboard for games | `ShowGamepadTextInput` | none: the keyboard is part of the scripts [B-js] | missing | never, the same evidence |
 | Remote Play: stream **from** another PC | This PC shows | core `StartStream`; the player is a program of its own, `streaming_client.exe` [B] | missing | later: the only part that looks possible |
@@ -244,12 +244,12 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 | Playing a family member's game | Borrow | core `GetSharedAppLockInfo` [B], launch decides | missing | now: with **Play**, text when it is in use |
 | **Change preferred copy** | Which copy | core `SetPreferredLender` [B] | missing | later |
 | **Manage your Steam Family**, invitations, purchase requests | Family | web | missing, P4 | web |
-| **Family View** (PIN), blocked games | Child lock | core `BIsParentalLockLocked`, `BIsAppBlocked`, `UnlockParentalLock` [B] | missing: vapour does not look at it | now: respect it before anything starts or opens. PIN entry later |
+| **Family View** (PIN), blocked games | Child lock | core `BIsParentalLockLocked`, `BIsAppBlocked`, `UnlockParentalLock` [B] | missing: hushwisp does not look at it | now: respect it before anything starts or opens. PIN entry later |
 | **Allow for** / **Deny for** a child | Per game | a server message [G] | missing | web |
-| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of vapour | missing | now: with our own shortcuts |
+| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of hushwisp | missing | now: with our own shortcuts |
 | `steam://install`, `store`, `openurl`, `open/friends`, ... | Doors | own | missing, P4: inside the web view | later: also as an argument |
-| Being the program for `steam:` in Windows | All links to vapour | own, but the entry belongs to Steam (`RegisterSteamProtocolHandler` [B]) | missing | never. Evidence: rule of this repo, no change to Steam's registry keys |
-| Settings page of vapour | One place | own | missing, P4: three stored values | now: small |
+| Being the program for `steam:` in Windows | All links to hushwisp | own, but the entry belongs to Steam (`RegisterSteamProtocolHandler` [B]) | missing | never. Evidence: rule of this repo, no change to Steam's registry keys |
+| Settings page of hushwisp | One place | own | missing, P4: three stored values | now: small |
 | Settings that belong to an area above: **Downloads**, **Storage**, **Cloud**, **In Game**, **Friends & Chat**, **Voice**, **Remote Play**, **Controller**, **Notifications** | Pages | as in their area | missing | later: each with its feature |
 | **Interface**: start page, scaling, **Library**: low bandwidth, icons, size | Look | own | missing; Windows scaling and theme are followed, P2 | later |
 | **Accessibility**: contrast, less motion, text size | Help | own | part, P2: screen reader labels | later: text size |
@@ -262,7 +262,7 @@ can hold several small functions, so these are no percentages of Steam. Proposal
 ## 13. What does not work without Valve's browser interface
 
 `SteamUI.dll` starts Valve's browser (`BStartMasterCEFProcess` [B]) and gives its pages the object `SteamClient` [B-js]. Loading it
-would bring back what vapour exists to avoid: 419 MB for the browser alone [L, P0], against a budget of 100 MB. These live there:
+would bring back what hushwisp exists to avoid: 419 MB for the browser alone [L, P0], against a budget of 100 MB. These live there:
 
 | Feature | Evidence | Way out |
 |---|---|---|
@@ -275,5 +275,5 @@ would bring back what vapour exists to avoid: 419 MB for the browser alone [L, P
 
 Voice and group chats need *a* browser, not Valve's: Steam's web chat in our web view does them.
 
-**Not proven impossible.** The evidence is names in files plus one failed overlay test. A user who needs one of these quits vapour
+**Not proven impossible.** The evidence is names in files plus one failed overlay test. A user who needs one of these quits hushwisp
 and opens Steam; the hand-over takes about a second [L-7].

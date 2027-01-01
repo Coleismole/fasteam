@@ -3,13 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use vapour_auth::Risk;
-use vapour_core::{row_flags, Answer, Core, CoreError, Facts, Mode, Order, ProcessWatch};
-use vapour_ipc::{
+use hushwisp_auth::Risk;
+use hushwisp_core::{row_flags, Answer, Core, CoreError, Facts, Mode, Order, ProcessWatch};
+use hushwisp_ipc::{
     Act, AppInfo, Denial, Downloads, Entry, Folder, HostMsg, Logon, Reach, UpdateWhy, Watch, Why,
     CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
 };
-use vapour_log::{log, Code, EResult, Os};
+use hushwisp_log::{log, Code, EResult, Os};
 
 use super::{
     lock, log_stop, ms_since, no_games, to_ms, CoreThread, Phase, CONTENT, CONTENT_CHANGED,
@@ -111,7 +111,7 @@ impl View {
 impl Content {
     pub fn new(mode: &Mode, _test: Option<ContentTest>) -> Self {
         let job = match mode {
-            Mode::Mock(spec) if spec.job => Some(vapour_core::mock_app_id(9)),
+            Mode::Mock(spec) if spec.job => Some(hushwisp_core::mock_app_id(9)),
             _ => None,
         };
         Self {
@@ -269,7 +269,7 @@ impl CoreThread {
         (!no_games(core)).then_some(Denial::GamesRunning)
     }
 
-    /// Why an update of vapour must not begin now, `None` if it may. The setup would only hear a no
+    /// Why an update of hushwisp must not begin now, `None` if it may. The setup would only hear a no
     /// later, or interrupt something.
     pub(super) fn update_hurdle(&self, core: &mut dyn Core) -> UpdateWhy {
         // Phase 5: also `GameRuns` while bit 0 or 1 of its `QUERY_PLAY` is set (a run is open, or a
@@ -844,7 +844,7 @@ impl CoreThread {
                     Some(p) => content.queue.set_progress(p.part, p.done, p.total),
                     None => {
                         let part = picture.entries.iter().find(|entry| entry.id == app);
-                        let part = part.map_or(vapour_ipc::Part::Download, |entry| entry.part);
+                        let part = part.map_or(hushwisp_ipc::Part::Download, |entry| entry.part);
                         content.queue.set_progress(part, 0, 0);
                     }
                 }
@@ -908,8 +908,8 @@ mod tests {
     use super::super::tests::{Rig, FAILURE};
     use super::super::{SIGN_OUT, TAKEOVER};
     use super::*;
-    use vapour_core::CoreEvent;
-    use vapour_ipc::{CoreState, Run, Step};
+    use hushwisp_core::CoreEvent;
+    use hushwisp_ipc::{CoreState, Run, Step};
 
     const APP: u32 = 10;
     const STILL_THERE: (Step, Why) = (Step::Failed, Why::StillThere);

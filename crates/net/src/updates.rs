@@ -1,11 +1,11 @@
-//! Loads new versions of vapour from the page of its releases. Closed off from `Client`: only GET,
+//! Loads new versions of hushwisp from the page of its releases. Closed off from `Client`: only GET,
 //! only three paths, no header of ours, and redirects only to hosts of GitHub.
 //!
-//! What arrives is not trusted. `vapour-update` checks it.
+//! What arrives is not trusted. `hushwisp-update` checks it.
 
 use std::time::{Duration, Instant};
 
-use vapour_ipc::{brand, Release};
+use hushwisp_ipc::{brand, Release};
 
 use crate::winhttp::{Connection, Request, CANCELLED, REDIRECT_REFUSED, TIMED_OUT};
 use crate::{collect, path_ok, NetError, TOTAL_LIMIT};
@@ -251,13 +251,13 @@ mod tests {
             let address = file.address().unwrap();
             format!("{} {}", address.host, address.path)
         };
-        let base = "github.com /Coleismole/vapour/releases";
+        let base = "github.com /Coleismole/hushwisp/releases";
         let latest = format!("{base}/latest/download/update.txt");
         assert_eq!(path(File::Text), latest);
         assert_eq!(path(File::Signature), format!("{latest}.sig"));
         assert_eq!(
             path(File::Setup([0, 6, 1])),
-            format!("{base}/download/v0.6.1/vapour-0.6.1-setup.exe")
+            format!("{base}/download/v0.6.1/hushwisp-0.6.1-setup.exe")
         );
     }
 
@@ -277,7 +277,7 @@ mod tests {
         assert!(asked[3].1.starts_with("GET /e?sig=1&x=2 HTTP/1.1\r\n"));
         for (_, request) in &asked {
             let request = request.to_lowercase();
-            assert!(request.contains("user-agent: vapour/"));
+            assert!(request.contains("user-agent: hushwisp/"));
             for header in ["cookie", "authorization", "referer"] {
                 assert!(!request.contains(header), "{request}");
             }

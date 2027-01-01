@@ -13,9 +13,9 @@ use std::time::Instant;
 use common::web::*;
 use common::window::{self, *};
 use common::{holds, message, wait_for, Mock, Proc, LONG, MENU_QUIT, MENU_RESUME};
-use vapour_auth::{MockService, Session, Vault};
-use vapour_core::mock_friend_id as friend;
-use vapour_ipc::{
+use hushwisp_auth::{MockService, Session, Vault};
+use hushwisp_core::mock_friend_id as friend;
+use hushwisp_ipc::{
     control, friend_rows, CoreState, Denial, HostMsg, LinkState, Logon, Look, Note, Notify, Own,
     Page, ParkReason, Presence, SayWhy, Show, Shown, Social, SocialReach, Stage, UiMsg, WebState,
     WebWhy, CHAT_COMPLETE, CHAT_FAILED, CHAT_OLDER, CHAT_RESET, ROWS_LAST, ROWS_NO_LIST,

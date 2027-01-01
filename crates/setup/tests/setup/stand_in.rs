@@ -1,4 +1,4 @@
-//! Plays `vapour.exe` and the two other programs: a copy of the test program under their names. It
+//! Plays `hushwisp.exe` and the two other programs: a copy of the test program under their names. It
 //! does what the setup needs of the host (see `docs/phase6/SPEC.md`, 5.3, 5.4 and 6) and nothing else.
 
 use std::fs::OpenOptions;
@@ -9,7 +9,7 @@ use std::ptr::null;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use vapour_ipc::{control, CoreState, Logon, ParkReason, Snapshot, Trust};
+use hushwisp_ipc::{control, CoreState, Logon, ParkReason, Snapshot, Trust};
 use windows_sys::Win32::Foundation::{
     HWND, LPARAM, LRESULT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
@@ -43,7 +43,7 @@ pub fn main(own: &Path) -> i32 {
     }
     trace(version, &args);
     let mock = args.iter().find_map(|arg| arg.strip_prefix("--mock=id="));
-    // Never without: the real names belong to the vapour of whoever runs this.
+    // Never without: the real names belong to the hushwisp of whoever runs this.
     let Some(id) = mock else { return 2 };
     let instance = format!("mock-{id}");
     if has("--repair") {
@@ -92,11 +92,11 @@ fn interrupted(own: &Path, id: &str, args: &[String]) -> Option<i32> {
     } else {
         "window"
     };
-    let setup = Command::new(folder.join("vapour-setup.exe"))
+    let setup = Command::new(folder.join("hushwisp-setup.exe"))
         .args(["--recover", "--quiet"])
         .arg(format!("--then={then}"))
         .arg(format!("--mock={id}"))
-        .env_remove("VAPOUR_SETUP_TEST_PAYLOAD")
+        .env_remove("HUSHWISP_SETUP_TEST_PAYLOAD")
         .spawn();
     Some(i32::from(setup.is_err()))
 }

@@ -3,9 +3,9 @@
   Puts the four built programs, a readme and the licences into one zip and writes SHA256SUMS.
 
 .DESCRIPTION
-  -BinDir holds vapour.exe, vapour-ui.exe, vapour-web.exe and vapour-setup.exe, the last one built
+  -BinDir holds hushwisp.exe, hushwisp-ui.exe, hushwisp-web.exe and hushwisp-setup.exe, the last one built
   without a payload. What the zip holds is exactly the payload of the setup that users download: unpack
-  it and name the folder in VAPOUR_PAYLOAD. Needs cargo, because the licence list comes from the
+  it and name the folder in HUSHWISP_PAYLOAD. Needs cargo, because the licence list comes from the
   locked dependency tree.
   -Release is for files that will be published. It fails without a LICENSE in the repository. Without
   -Release the zip then says that there is no licence yet.
@@ -19,7 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$programs = 'vapour.exe', 'vapour-ui.exe', 'vapour-web.exe', 'vapour-setup.exe'
+$programs = 'hushwisp.exe', 'hushwisp-ui.exe', 'hushwisp-web.exe', 'hushwisp-setup.exe'
 $sizeLimit = 25MB
 $setupLimit = 3MB # without a payload it has less than 1 MB
 $utf8 = New-Object Text.UTF8Encoding $false
@@ -29,7 +29,7 @@ $utf8 = New-Object Text.UTF8Encoding $false
 $env:CARGO_TERM_COLOR = 'never'
 
 $readme = @'
-vapour VERSION - early test version
+hushwisp VERSION - early test version
 ===================================
 
 A lightweight desktop client for Steam on Windows. It can sign in, show your library, install,
@@ -42,7 +42,7 @@ READ THIS FIRST
   Corporation.
 - It may conflict with the Steam Subscriber Agreement, which bars unauthorised software that controls
   Steam. Using it could cost you access to your account.
-- Quit vapour before you play. Cloud saves have not been tested with it. While it runs, a game
+- Quit hushwisp before you play. Cloud saves have not been tested with it. While it runs, a game
   started from its own shortcut may find our core instead of the normal Steam program and fail to
   start.
 - It contains no Valve files. It loads the ones in your own Steam install, unmodified.
@@ -51,24 +51,24 @@ READ THIS FIRST
 - While it runs, it stops updates that Steam starts by itself. Steam makes them when you open it.
 
 USE
-- Installed by the setup: start vapour from the Start menu, and remove it in the Windows settings under
+- Installed by the setup: start hushwisp from the Start menu, and remove it in the Windows settings under
   "Installed apps". Steam and your games stay as they are.
-- Unpacked from the zip: keep all files in the same folder and start vapour.exe. To remove it, sign
-  out, quit, and delete this folder and the folder "vapour" in %LOCALAPPDATA%. Such a copy does not
+- Unpacked from the zip: keep all files in the same folder and start hushwisp.exe. To remove it, sign
+  out, quit, and delete this folder and the folder "hushwisp" in %LOCALAPPDATA%. Such a copy does not
   replace itself by a newer version.
-- At the first start vapour explains the risk and asks a few things. Nothing of Steam is loaded before
+- At the first start hushwisp explains the risk and asks a few things. Nothing of Steam is loaded before
   you have agreed.
-- Quit from the icon near the clock. "vapour.exe --quit" does the same from a command line.
+- Quit from the icon near the clock. "hushwisp.exe --quit" does the same from a command line.
 
 YOUR DATA
-- The folder "vapour" in %LOCALAPPDATA% holds your sign-in (encrypted for your Windows user, never
+- The folder "hushwisp" in %LOCALAPPDATA% holds your sign-in (encrypted for your Windows user, never
   your password), your settings, cover pictures, and logs without names, ids or games. Signing out
   deletes the sign-in and the covers.
-- If you choose it, vapour asks github.com once a day for a new version. GitHub then sees your IP
+- If you choose it, hushwisp asks github.com once a day for a new version. GitHub then sees your IP
   address and the version you have. Without that choice it asks only when you click "Look now".NOUPDATES
-- Everything else vapour asks only Valve: its sign-in service, after you ask for that, and its picture servers
+- Everything else hushwisp asks only Valve: its sign-in service, after you ask for that, and its picture servers
   for the covers and the friends that you scroll past. The Steam core has its own connection to Steam.
-- vapour shows nothing about you to your friends until you choose a state in the tab Friends.
+- hushwisp shows nothing about you to your friends until you choose a state in the tab Friends.
 - Steam's web pages open in a window of their own with "Microsoft Edge WebView2", a part of Windows.
   You sign in there separately. These pages can load parts from other companies, a purchase leads to
   the pages of payment providers, and Microsoft checks addresses for dangerous sites (SmartScreen).
@@ -77,7 +77,7 @@ YOUR DATA
   Cookies are deleted when you close that window, unless you choose to stay signed in there. Closing it
   does not end that sign-in at Valve before it expires.
 - There is no telemetry and no server of ours.
-- Signing out does not remove the device "vapour" from your account. Steam on this PC may use the
+- Signing out does not remove the device "hushwisp" from your account. Steam on this PC may use the
   same sign-in: if you remove the device in Steam Guard, Steam may ask you to sign in again.
 
 Licences of the parts used are in THIRD-PARTY.txt.
@@ -100,7 +100,7 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 '@
 
-# Microsoft's loader inside vapour-web.exe. The package that brings it along names only its own licence.
+# Microsoft's loader inside hushwisp-web.exe. The package that brings it along names only its own licence.
 $loaderText = @'
 Copyright (C) Microsoft Corporation. All rights reserved.
 
@@ -206,10 +206,10 @@ function Assert-NoUserPath([string]$Path) {
 function New-ThirdPartyText {
     $target = 'x86_64-pc-windows-msvc'
     # "normal" without proc macros is what ends up inside the programs.
-    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'vapour', '-p', 'vapour-ui', '-p', 'vapour-web', '-p', 'vapour-setup', '--target', $target,
+    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'hushwisp', '-p', 'hushwisp-ui', '-p', 'hushwisp-web', '-p', 'hushwisp-setup', '--target', $target,
         '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p}|{l}')
     $lines = @($tree | ForEach-Object { $_ -replace ' \(\*\)$', '' } |
-            Where-Object { $_ -and $_ -notmatch '^vapour[a-z-]* v[^ ]+ \(' } | Sort-Object -Unique)
+            Where-Object { $_ -and $_ -notmatch '^hushwisp[a-z-]* v[^ ]+ \(' } | Sort-Object -Unique)
     if ($lines.Count -lt 10) { throw 'cargo listed too few packages.' }
     $metadata = (Invoke-Cargo @('metadata', '--locked', '--format-version', '1', '--filter-platform', $target)) -join "`n" |
         ConvertFrom-Json
@@ -260,12 +260,12 @@ function New-ThirdPartyText {
     $rustTexts = @((& $addText $rust.Own), (& $addText "MIT License`n`nCopyright (c) The Rust Project Contributors`n`n$($mitText -replace "`r", '')"))
 
     $out = New-Object Collections.Generic.List[string]
-    $out.Add('Third-party software inside vapour.exe, vapour-ui.exe, vapour-web.exe and vapour-setup.exe')
+    $out.Add('Third-party software inside hushwisp.exe, hushwisp-ui.exe, hushwisp-web.exe and hushwisp-setup.exe')
     $out.Add('')
     $out.Add('Where a licence says "OR", any one of the choices applies. The numbers name the texts below.')
     $out.Add('')
     $out.Add("Rust standard library | MIT OR Apache-2.0, parts differ, see its first text | text $($rustTexts -join ', ')")
-    $out.Add("Microsoft WebView2 loader, in vapour-web.exe | BSD-3-Clause | text $loader")
+    $out.Add("Microsoft WebView2 loader, in hushwisp-web.exe | BSD-3-Clause | text $loader")
     foreach ($row in $rows) { $out.Add("$($row.Key) | $($row.Licence) | text $($row.Used -join ', ')") }
     $out.Add('')
     $out.Add('Packages that the Rust project lists for its standard library, with their authors. Not all of them')
@@ -304,14 +304,14 @@ try {
         Assert-NoUserPath $source
     }
     if ((Get-Item -LiteralPath $sources[3]).Length -gt $setupLimit) {
-        throw 'vapour-setup.exe has a payload already. Build it again without VAPOUR_PAYLOAD.'
+        throw 'hushwisp-setup.exe has a payload already. Build it again without HUSHWISP_PAYLOAD.'
     }
     $keys = [IO.File]::ReadAllText((Join-Path $root 'crates\update\src\keys.rs'))
     if ($keys -notmatch '(?m)^const TRIED: bool = (true|false);') { throw 'keys.rs does not say whether updates are on.' }
     $noUpdates = if ($Matches[1] -eq 'false') { "`n  Updates are not switched on in this version yet: it never asks, and has no `"Look now`"." } else { '' }
     $licence = Join-Path $root 'LICENSE'
     $ownLicence = if (Test-Path -LiteralPath $licence -PathType Leaf) { Read-Text $licence }
-    elseif ($Release) { throw 'There is no LICENSE. Without one nobody may pass vapour on, so there is no release.' }
+    elseif ($Release) { throw 'There is no LICENSE. Without one nobody may pass hushwisp on, so there is no release.' }
     else { 'There is no licence yet. Nobody may pass this build on.' }
 
     $out = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
@@ -323,7 +323,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'LICENSE.txt'), (& $crlf "$ownLicence`n"), $utf8)
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $path = Join-Path $out "vapour-$version-x64.zip"
+    $path = Join-Path $out "hushwisp-$version-x64.zip"
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     $zip = $path
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)

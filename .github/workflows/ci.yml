@@ -45,7 +45,7 @@ jobs:
         run: rustup toolchain install
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # Before the tests, because the host tests need the two other programs beside vapour.exe.
+      # Before the tests, because the host tests need the two other programs beside hushwisp.exe.
       - run: cargo build --locked --workspace
       # Job logs need a GitHub account, annotations do not. So show there what failed.
       - name: Test
@@ -78,11 +78,11 @@ jobs:
           key: attended-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - run: cargo clippy --locked -p vapour-core -p vapour --features vapour/attended --all-targets -- -D warnings
-      - run: cargo build --locked -p vapour-ui -p vapour-web
+      - run: cargo clippy --locked -p hushwisp-core -p hushwisp --features hushwisp/attended --all-targets -- -D warnings
+      - run: cargo build --locked -p hushwisp-ui -p hushwisp-web
       - name: Test
         run: |
-          cmd /c "cargo test --locked --no-fail-fast -p vapour-core -p vapour --features vapour/attended 2>&1" | Tee-Object -Variable output
+          cmd /c "cargo test --locked --no-fail-fast -p hushwisp-core -p hushwisp --features hushwisp/attended 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
@@ -95,7 +95,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     env:
-      VAPOUR_BUILD: ${{ github.sha }}
+      HUSHWISP_BUILD: ${{ github.sha }}
       DIST: ${{ github.workspace }}\target\dist
       # The unpacked zip. Every check after packaging uses these files. Outside of target, which cargo
       # watches, because the setup is built from it.
@@ -119,60 +119,60 @@ jobs:
       - name: Date
         run: |
           $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "VAPOUR_DATE=$date`n")
-      - run: cargo build --release --locked -p vapour -p vapour-ui -p vapour-web -p vapour-setup -p vapour-bench
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "HUSHWISP_DATE=$date`n")
+      - run: cargo build --release --locked -p hushwisp -p hushwisp-ui -p hushwisp-web -p hushwisp-setup -p hushwisp-bench
       - name: Sign, if there is a certificate
-        run: ./tools/sign.ps1 -Files target/release/vapour.exe, target/release/vapour-ui.exe, target/release/vapour-web.exe, target/release/vapour-setup.exe
+        run: ./tools/sign.ps1 -Files target/release/hushwisp.exe, target/release/hushwisp-ui.exe, target/release/hushwisp-web.exe, target/release/hushwisp-setup.exe
       - name: Package
         run: ./tools/package.ps1 -BinDir target/release -OutDir $env:DIST -Release:('${{ inputs.release }}' -eq 'true')
       - name: Unpack to a clean folder
         run: |
-          $zip = @(Get-ChildItem -Path $env:DIST -Filter 'vapour-*.zip')
+          $zip = @(Get-ChildItem -Path $env:DIST -Filter 'hushwisp-*.zip')
           if ($zip.Count -ne 1) { throw "expected one zip, found $($zip.Count)" }
           Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $env:APP
       - name: Setup with these files
         run: |
-          $env:VAPOUR_PAYLOAD = $env:APP
-          cargo build --release --locked -p vapour-setup
+          $env:HUSHWISP_PAYLOAD = $env:APP
+          cargo build --release --locked -p hushwisp-setup
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $version = (Get-Item -LiteralPath "$env:APP\vapour.exe").VersionInfo
-          $setup = "$env:DIST\vapour-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-setup.exe"
-          Copy-Item -LiteralPath target/release/vapour-setup.exe -Destination $setup
+          $version = (Get-Item -LiteralPath "$env:APP\hushwisp.exe").VersionInfo
+          $setup = "$env:DIST\hushwisp-$($version.FileMajorPart).$($version.FileMinorPart).$($version.FileBuildPart)-setup.exe"
+          Copy-Item -LiteralPath target/release/hushwisp-setup.exe -Destination $setup
           [IO.File]::AppendAllText($env:GITHUB_ENV, "SETUP=$setup`n")
       - name: Sign the setup, if there is a certificate
         run: ./tools/sign.ps1 -Files $env:SETUP
       - name: Text about the release
         run: ./tools/release-text.ps1 -Folder $env:DIST -Commit $env:GITHUB_SHA
       - name: Static rules
-        run: ./target/release/vapour-bench.exe pe $env:APP\vapour.exe $env:APP\vapour-ui.exe $env:APP\vapour-web.exe $env:APP\vapour-setup.exe $env:SETUP
+        run: ./target/release/hushwisp-bench.exe pe $env:APP\hushwisp.exe $env:APP\hushwisp-ui.exe $env:APP\hushwisp-web.exe $env:APP\hushwisp-setup.exe $env:SETUP
       - name: Start on a PC without Steam, as far as the first page
         run: |
-          cmd /c "target\release\vapour-bench.exe no-steam --dir ""$env:APP"" 2>&1" | Tee-Object -Variable output
+          cmd /c "target\release\hushwisp-bench.exe no-steam --dir ""$env:APP"" 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) { Write-Output "::error title=Without Steam::$($output -join '%0A')" }
           exit $code
       - name: Benchmark with the mock core
-        run: ./target/release/vapour-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json
+        run: ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --json $env:DIST\bench-mock.json
       - name: Must fail, 64 MB more memory
-        run: ./target/release/vapour-bench.exe run --dir $env:APP --core mock --mock-extra ballast_mb=64 --expect-fail private
+        run: ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --mock-extra ballast_mb=64 --expect-fail private
       - name: Must fail, 5% of a core busy
-        run: ./target/release/vapour-bench.exe run --dir $env:APP --core mock --mock-extra spin_pct=5 --expect-fail cpu
+        run: ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --mock-extra spin_pct=5 --expect-fail cpu
       - name: Must fail, 20 ticks per second
-        run: ./target/release/vapour-bench.exe run --dir $env:APP --core mock --mock-extra tick_ms=50 --expect-fail wakes
+        run: ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --mock-extra tick_ms=50 --expect-fail wakes
       # The CPU limit of an open window. A share of time, because the cost of a tick depends on the PC.
       - name: Must fail, 1% of a core busy with a library open
-        run: ./target/release/vapour-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra spin_pct=1 --expect-fail cpu
+        run: ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra spin_pct=1 --expect-fail cpu
       # The same with the list of friends and a chat open.
       - name: Must fail, 1% of a core busy with friends open
         run: |
-          ./target/release/vapour-bench.exe run --dir $env:APP --core mock --friends --mock-extra spin_pct=1 --expect-fail cpu | Tee-Object -Variable output
+          ./target/release/hushwisp-bench.exe run --dir $env:APP --core mock --friends --mock-extra spin_pct=1 --expect-fail cpu | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) { Write-Output "::error title=Must fail with friends::$(($output | Select-Object -Last 40) -join '%0A')" }
           exit $code
       - name: Rehearse signing on copies
         run: |
           $copies = Join-Path $env:RUNNER_TEMP 'signing-rehearsal'
-          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=vapour CI rehearsal' -CertStoreLocation Cert:\CurrentUser\My
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=hushwisp CI rehearsal' -CertStoreLocation Cert:\CurrentUser\My
           try {
             [void](New-Item -ItemType Directory -Path $copies)
             Copy-Item -Path "$env:APP\*.exe" -Destination $copies
@@ -184,7 +184,7 @@ jobs:
               $signer = (Get-AuthenticodeSignature -LiteralPath $file).SignerCertificate
               if ($signer.Thumbprint -ne $certificate.Thumbprint) { throw "wrong signer on $file" }
             }
-            $run = Start-Process -FilePath "$copies\vapour.exe" -ArgumentList '--version' -Wait -PassThru
+            $run = Start-Process -FilePath "$copies\hushwisp.exe" -ArgumentList '--version' -Wait -PassThru
             if ($run.ExitCode -ne 0) { throw "the signed copy ended with $($run.ExitCode)" }
           } finally {
             Remove-Item -LiteralPath $copies -Recurse -Force -ErrorAction SilentlyContinue
@@ -227,7 +227,7 @@ jobs:
           Write-Output "::notice title=Benchmark with the mock core::$(($lines | Where-Object { $_ -match '^\|' }) -join '%0A')"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vapour-${{ github.sha }}
+          name: hushwisp-${{ github.sha }}
           path: |
             ${{ env.DIST }}\*.zip
             ${{ env.DIST }}\*-setup.exe
@@ -249,7 +249,7 @@ jobs:
         run: rustup toolchain install
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: vapour-${{ github.sha }}
+          name: hushwisp-${{ github.sha }}
           path: ${{ runner.temp }}\release
       - name: Install, update and uninstall for real
         run: |

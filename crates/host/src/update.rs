@@ -1,5 +1,5 @@
-//! Looks for new versions of vapour, loads one after a click, and starts its setup. Everything
-//! that comes from outside is checked by `vapour-update` before it counts.
+//! Looks for new versions of hushwisp, loads one after a click, and starts its setup. Everything
+//! that comes from outside is checked by `hushwisp-update` before it counts.
 //!
 //! The requests run on `fs-update`, a thread that lives only that long. `fs-main` owns the rest.
 
@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use vapour_core::Mode;
-use vapour_ipc::{Update, UpdateChoice, UpdateState, UpdateWhy as Why};
-use vapour_log::{log, Code, Count, Os};
-use vapour_net::updates::{self as net, LoadError};
-use vapour_net::NetError;
-use vapour_update::{
+use hushwisp_core::Mode;
+use hushwisp_ipc::{Update, UpdateChoice, UpdateState, UpdateWhy as Why};
+use hushwisp_log::{log, Code, Count, Os};
+use hushwisp_net::updates::{self as net, LoadError};
+use hushwisp_net::NetError;
+use hushwisp_update::{
     check, newer, Hasher, Offer, PublicKey, Refused, Version, KEYS, MAX_SIG, MAX_TEXT, UPDATES,
 };
 use windows_sys::Win32::Foundation::HWND;
@@ -42,8 +42,8 @@ pub fn release(version: Version) -> [u16; 3] {
     [version.0, version.1, version.2]
 }
 
-pub fn logged(version: Version) -> vapour_log::Version {
-    vapour_log::Version(release(version))
+pub fn logged(version: Version) -> hushwisp_log::Version {
+    hushwisp_log::Version(release(version))
 }
 
 fn unix_now() -> u64 {
@@ -493,7 +493,7 @@ pub struct Outcome {
 fn parse_outcome(text: &str) -> Option<Outcome> {
     let mut lines = text.strip_suffix("\nend\n")?.split('\n');
     let mut value = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(' ');
-    if value("vapour-result")? != "1" {
+    if value("hushwisp-result")? != "1" {
         return None;
     }
     let code: u8 = value("code")?.parse().ok()?;

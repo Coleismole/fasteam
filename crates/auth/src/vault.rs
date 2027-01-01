@@ -6,8 +6,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use vapour_ipc::Secret;
-use vapour_log::{log, Code, Os};
+use hushwisp_ipc::Secret;
+use hushwisp_log::{log, Code, Os};
 use windows_sys::Win32::Foundation::{
     GetLastError, LocalFree, ERROR_INVALID_DATA, ERROR_INVALID_PARAMETER,
 };
@@ -20,7 +20,7 @@ use crate::{token, Session};
 const MAGIC: &[u8] = b"FSS1";
 const VERSION: u8 = 1;
 /// Keeps other programs of this user from reading the file by accident. It is not a secret.
-const ENTROPY: &[u8] = b"vapour/session/1";
+const ENTROPY: &[u8] = b"hushwisp/session/1";
 const MAX_FILE: usize = 8 * 1024;
 
 /// `STATUS_INVALID_PARAMETER` in the form of an HRESULT.

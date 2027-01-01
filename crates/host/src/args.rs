@@ -1,9 +1,9 @@
-//! Command line of `vapour.exe`.
+//! Command line of `hushwisp.exe`.
 
 use std::ffi::OsString;
 
-use vapour_core::{MockSpec, Mode};
-use vapour_ipc::ParkReason;
+use hushwisp_core::{MockSpec, Mode};
+use hushwisp_ipc::ParkReason;
 
 pub const NO_LIBRARY: &str = "--no-library";
 pub const NO_ANNOUNCE: &str = "--no-announce";

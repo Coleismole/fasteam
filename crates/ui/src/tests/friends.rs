@@ -1,12 +1,12 @@
 //! The tabs Friends and Store and the chat. The host and all people are made up here.
 
-use slint::platform::InternalEvent;
-use slint::LogicalPosition;
-use vapour_ipc::{
+use hushwisp_ipc::{
     FriendRow, Line as ChatLine, LineKind as Written, LinkState, Look, Mood, Notify, Own,
     Page as WebPage, Presence, Relation, SayWhy, Show, Shown, Social, SocialReach, WebState,
     WebWhy, CHAT_COMPLETE, CHAT_FAILED, CHAT_OLDER, CHAT_RESET, MAY_ANNOUNCE, MAY_SAY,
 };
+use slint::platform::InternalEvent;
+use slint::LogicalPosition;
 
 use super::*;
 use crate::friends::{sorted, Friend};
@@ -895,7 +895,7 @@ fn no_state_is_chosen_for_the_user() {
         shown: Shown::Nothing,
         ..ONLINE
     });
-    assert!(test.has_text("vapour shows nothing about you. Choose how your friends see you."));
+    assert!(test.has_text("hushwisp shows nothing about you. Choose how your friends see you."));
     assert!(!test.has_label(AccessibleRole::Combobox, "How your friends see you"));
     // Whatever key comes first, it is none for a state.
     for key in [Key::Return, Key::Space, Key::DownArrow, Key::UpArrow] {
@@ -944,7 +944,7 @@ fn a_state_changes_only_by_a_choice() {
         ..ONLINE
     });
     assert_eq!(own().accessible_value().as_deref(), Some("Invisible"));
-    assert!(test.has_text("Invisible. vapour shows you as offline."));
+    assert!(test.has_text("Invisible. hushwisp shows you as offline."));
 }
 
 #[test]
@@ -1768,7 +1768,7 @@ fn lines_are_ordered_and_shown_once() {
         "hi there",
         "4 Jan 1970",
         "first second third",
-        "Invited you to a game. vapour cannot start games.",
+        "Invited you to a game. hushwisp cannot start games.",
     ];
     assert_eq!(test.lines(), want);
     assert!(test.has_label(AccessibleRole::ListItem, "Marble Fox, 00:16: hello"));
@@ -2338,7 +2338,7 @@ fn every_door_opens_its_page() {
     test.event(Event::Show(Show::Game(3)));
     assert_eq!(test.tab(), Tab::Games);
     assert!(test.has_text("State: Not installed"));
-    assert!(test.sent() == [UiMsg::Watch(vapour_ipc::Watch::App(3))]);
+    assert!(test.sent() == [UiMsg::Watch(hushwisp_ipc::Watch::App(3))]);
     test.click(&test.button("Store page"));
     assert!(test.sent() == web(WebPage::StoreApp, 3));
     assert!(test.has_text(why));

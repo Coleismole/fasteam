@@ -1,5 +1,5 @@
 //! Runs a program without admin rights and passes its exit code on. For `tools/install-test.ps1`: on
-//! the machines of GitHub everything has admin rights, and then the setup starts no vapour.
+//! the machines of GitHub everything has admin rights, and then the setup starts no hushwisp.
 //!
 //! `lowered <program> [arguments]`, arguments without spaces.
 #![allow(dead_code)] // the setup uses the rest

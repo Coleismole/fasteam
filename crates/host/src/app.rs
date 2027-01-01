@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use vapour_auth::{Input, Start, Step, Vault};
-use vapour_core::{KeyWatch, Site};
-use vapour_ipc::{
+use hushwisp_auth::{Input, Start, Step, Vault};
+use hushwisp_core::{KeyWatch, Site};
+use hushwisp_ipc::{
     control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Own, Page, ParkReason, Show,
     Snapshot, UiMsg, BUILD_ID, PROTO,
 };
-use vapour_log::{data_dir, log, Code, Count, Os};
+use hushwisp_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

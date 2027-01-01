@@ -1,6 +1,6 @@
 //! The address of each page. The only place that makes one.
 
-use vapour_ipc::Page;
+use hushwisp_ipc::Page;
 
 /// Turns the account id of a person into the SteamID that stands in an address.
 const PERSON: u64 = 0x0110_0001_0000_0000;

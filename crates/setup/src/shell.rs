@@ -6,7 +6,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use vapour_ipc::brand;
+use hushwisp_ipc::brand;
 use windows::core::{Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -184,7 +184,7 @@ pub fn remove_entry(place: &Place) -> io::Result<()> {
     gone(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&place.entry_key).as_ptr()) })
 }
 
-/// Whether Windows starts the vapour in our folder at sign-in. `None`: nothing with our name is
+/// Whether Windows starts the hushwisp in our folder at sign-in. `None`: nothing with our name is
 /// there. `Some(false)`: something else is.
 pub fn autostart(place: &Place) -> Option<bool> {
     let line = read_text(&place.run_key, brand::ENTRY)?;
@@ -316,8 +316,8 @@ mod tests {
     #[test]
     fn programs_in_command_lines() {
         for (line, program) in [
-            (r#""C:\a b\vapour.exe" --tray"#, r"C:\a b\vapour.exe"),
-            (r"C:\a\vapour.exe --tray", r"C:\a\vapour.exe"),
+            (r#""C:\a b\hushwisp.exe" --tray"#, r"C:\a b\hushwisp.exe"),
+            (r"C:\a\hushwisp.exe --tray", r"C:\a\hushwisp.exe"),
             (r#""C:\a"#, r"C:\a"),
             ("", ""),
         ] {
@@ -340,7 +340,7 @@ mod tests {
     fn the_start_menu_entry_has_our_app_id() {
         let id = format!("link-{}", std::process::id());
         let mut place = Place::new(Some(&id)).unwrap();
-        let folder = std::env::temp_dir().join(format!("vapour-setup-{id}"));
+        let folder = std::env::temp_dir().join(format!("hushwisp-setup-{id}"));
         place.move_start_menu(&folder);
         std::fs::create_dir(&folder).unwrap();
         write_link(&place).unwrap();

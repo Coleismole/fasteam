@@ -1,7 +1,7 @@
 //! The real service, over HTTPS.
 
-use vapour_ipc::Secret;
-use vapour_net::{Client, NetError, Reply, Site};
+use hushwisp_ipc::Secret;
+use hushwisp_net::{Client, NetError, Reply, Site};
 
 use crate::{proto, Answer, CallError, Method, Service};
 

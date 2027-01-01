@@ -18,8 +18,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$repo = 'Coleismole/vapour'
-$namespace = 'vapour-update'
+$repo = 'Coleismole/hushwisp'
+$namespace = 'hushwisp-update'
 $latin1 = [Text.Encoding]::GetEncoding(28591)
 $signature = $null
 $lock = $null
@@ -42,16 +42,16 @@ try {
     # Latin-1 keeps every byte, so nothing but plain ASCII fits the pattern.
     $text = $latin1.GetString($bytes)
     $number = '(?:0|[1-9][0-9]{0,4})'
-    $form = "\Avapour-update 1\nversion ($number\.$number\.$number)\ndate ([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))\n" +
+    $form = "\Ahushwisp-update 1\nversion ($number\.$number\.$number)\ndate ([0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01]))\n" +
         'commit ([0-9a-f]{40})\nfile (\S+)\nsize ([1-9][0-9]{0,7})\nsha256 ([0-9a-f]{64})\nend\n\z'
     if ($text -cnotmatch $form) { throw 'update.txt does not have the right form.' }
     $version, $date, $commit, $setup, $size, $sha256 = $Matches[1..6]
     $tag = "v$version"
-    if ($setup -cne "vapour-$version-setup.exe") { throw 'update.txt names a wrong file.' }
+    if ($setup -cne "hushwisp-$version-setup.exe") { throw 'update.txt names a wrong file.' }
     if (@($version -split '\.' | Where-Object { [int]$_ -gt 65535 }).Count -gt 0) { throw 'A number of the version is above 65535.' }
     if ([long]$size -gt 25MB) { throw 'The setup is too large.' }
 
-    $zip = "vapour-$version-x64.zip"
+    $zip = "hushwisp-$version-x64.zip"
     $expected = @($setup, $zip, 'SHA256SUMS', 'update.txt' | Sort-Object)
     $found = @(Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Name } | Sort-Object)
     if (($found -join '|') -cne ($expected -join '|')) { throw "The folder must hold exactly these files: $($expected -join ', ')" }
@@ -101,7 +101,7 @@ try {
     Write-Host "Commit   $commit"
     Write-Host "SHA-256  $sha256"
     Write-Host ''
-    Write-Host 'With your signature this file can reach every PC with vapour. Press Ctrl+C if you did not start this release.'
+    Write-Host 'With your signature this file can reach every PC with hushwisp. Press Ctrl+C if you did not start this release.'
     $sshKeygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
     $signature = "$textPath.sig"
     & $sshKeygen -Y sign -n $namespace -f $keyPath $textPath
@@ -109,10 +109,10 @@ try {
 
     # ---- and look at the result, with the bytes that were checked above ----
     $temporary = [IO.Path]::GetTempFileName(), [IO.Path]::GetTempFileName()
-    [IO.File]::WriteAllText($temporary[0], "vapour namespaces=`"$namespace`" ecdsa-sha2-nistp256 $($main[0].Groups[1].Value)`n", $latin1)
+    [IO.File]::WriteAllText($temporary[0], "hushwisp namespaces=`"$namespace`" ecdsa-sha2-nistp256 $($main[0].Groups[1].Value)`n", $latin1)
     [IO.File]::WriteAllBytes($temporary[1], $bytes)
     # Start-Process, because a pipe of PowerShell would change the line ends of the text.
-    $arguments = "-Y verify -f `"$($temporary[0])`" -I vapour -n $namespace -s `"$signature`""
+    $arguments = "-Y verify -f `"$($temporary[0])`" -I hushwisp -n $namespace -s `"$signature`""
     $check = Start-Process -FilePath $sshKeygen -ArgumentList $arguments -RedirectStandardInput $temporary[1] -NoNewWindow -Wait -PassThru
     if ($check.ExitCode -ne 0) { throw 'The signature is not one of the MAIN key of this version. Was it the right key file? Copies from before a change of keys would refuse any other key for good.' }
     $signature = $null

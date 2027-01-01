@@ -5,12 +5,12 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use vapour_ipc::{
+use hushwisp_ipc::{
     Act, AppInfo, Downloads as Picture, Entry, Folder, Part, Reach, Run, Step, UiMsg, Watch, Why,
     CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED, LIMIT_OF_STEAM, MINUTES_KNOWN,
     PARTLY, PLAYED_KNOWN,
 };
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::library::Unfinished;
 use crate::{fonts, text, Aim, App, Ask, Downloads, Game, Job, Line, LineKind, Main, Page, Tab};

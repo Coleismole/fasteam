@@ -14,12 +14,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "vapour (unofficial)"
-      VALUE "FileDescription", "vapour web view (unofficial)"
+      VALUE "CompanyName", "hushwisp (unofficial)"
+      VALUE "FileDescription", "hushwisp web view (unofficial)"
       VALUE "FileVersion", "0.1.0.0"
-      VALUE "InternalName", "vapour-web"
-      VALUE "OriginalFilename", "vapour-web.exe"
-      VALUE "ProductName", "vapour (unofficial)"
+      VALUE "InternalName", "hushwisp-web"
+      VALUE "OriginalFilename", "hushwisp-web.exe"
+      VALUE "ProductName", "hushwisp (unofficial)"
       VALUE "ProductVersion", "0.1.0.0"
     END
   END

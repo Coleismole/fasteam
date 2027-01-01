@@ -9,7 +9,7 @@ use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
 const FILE: &str = "update.state";
 const LOCK: &str = "setup.lock";
-pub const SETUP: &str = "vapour-setup.exe";
+pub const SETUP: &str = "hushwisp-setup.exe";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Next {
@@ -67,7 +67,7 @@ mod tests {
 
     #[test]
     fn every_phase_with_and_without_a_setup() {
-        let folder = std::env::temp_dir().join(format!("vapour-journal-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("hushwisp-journal-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         assert_eq!(look(&folder), Next::Start);
         let hold = || {
@@ -79,11 +79,11 @@ mod tests {
         assert_eq!(look(&folder), Next::Start, "it has not begun or is done");
         drop(lock);
         for (text, held) in [
-            ("vapour-journal 1\nphase replacing\nfrom", Next::Leave),
-            ("vapour-journal 1\nphase back\nfrom", Next::Leave),
-            ("vapour-journal 1\nphase trying\nfrom", Next::Start),
+            ("hushwisp-journal 1\nphase replacing\nfrom", Next::Leave),
+            ("hushwisp-journal 1\nphase back\nfrom", Next::Leave),
+            ("hushwisp-journal 1\nphase trying\nfrom", Next::Start),
             // From the future, or damaged.
-            ("vapour-journal 2\nphase other\n", Next::Leave),
+            ("hushwisp-journal 2\nphase other\n", Next::Leave),
             ("phase trying\n", Next::Leave),
             ("", Next::Leave),
         ] {

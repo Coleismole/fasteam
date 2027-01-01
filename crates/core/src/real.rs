@@ -20,11 +20,11 @@ use crate::{
     builds, last_error, AppRead, CloseReport, Core, CoreError, CoreEvent, InstallLock, Login,
     OpenError, Refusal, Site,
 };
+use hushwisp_ipc::{Act, Folder, FriendRow, Logon, Reach, Row, Shown, SocialReach, Trust};
 use std::ffi::{c_char, c_void, CStr};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::IntoRawHandle;
 use std::path::{Path, PathBuf};
-use vapour_ipc::{Act, Folder, FriendRow, Logon, Reach, Row, Shown, SocialReach, Trust};
 use windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED;
 use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
 use windows_sys::Win32::System::LibraryLoader::{
@@ -109,7 +109,7 @@ fn site_at(steam_path: Option<Value>) -> Result<Site, CoreError> {
     let id = fnv1a(canonical.to_string_lossy().to_lowercase().as_bytes());
     Ok(Site {
         dir: Some(dir),
-        lock: format!("Global\\vapour-core-{id:016x}"),
+        lock: format!("Global\\hushwisp-core-{id:016x}"),
         key: ActiveProcess::new("Software\\Valve\\Steam\\ActiveProcess".to_owned()),
         stock: Stock {
             main: "steam.exe".to_owned(),
@@ -910,11 +910,11 @@ mod tests {
     use crate::social;
     use crate::testing::{unique_id, FakeProcess, KeyCleanup, TempDir};
     use crate::wide;
-    use std::cell::RefCell;
-    use std::collections::{HashMap, VecDeque};
-    use vapour_ipc::{
+    use hushwisp_ipc::{
         Kind, Why, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
     };
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
 
     /// The calls for friends and chat.
     mod social_calls;
@@ -1518,14 +1518,14 @@ mod tests {
 
         fn start(self) -> (Result<SteamCore, CoreError>, Test) {
             let id = unique_id();
-            let key = ActiveProcess::new(format!("Software\\vapour-mock\\{id}\\ActiveProcess"));
+            let key = ActiveProcess::new(format!("Software\\hushwisp-mock\\{id}\\ActiveProcess"));
             key.create().unwrap();
             let site = Site {
                 dir: None,
-                lock: format!("Global\\vapour-core-mock-{id}"),
+                lock: format!("Global\\hushwisp-core-mock-{id}"),
                 key: key.clone(),
                 stock: Stock {
-                    main: format!("vapour-fake-{id}.exe"),
+                    main: format!("hushwisp-fake-{id}.exe"),
                     helper: None,
                 },
             };
@@ -2154,7 +2154,7 @@ mod tests {
     fn files_that_are_not_valves_are_refused_before_loading() {
         let id = unique_id();
         let _cleanup = KeyCleanup(id.clone());
-        let key = ActiveProcess::new(format!("Software\\vapour-mock\\{id}\\ActiveProcess"));
+        let key = ActiveProcess::new(format!("Software\\hushwisp-mock\\{id}\\ActiveProcess"));
         key.create().unwrap();
         let dir = TempDir::new();
         let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
@@ -2163,10 +2163,10 @@ mod tests {
         }
         let site = Site {
             dir: Some(dir.to_path_buf()),
-            lock: format!("Global\\vapour-core-mock-{id}"),
+            lock: format!("Global\\hushwisp-core-mock-{id}"),
             key,
             stock: Stock {
-                main: format!("vapour-fake-{id}.exe"),
+                main: format!("hushwisp-fake-{id}.exe"),
                 helper: None,
             },
         };
@@ -2379,7 +2379,7 @@ mod tests {
         for setup in [no_ids, no_data, other_class] {
             let (_test, mut core) = running(setup);
             let error = core.owned(&mut Vec::new()).unwrap_err();
-            assert_eq!(error.park(), vapour_ipc::ParkReason::Failed);
+            assert_eq!(error.park(), hushwisp_ipc::ParkReason::Failed);
             assert!(core.can_sign_in());
             assert_eq!(calls(), [""; 0]);
         }
@@ -2610,7 +2610,7 @@ mod tests {
     #[cfg(feature = "attended")]
     #[test]
     fn a_live_test_opens_only_its_own_gates() {
-        use vapour_ipc::{MAY_ANNOUNCE, MAY_SAY};
+        use hushwisp_ipc::{MAY_ANNOUNCE, MAY_SAY};
         let (_test, mut core) = running(Setup {
             tested: true,
             ..Setup::good()
@@ -2750,7 +2750,7 @@ mod tests {
         for (stored, want) in [(7000, 7000), (0, 0), (-1, 0), (i32::MAX, 100_000_000)] {
             let (_test, mut core) = content_ready();
             world(|w| w.disk.stored_limit = stored);
-            let limit = Order::Limit(vapour_ipc::LIMIT_OF_STEAM);
+            let limit = Order::Limit(hushwisp_ipc::LIMIT_OF_STEAM);
             assert_eq!(core.order(&limit), Ok(Answer::Sent));
             world(|w| w.disk.stored_limit = 1);
             assert_eq!(core.order(&limit), Ok(Answer::Sent));
@@ -2927,7 +2927,7 @@ mod tests {
             });
             assert_eq!(core.order(&Order::Uninstall(10)), Ok(want), "{state:?}");
             assert_eq!(sent().len(), usize::from(want == Answer::Sent));
-            let can = core.facts(10).ok().unwrap().can & vapour_ipc::CAN_UNINSTALL;
+            let can = core.facts(10).ok().unwrap().can & hushwisp_ipc::CAN_UNINSTALL;
             assert_eq!(can != 0, want == Answer::Sent);
         }
     }
@@ -3044,7 +3044,7 @@ mod tests {
         for (i, (damage, want)) in damages.into_iter().enumerate() {
             let (test, mut core) = content_ready();
             let facts = core.facts(10).ok().unwrap();
-            let can = vapour_ipc::CAN_VERIFY | vapour_ipc::CAN_UNINSTALL;
+            let can = hushwisp_ipc::CAN_VERIFY | hushwisp_ipc::CAN_UNINSTALL;
             assert_eq!((facts.can, facts.why), (can, Why::None));
             world(|w| damage(w, &test.steam_dir));
             let no = Ok(Answer::No(want, 0));
@@ -3063,7 +3063,10 @@ mod tests {
         assert!(Path::new(&facts.path) == dir);
         let facts = core.facts(20).ok().unwrap();
         assert_eq!((facts.state, facts.needed, facts.on_disk), (1, 500, 0));
-        assert_eq!((facts.can, facts.why), (vapour_ipc::CAN_INSTALL, Why::None));
+        assert_eq!(
+            (facts.can, facts.why),
+            (hushwisp_ipc::CAN_INSTALL, Why::None)
+        );
         assert!(facts.path.is_empty());
         assert_eq!(core.app_state(10), Ok(4));
     }
@@ -3116,7 +3119,7 @@ mod tests {
             w.disk.stats[4..8].copy_from_slice(&1234u32.to_le_bytes());
         });
         let p = core.progress(10, Act::Update).ok().unwrap().unwrap();
-        assert!((p.part, p.done, p.total, p.error) == (vapour_ipc::Part::Download, 3, 7, 12));
+        assert!((p.part, p.done, p.total, p.error) == (hushwisp_ipc::Part::Download, 3, 7, 12));
         assert_eq!(core.rate(), Ok(1234));
         world(|w| w.disk.info[0x80] = 8);
         assert!(core.progress(10, Act::Update).ok().unwrap().is_none());
@@ -3437,7 +3440,7 @@ mod tests {
             data: vec![],
         })));
 
-        let dir = std::env::temp_dir().join(format!("vapour-core-{}", unique_id()));
+        let dir = std::env::temp_dir().join(format!("hushwisp-core-{}", unique_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.to_str().unwrap();
         assert!(no_install(value(path)), "no DLL in it");
@@ -3447,7 +3450,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(a.dir == Some(dir));
         assert_eq!(a.lock, b.lock, "one folder, one mutex");
-        assert_eq!(a.lock.len(), "Global\\vapour-core-".len() + 16);
+        assert_eq!(a.lock.len(), "Global\\hushwisp-core-".len() + 16);
     }
 
     #[test]

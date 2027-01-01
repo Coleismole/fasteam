@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
+use hushwisp_ipc::{Link, UiMsg, UpdateChoice, WELCOME};
 use slint::ComponentHandle;
-use vapour_ipc::{Link, UiMsg, UpdateChoice, WELCOME};
 
 use crate::view::State;
 use crate::{App, ThisPc, Updates};

@@ -1,5 +1,5 @@
 [package]
-name = "vapour-net"
+name = "hushwisp-net"
 description = "HTTPS requests to a few fixed hosts"
 version.workspace = true
 edition.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-vapour-ipc.workspace = true
+hushwisp-ipc.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Networking_WinHttp",

@@ -3,7 +3,7 @@
 //! It reads the requests like the real service would, so a wrong client id, request id, SteamID
 //! or code type ends the attempt with an error.
 
-use vapour_ipc::Secret;
+use hushwisp_ipc::Secret;
 
 use crate::proto::{self, put_bytes, put_int};
 use crate::{flow, Answer, CallError, Method, Service, Session};

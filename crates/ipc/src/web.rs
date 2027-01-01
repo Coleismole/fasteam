@@ -111,7 +111,7 @@ pub enum FromWeb {
         state: WebState,
         why: WebWhy,
     },
-    /// The window of vapour should open this. Never a chat.
+    /// The window of hushwisp should open this. Never a chat.
     Page(Show),
 }
 

@@ -1,6 +1,6 @@
 //! Reads the few claims of the token that we need. Valve's core checks its signature.
 
-use vapour_ipc::Secret;
+use hushwisp_ipc::Secret;
 
 use crate::proto::from_base64url;
 

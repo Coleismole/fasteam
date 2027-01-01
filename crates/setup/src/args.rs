@@ -1,8 +1,8 @@
-//! Command line of `vapour-setup.exe`.
+//! Command line of `hushwisp-setup.exe`.
 
 use std::ffi::OsString;
 
-/// How vapour is started at the end.
+/// How hushwisp is started at the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Then {
     Window,

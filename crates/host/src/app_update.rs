@@ -1,14 +1,14 @@
-//! The part of `App` about the first page, updates of vapour itself, and this PC.
+//! The part of `App` about the first page, updates of hushwisp itself, and this PC.
 
 use std::os::windows::io::AsRawHandle;
 use std::time::Duration;
 
-use vapour_core::{CoreError, Site};
-use vapour_ipc::{
+use hushwisp_core::{CoreError, Site};
+use hushwisp_ipc::{
     brand, CoreState, Denial, HostMsg, Link, Notify, Pc, UpdateAct, UpdateChoice, UpdateState,
     UpdateWhy as Why, WELCOME,
 };
-use vapour_log::{log, Code, Count, Os};
+use hushwisp_log::{log, Code, Count, Os};
 use windows_sys::Win32::Foundation::{HANDLE, LPARAM};
 use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
@@ -129,7 +129,7 @@ impl App {
     pub fn open_link(&mut self, link: Link) {
         let mock = self.args.mock.is_some();
         match link {
-            Link::GetSteam => pc::open(vapour_net::GET_STEAM, link.code(), mock),
+            Link::GetSteam => pc::open(hushwisp_net::GET_STEAM, link.code(), mock),
             Link::Project => pc::open(brand::PROJECT, link.code(), mock),
             Link::Licences => {
                 if let Ok(folder) = spawn::own_folder() {
@@ -208,7 +208,7 @@ impl App {
         let signing = self.sign_in.number().is_some()
             || matches!(
                 self.shared.auth(),
-                CoreAuth::Connecting(vapour_ipc::Note::None, _) | CoreAuth::Leaving
+                CoreAuth::Connecting(hushwisp_ipc::Note::None, _) | CoreAuth::Leaving
             );
         if own != Why::None {
             own

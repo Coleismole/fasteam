@@ -19,7 +19,7 @@ mod tests {
     fn windows_knows_the_id_afterwards() {
         use windows_sys::Win32::System::Com::CoTaskMemFree;
         use windows_sys::Win32::UI::Shell::GetCurrentProcessExplicitAppUserModelID;
-        assert!(super::set_app_id("Vapour.Test"));
+        assert!(super::set_app_id("Hushwisp.Test"));
         let mut text = std::ptr::null_mut();
         // SAFETY: `text` receives a zero-terminated string that we free.
         let read = unsafe {
@@ -29,6 +29,6 @@ mod tests {
             CoTaskMemFree(text.cast());
             read
         };
-        assert_eq!(read, "Vapour.Test");
+        assert_eq!(read, "Hushwisp.Test");
     }
 }

@@ -1,6 +1,6 @@
 [package]
-name = "vapour-bench"
-description = "Benchmark gate for vapour, never shipped"
+name = "hushwisp-bench"
+description = "Benchmark gate for hushwisp, never shipped"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-vapour-core.workspace = true # only for the made-up library of the mock
-vapour-ipc.workspace = true
+hushwisp-core.workspace = true # only for the made-up library of the mock
+hushwisp-ipc.workspace = true
 windows-sys = { workspace = true, features = [
   "Wdk_System_SystemInformation",
   "Wdk_System_SystemServices",

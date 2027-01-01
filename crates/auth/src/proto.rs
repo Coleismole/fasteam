@@ -1,12 +1,12 @@
 //! The few protobuf messages of the sign-in service, and the base64 that carries them.
 
-use vapour_ipc::pb::{self, put_fixed64, Value};
-use vapour_ipc::Secret;
+use hushwisp_ipc::pb::{self, put_fixed64, Value};
+use hushwisp_ipc::Secret;
 
-pub use vapour_ipc::pb::{put_bytes, put_int, varint};
+pub use hushwisp_ipc::pb::{put_bytes, put_int, varint};
 
 /// What we call ourselves. The account owner sees it in the list of devices.
-const DEVICE_NAME: &[u8] = b"vapour";
+const DEVICE_NAME: &[u8] = b"hushwisp";
 const PLATFORM_STEAM_CLIENT: u64 = 1;
 const OS_WINDOWS_11: u64 = 20;
 const PERSISTENT: u64 = 1;

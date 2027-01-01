@@ -24,7 +24,7 @@ export global Main {
     in property <string> core;
     in property <string> trust;
     in property <bool> signed-in;
-    // Downloads would stop if vapour quits or signs out: one runs, waits or is paused.
+    // Downloads would stop if hushwisp quits or signs out: one runs, waits or is paused.
     in property <bool> unfinished-jobs;
     // The last change of a job, for a screen reader only.
     in property <string> said;
@@ -249,7 +249,7 @@ export global Friends {
     in-out property <bool> find;
     // Where the list stands, also while a chat hides it.
     in-out property <length> scroll-y;
-    // What vapour announces about the user.
+    // What hushwisp announces about the user.
     in property <string> own;
     in property <bool> can-choose;
     // The choice: 0 none yet, 1 online, 2 invisible, 3 offline.
@@ -360,7 +360,7 @@ export global Web {
     callback set-keep(keep: bool);
 }
 
-// Updates of vapour itself.
+// Updates of hushwisp itself.
 export global Updates {
     // False in a build without keys. Then nothing about updates is shown.
     in property <bool> on;

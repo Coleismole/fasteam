@@ -36,7 +36,7 @@ use crate::hook;
 use crate::sha::{sha256, Hash};
 use crate::wide::wide;
 
-/// Longer than the 15 s that a second start of vapour waits.
+/// Longer than the 15 s that a second start of hushwisp waits.
 const LOCKED_LIMIT: Duration = Duration::from_secs(20);
 
 /// Two names in one folder that stand for one text: it is written to the first, then renamed.
@@ -463,7 +463,7 @@ mod tests {
         fn new() -> Folder {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!("vapour-setup-files-{}-{n}", std::process::id());
+            let name = format!("hushwisp-setup-files-{}-{n}", std::process::id());
             let path = std::env::temp_dir().join(name);
             fs::create_dir(&path).unwrap();
             Folder(path)

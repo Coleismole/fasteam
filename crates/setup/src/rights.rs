@@ -7,7 +7,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
 
-use vapour_log::{log, Os};
+use hushwisp_log::{log, Os};
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Security::{
     AddAccessAllowedAce, CreateRestrictedToken, CreateWellKnownSid, GetTokenInformation,

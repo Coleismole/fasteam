@@ -206,7 +206,7 @@ mod tests {
     #[test]
     fn watch_and_scan_find_a_renamed_copy() {
         let id = unique_id();
-        let stock = format!("vapour-fake-{id}.exe");
+        let stock = format!("hushwisp-fake-{id}.exe");
         let mode = Mode::Mock(MockSpec::parse(&format!("id={id},stock={stock}")).unwrap());
         let _cleanup = KeyCleanup(id);
         let site = Site::new(&mode).unwrap();
@@ -229,10 +229,10 @@ mod tests {
 
     #[test]
     fn helper_blocks_the_scan_but_not_the_watch() {
-        let helper = format!("vapour-helper-{}.exe", unique_id());
+        let helper = format!("hushwisp-helper-{}.exe", unique_id());
         let _fake = FakeProcess::start(&helper);
         let stock = Stock {
-            main: "vapour-not-there.exe".into(),
+            main: "hushwisp-not-there.exe".into(),
             helper: Some(helper),
         };
         assert!(stock.running().unwrap());
@@ -248,9 +248,9 @@ mod tests {
     #[test]
     fn inspect_tells_live_from_dead() {
         assert!(matches!(inspect(0), Process::Gone));
-        let mut fake = FakeProcess::start(&format!("vapour-inspect-{}.exe", unique_id()));
+        let mut fake = FakeProcess::start(&format!("hushwisp-inspect-{}.exe", unique_id()));
         let pid = fake.pid();
-        assert!(matches!(inspect(pid), Process::Alive(n) if n.starts_with("vapour-inspect-")));
+        assert!(matches!(inspect(pid), Process::Alive(n) if n.starts_with("hushwisp-inspect-")));
         // Ended, but still openable because the test holds a handle.
         fake.stop();
         assert!(matches!(inspect(pid), Process::Gone));

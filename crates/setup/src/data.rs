@@ -4,8 +4,8 @@
 use std::io;
 use std::path::Path;
 
-use vapour_ipc::brand;
-use vapour_log::{log, Os};
+use hushwisp_ipc::brand;
+use hushwisp_log::{log, Os};
 
 use crate::files;
 use crate::journal::Version;
@@ -39,7 +39,7 @@ pub fn remove(place: &Place) -> io::Result<bool> {
         log!(Error, "setup.data_left", code = Os(code));
         return Err(e);
     }
-    vapour_log::close();
+    hushwisp_log::close();
     unless_foreign(files::remove_known(&place.logs(), is_log))?;
     Ok(files::remove_empty(&place.data).is_ok())
 }

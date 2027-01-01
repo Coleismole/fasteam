@@ -1,5 +1,5 @@
 //! The whole setup against a made-up PC. Its own `main`, because copies of this program also play
-//! vapour.exe and its parts.
+//! hushwisp.exe and its parts.
 #![allow(clippy::print_stdout)]
 #![allow(clippy::zombie_processes)] // the job of the rig ends them all
 
@@ -16,13 +16,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::Duration;
 
+use hushwisp_ipc::{brand, CoreState, ParkReason};
 use rig::{ask, finish, id_from, junction, names, run, version_of, wait, wide};
 use rig::{Pc, Version, SETUP};
 use stand_in::{CRASHES, DOES_NOT_RUN, GAME, GOOD, HANGS};
-use vapour_ipc::{brand, CoreState, ParkReason};
 
 /// Set in the process that runs the tests on the hidden desktop.
-const INSIDE: &str = "VAPOUR_SETUP_TESTS_INSIDE";
+const INSIDE: &str = "HUSHWISP_SETUP_TESTS_INSIDE";
 
 const OLD: Version = (0, 5, GOOD);
 const NEW: Version = (0, 6, GOOD);
@@ -98,7 +98,7 @@ fn main() {
         .unwrap()
         .to_str()
         .unwrap()
-        .starts_with("vapour")
+        .starts_with("hushwisp")
     {
         std::process::exit(stand_in::main(&own));
     }
@@ -178,7 +178,7 @@ fn install_update_uninstall() {
     let program = |name: &str| pc.file(name).display().to_string();
     let uninstall = format!(
         "\"{}\" --uninstall --mock={}",
-        program("vapour-setup.exe"),
+        program("hushwisp-setup.exe"),
         pc.id
     );
     let size: u64 = names(&pc.programs())
@@ -186,9 +186,9 @@ fn install_update_uninstall() {
         .map(|name| fs::metadata(pc.file(name)).unwrap().len())
         .sum();
     for (name, value) in [
-        ("DisplayName", "vapour".to_owned()),
+        ("DisplayName", "hushwisp".to_owned()),
         ("Publisher", brand::PUBLISHER.to_owned()),
-        ("DisplayIcon", program("vapour.exe")),
+        ("DisplayIcon", program("hushwisp.exe")),
         ("InstallLocation", pc.programs().display().to_string()),
         ("URLInfoAbout", brand::PROJECT.to_owned()),
         ("QuietUninstallString", format!("{uninstall} --quiet")),
@@ -209,10 +209,10 @@ fn install_update_uninstall() {
     assert!(pc.data().join("settings.bin").exists());
     // The program that did it moved here. Nothing else may be left.
     let moved = names(&pc.pc().join("Temp"));
-    assert!(moved.len() <= 1 && moved.iter().all(|name| name.starts_with("vapour-setup-")));
+    assert!(moved.len() <= 1 && moved.iter().all(|name| name.starts_with("hushwisp-setup-")));
     assert_eq!(
         names(&pc.pc()),
-        ["Programs", "Start Menu", "Temp", "vapour"]
+        ["Programs", "Start Menu", "Temp", "hushwisp"]
     );
 }
 
@@ -221,7 +221,7 @@ fn start_with_windows() {
     assert_eq!(run(pc.setup(OLD, "--quiet --autostart", &[])), 0);
     let line = format!(
         "\"{}\" --tray --mock=id={}",
-        pc.file("vapour.exe").display(),
+        pc.file("hushwisp.exe").display(),
         pc.id
     );
     assert_eq!(pc.autostart(), Some(line.clone()));
@@ -253,7 +253,7 @@ fn what_ran_comes_back() {
     let result = fs::read_to_string(pc.data().join(r"update\result")).unwrap();
     assert_eq!(
         result,
-        "vapour-result 1\ncode 0\nfrom 0.5.0\nto 0.6.0\nend\n"
+        "hushwisp-result 1\ncode 0\nfrom 0.5.0\nto 0.6.0\nend\n"
     );
 
     // Parked, and by a click in the window.
@@ -303,12 +303,12 @@ const STEPS: [&str; 17] = [
     "copied",
     "setup",
     "journal",
-    "moved vapour-ui.exe",
-    "moved vapour-web.exe",
+    "moved hushwisp-ui.exe",
+    "moved hushwisp-web.exe",
     "moved README.txt",
     "moved THIRD-PARTY.txt",
     "moved LICENSE.txt",
-    "moved vapour.exe",
+    "moved hushwisp.exe",
     "trying",
     "answered",
     "entry",
@@ -319,7 +319,7 @@ fn stop_at(step: &str) -> String {
     format!("STOP={step}")
 }
 
-/// The user starts vapour after the power came back. Afterwards one whole version runs.
+/// The user starts hushwisp after the power came back. Afterwards one whole version runs.
 fn start_again(pc: &Pc, step: &str) -> Version {
     // In real life the power also takes the host with it.
     pc.quit();
@@ -365,7 +365,7 @@ fn first_install_killed() {
     for step in STEPS {
         pc.wipe();
         assert_eq!(pc.install(NEW, &[&stop_at(step)]), 99, "{step}");
-        if pc.file("vapour.exe").exists() {
+        if pc.file("hushwisp.exe").exists() {
             assert_eq!(start_again(&pc, step), NEW, "{step}");
             assert!(pc.entry("DisplayVersion").is_some(), "{step}");
         }
@@ -416,7 +416,7 @@ fn installing_after_a_kill() {
     }
 }
 
-/// The version on trial does not start, and the same setup is run once more instead of vapour.
+/// The version on trial does not start, and the same setup is run once more instead of hushwisp.
 fn same_bad_setup_after_a_kill() {
     let pc = Pc::new("same-bad");
     assert_eq!(pc.install(OLD, &[]), 0);
@@ -436,7 +436,7 @@ fn same_bad_setup_after_a_kill() {
     }
 }
 
-/// The setup was killed on trial, but the new vapour runs. It is closed and comes back.
+/// The setup was killed on trial, but the new hushwisp runs. It is closed and comes back.
 fn killed_setup_with_a_running_host() {
     let pc = Pc::new("runs-on");
     for (next, args, code) in [
@@ -476,7 +476,7 @@ fn locked_file() {
         options
             .read(true)
             .share_mode(1)
-            .open(pc.file("vapour-web.exe"))
+            .open(pc.file("hushwisp-web.exe"))
             .unwrap()
     };
     let held = lock();
@@ -632,7 +632,7 @@ fn start_during(name: &str, steps: &[&str]) {
         // One start after the other, like an impatient user.
         while setup.try_wait().unwrap().is_none() {
             let args = format!("--tray --mock=id={}", pc.id);
-            let mut command = std::process::Command::new(pc.file("vapour.exe"));
+            let mut command = std::process::Command::new(pc.file("hushwisp.exe"));
             command.args(args.split(' '));
             // While the file is being replaced Windows may not find it.
             if let Ok(mut host) = command.spawn() {
@@ -644,7 +644,7 @@ fn start_during(name: &str, steps: &[&str]) {
         let version = pc.whole();
         assert_eq!(version, if code == 0 { NEW } else { OLD }, "{step}: {code}");
         assert!(code == 0 || code == 3, "{step}: {code}");
-        wait("a running vapour", || pc.state().is_some());
+        wait("a running hushwisp", || pc.state().is_some());
         pc.quit();
     }
 }
@@ -670,12 +670,12 @@ fn damaged_programs() {
     for remove in [false, true] {
         assert_eq!(pc.install(OLD, &[]), 0);
         match remove {
-            true => fs::remove_file(pc.file("vapour.exe")).unwrap(),
-            false => fs::write(pc.file("vapour.exe"), "x").unwrap(),
+            true => fs::remove_file(pc.file("hushwisp.exe")).unwrap(),
+            false => fs::write(pc.file("hushwisp.exe"), "x").unwrap(),
         }
         assert_eq!(pc.install(OLD, &[]), 0, "installing repairs it");
         assert_eq!(pc.whole(), OLD);
-        fs::write(pc.file("vapour.exe"), "x").unwrap();
+        fs::write(pc.file("hushwisp.exe"), "x").unwrap();
         assert_eq!(pc.uninstall("", &[]), 0);
         assert!(!pc.programs().exists());
     }
@@ -684,7 +684,7 @@ fn damaged_programs() {
 fn unreadable_journal() {
     let pc = Pc::new("unreadable");
     assert_eq!(pc.install(OLD, &[]), 0);
-    for text in ["", "vapour-journal 2\nend\n"] {
+    for text in ["", "hushwisp-journal 2\nend\n"] {
         fs::write(pc.journal(), text).unwrap();
         assert_eq!(run(pc.installed("--recover --quiet", &[])), 1);
         assert_eq!(
@@ -701,7 +701,7 @@ fn unreadable_journal() {
     }
     // Neither version is whole.
     assert_eq!(pc.install(NEW, &[&stop_at("moved README.txt")]), 99);
-    fs::write(pc.file(r"new\vapour.exe"), "x").unwrap();
+    fs::write(pc.file(r"new\hushwisp.exe"), "x").unwrap();
     fs::write(pc.file(r"old\README.txt"), "x").unwrap();
     let before = names(&pc.programs());
     assert_eq!(run(pc.installed("--recover --quiet", &[])), 1);
@@ -762,7 +762,7 @@ const DATA: [&str; 16] = [
     r"web-kept\EBWebView\a\b",
     r"web-kept\x",
     r"update\result",
-    r"update\0.6.0\vapour-0.6.0-setup.exe",
+    r"update\0.6.0\hushwisp-0.6.0-setup.exe",
 ];
 
 fn data_go_only_on_request() {
@@ -839,7 +839,7 @@ fn other_entries_stay() {
     assert_eq!(pc.install(OLD, &[]), 0);
     fs::copy(elsewhere.link(), pc.link()).unwrap();
     let theirs = fs::read(pc.link()).unwrap();
-    let line = format!("\"{}\" --tray", elsewhere.file("vapour.exe").display());
+    let line = format!("\"{}\" --tray", elsewhere.file("hushwisp.exe").display());
     pc.set_autostart(&line);
     assert_eq!(pc.install(NEW, &[]), 0);
     assert_eq!(pc.uninstall("--delete-data", &[]), 0);
@@ -902,11 +902,11 @@ fn settling_meets_a_locked_file() {
     pc.wait_for_host();
     assert_eq!(pc.install(NEW, &[&stop_at("entry")]), 99);
     pc.wait_for_host();
-    let held = hold(&pc.file("vapour-web.exe"), 1).unwrap();
+    let held = hold(&pc.file("hushwisp-web.exe"), 1).unwrap();
     assert_eq!(pc.install(NEW, &["LIMIT_MS=3000"]), 1);
-    // The vapour that it started again waits for the file as long once more.
+    // The hushwisp that it started again waits for the file as long once more.
     drop(held);
-    wait("a repaired vapour", || {
+    wait("a repaired hushwisp", || {
         pc.state().is_some() && !pc.journal().exists()
     });
     assert_eq!(pc.whole(), OLD, "the only one known to start");
@@ -938,7 +938,7 @@ fn good_first_version_after_a_kill() {
 
 /// It has each new program to itself for a second.
 fn scanner() {
-    for name in ["vapour-ui.exe", "vapour.exe"] {
+    for name in ["hushwisp-ui.exe", "hushwisp.exe"] {
         let pc = Pc::new(&format!("scan-{}", name.len()));
         assert_eq!(pc.install(OLD, &[]), 0);
         let path = pc.file("new").join(name);
@@ -1005,13 +1005,13 @@ fn uninstall_locked() {
     let pc = Pc::new("un-locked");
     assert_eq!(run(pc.setup(OLD, "--quiet --autostart", &[])), 0);
     // As if it ran in another session of the user.
-    let held = hold(&pc.file("vapour.exe"), 1).unwrap();
+    let held = hold(&pc.file("hushwisp.exe"), 1).unwrap();
     assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
     drop(held);
     assert_eq!(pc.whole(), OLD);
     assert!(pc.link().exists() && pc.autostart().is_some());
 
-    let held = hold(&pc.file("vapour-web.exe"), 1).unwrap();
+    let held = hold(&pc.file("hushwisp-web.exe"), 1).unwrap();
     assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
     drop(held);
     assert!(pc.entry("QuietUninstallString").is_some());
@@ -1027,7 +1027,7 @@ fn uninstall_with_the_other_places_taken() {
         assert_eq!(pc.install(OLD, &[]), 0);
         let mut setup = pc.installed("--uninstall --quiet", &["PAUSE=closed"]);
         let setup = setup.spawn().unwrap();
-        let name = format!("vapour-setup-{}.old", setup.id());
+        let name = format!("hushwisp-setup-{}.old", setup.id());
         for place in &places[..taken] {
             fs::create_dir(place.join(&name)).unwrap();
         }

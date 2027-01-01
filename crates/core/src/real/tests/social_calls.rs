@@ -5,10 +5,10 @@
 use super::*;
 use crate::social::{Session, Ticket};
 use crate::social_wire::{pushed_frame, steam_id, PUSHED};
+use hushwisp_ipc::pb::{put_bytes, put_fixed64, put_int};
+use hushwisp_ipc::{FriendRow, LineKind, Mood, Relation, Secret, Shown, MAY_ANNOUNCE, MAY_SAY};
 use std::ffi::CString;
 use std::time::Duration;
-use vapour_ipc::pb::{put_bytes, put_fixed64, put_int};
-use vapour_ipc::{FriendRow, LineKind, Mood, Relation, Secret, Shown, MAY_ANNOUNCE, MAY_SAY};
 
 /// Numbers of the first connection and the first request. The next ones follow.
 const LINK: u32 = 40;

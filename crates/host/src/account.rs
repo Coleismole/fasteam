@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use vapour_ipc::{AuthView, Note, Stage};
+use hushwisp_ipc::{AuthView, Note, Stage};
 
 /// How long a new attempt is answered with `Limited` after Valve limited one.
 const LIMITED_FOR: Duration = Duration::from_secs(5 * 60);

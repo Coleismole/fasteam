@@ -1,6 +1,6 @@
 [package]
-name = "vapour-log"
-description = "Privacy-safe file log for vapour"
+name = "hushwisp-log"
+description = "Privacy-safe file log for hushwisp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

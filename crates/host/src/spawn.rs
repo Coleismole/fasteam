@@ -11,7 +11,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHand
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 
-use vapour_ipc::control;
+use hushwisp_ipc::control;
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
 };
@@ -245,7 +245,7 @@ unsafe fn create(
     folder: &Path,
     info: *const STARTUPINFOW,
 ) -> io::Result<Child> {
-    let mut line = String::from("vapour");
+    let mut line = String::from("hushwisp");
     for arg in args {
         line.push(' ');
         push_quoted(&mut line, arg);
@@ -300,17 +300,17 @@ mod tests {
 
     #[test]
     fn a_copy_of_the_environment_leaves_some_out() {
-        std::env::set_var("vapour_Test_One", "a=b");
-        std::env::set_var("VAPOUR_KEEP", "1");
+        std::env::set_var("hushwisp_Test_One", "a=b");
+        std::env::set_var("HUSHWISP_KEEP", "1");
         let has = |environment: &Environment, line: &str| {
             let line: Vec<u16> = line.encode_utf16().collect();
             let mut lines = environment.0.split(|unit| *unit == 0);
             lines.any(|found| found == line)
         };
         let all = Environment::without("NOTHING_LIKE_THIS");
-        assert!(has(&all, "vapour_Test_One=a=b") && has(&all, "VAPOUR_KEEP=1"));
-        let some = Environment::without("VAPOUR_TEST_");
-        assert!(!has(&some, "vapour_Test_One=a=b") && has(&some, "VAPOUR_KEEP=1"));
+        assert!(has(&all, "hushwisp_Test_One=a=b") && has(&all, "HUSHWISP_KEEP=1"));
+        let some = Environment::without("HUSHWISP_TEST_");
+        assert!(!has(&some, "hushwisp_Test_One=a=b") && has(&some, "HUSHWISP_KEEP=1"));
         assert!(some.0.ends_with(&[0, 0]));
     }
 

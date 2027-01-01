@@ -1,6 +1,6 @@
 [package]
-name = "vapour-setup"
-description = "Installs, updates, repairs and uninstalls vapour"
+name = "hushwisp-setup"
+description = "Installs, updates, repairs and uninstalls hushwisp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-vapour-ipc.workspace = true
-vapour-log.workspace = true
+hushwisp-ipc.workspace = true
+hushwisp-log.workspace = true
 windows = { version = "0.62.2", features = [
   "Win32_Storage_EnhancedStorage",
   "Win32_Storage_FileSystem",
@@ -54,7 +54,7 @@ windows-sys = { workspace = true, features = [
   "Win32_System_StationsAndDesktops",
 ] }
 
-# Its own main, because this test also plays vapour.exe.
+# Its own main, because this test also plays hushwisp.exe.
 [[test]]
 name = "setup"
 harness = false

@@ -5,14 +5,14 @@
 
 use std::time::{Duration, Instant};
 
-use vapour_auth::Risk;
-use vapour_core::{Ask, Core, CoreError, ProcessWatch, Push, Reply, Ticket};
-use vapour_ipc::{
+use hushwisp_auth::Risk;
+use hushwisp_core::{Ask, Core, CoreError, ProcessWatch, Push, Reply, Ticket};
+use hushwisp_ipc::{
     chat_load, pack_friend, FriendList, HostMsg, Line, LineKind, LinkState, Logon, Look, Notify,
     Presence, Relation, SayWhy, Secret, Shown, SocialReach, CHAT_COMPLETE, CHAT_FAILED, CHAT_OLDER,
     CHAT_RESET, MAY_ANNOUNCE, MAY_SAY,
 };
-use vapour_log::{log, Code, EResult, Os};
+use hushwisp_log::{log, Code, EResult, Os};
 
 use super::{
     lock, ms_since, to_ms, unix_now, CoreThread, Phase, FAST_MS, FORCE_QUIT, RISK_LIMIT, SOCIAL,
@@ -601,7 +601,7 @@ impl CoreThread {
     }
 
     /// True for the first complete one of a window.
-    fn send_list(&mut self, list: vapour_ipc::SocialLoad, complete: bool) -> bool {
+    fn send_list(&mut self, list: hushwisp_ipc::SocialLoad, complete: bool) -> bool {
         let first = {
             let mut desk = lock(&self.shared.social);
             let window = desk.window();
@@ -1119,8 +1119,8 @@ mod tests {
     use super::super::tests::{Rig, FAILURE};
     use super::super::{CONTENT, LIB_ON, SIGN_OUT};
     use super::*;
-    use vapour_core::CoreEvent;
-    use vapour_ipc::{Act, Reach};
+    use hushwisp_core::CoreEvent;
+    use hushwisp_ipc::{Act, Reach};
 
     const MARK: Option<&[u8]> = Some(&[5]);
 
@@ -1347,7 +1347,7 @@ mod tests {
         assert!(matches!(rig.thread.phase, Phase::Stopping { .. }));
         rig.core.pushed = vec![message(77), Push::News];
         let sessions = open(&rig, is_sessions)[0];
-        let unread = vec![vapour_core::Session {
+        let unread = vec![hushwisp_core::Session {
             friend: 78,
             unread: 2,
         }];
@@ -1524,7 +1524,7 @@ mod tests {
         rig.tick(vec![]);
         assert_eq!(unread(), 0);
         rig.thread
-            .set_auth(CoreAuth::Out(vapour_ipc::Note::None, 0));
+            .set_auth(CoreAuth::Out(hushwisp_ipc::Note::None, 0));
         rig.thread.work_on_social(&mut rig.core);
         unread();
         rig.tick(vec![]);
@@ -1560,7 +1560,7 @@ mod tests {
         assert_eq!(rig.core.read, [(5, 100)]);
         assert_eq!(rig.thread.friends.counts.list(), []);
         // The counts of others stay.
-        let unread = |friend, unread| vapour_core::Session { friend, unread };
+        let unread = |friend, unread| hushwisp_core::Session { friend, unread };
         let sessions = open(&rig, is_sessions)[0];
         let reply = Reply::Sessions(vec![unread(5, 0), unread(6, 2)]);
         rig.core.replies.push((sessions, reply));

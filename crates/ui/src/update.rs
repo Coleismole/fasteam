@@ -1,17 +1,17 @@
-//! What the window shows about new versions of vapour: the line above every tab, the question
+//! What the window shows about new versions of hushwisp: the line above every tab, the question
 //! before an update, and the tab About. The host looks, checks and loads.
 
 use std::rc::Rc;
 use std::time::SystemTime;
 
-use slint::ComponentHandle;
-use vapour_ipc::{
+use hushwisp_ipc::{
     brand, Pc, Release, UiMsg, Update, UpdateAct, UpdateChoice, UpdateState, UpdateWhy, WebState,
 };
+use slint::ComponentHandle;
 
 use crate::{text, App, ThisPc, Updates};
 
-/// What the host has said about this copy of vapour and this PC, and what was clicked since.
+/// What the host has said about this copy of hushwisp and this PC, and what was clicked since.
 pub struct Upkeep {
     update: Update,
     pc: Option<Pc>,
@@ -23,7 +23,7 @@ pub struct Upkeep {
     clicked: bool,
     /// The last look was one of the user, so he wants to hear that there is nothing new.
     by_user: bool,
-    /// "Start vapour" was clicked. A second time would be refused.
+    /// "Start hushwisp" was clicked. A second time would be refused.
     pub accepted: bool,
     shown: Strip,
 }
@@ -363,15 +363,15 @@ mod tests {
             (
                 Found,
                 UpdateWhy::Rights,
-                "Version 0.6.0 of 1 February 2027 is available. vapour runs as administrator.",
+                "Version 0.6.0 of 1 February 2027 is available. hushwisp runs as administrator.",
                 "What is new, skip",
             ),
             (Loading, none, "Loading version 0.6.0", "cancel"),
-            (Starting, none, "vapour closes now", ""),
+            (Starting, none, "hushwisp closes now", ""),
             (
                 Failed,
                 UpdateWhy::NotClosed,
-                "Version 0.6.0 was not installed. vapour could not be closed",
+                "Version 0.6.0 was not installed. hushwisp could not be closed",
                 "Try again, What is new, close",
             ),
             (

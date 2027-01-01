@@ -10,13 +10,13 @@ use crate::library::{Buffer, Library};
 use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::{wide, CoreError};
-use std::cell::Cell;
-use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
-use vapour_ipc::{
+use hushwisp_ipc::{
     Act, Folder, Part, Reach, Trust, Why, INSTALLED, INSTALL_KNOWN, LIMIT_OF_STEAM, PARTLY,
     UPDATE_NEEDED,
 };
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use windows_sys::Win32::Foundation::{ERROR_GEN_FAILURE, ERROR_NOT_SUPPORTED};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
@@ -58,7 +58,7 @@ pub struct Facts {
     /// Bits of the install state.
     pub state: u32,
     pub why: Why,
-    /// `CAN_*` of `vapour-ipc`.
+    /// `CAN_*` of `hushwisp-ipc`.
     pub can: u8,
     pub needed: u64,
     pub on_disk: u64,

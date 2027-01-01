@@ -19,12 +19,12 @@ use effect::Measured;
 use scenario::{Options, Outcome, Report};
 
 const USAGE: &str = "\
-vapour-bench run --dir <folder> --core mock|real [--signed-in | --friends] [--announced]
+hushwisp-bench run --dir <folder> --core mock|real [--signed-in | --friends] [--announced]
                   [--mock-extra <k=v,..>]
                   [--expect-fail private|commit|cpu|wakes] [--json <file>]
-vapour-bench window-effect --dir <folder> [--json <file>]   (starts Valve's core)
-vapour-bench no-steam --dir <folder>
-vapour-bench pe <exe>...";
+hushwisp-bench window-effect --dir <folder> [--json <file>]   (starts Valve's core)
+hushwisp-bench no-steam --dir <folder>
+hushwisp-bench pe <exe>...";
 
 enum Command {
     Run {
@@ -238,7 +238,7 @@ fn effect_table(phases: &[Measured]) -> String {
             t.switches_all
         );
     }
-    out += "busiest threads of vapour.exe, switches/s\n";
+    out += "busiest threads of hushwisp.exe, switches/s\n";
     for m in phases {
         let threads: Vec<String> = m
             .host_threads
@@ -261,7 +261,7 @@ fn json_head(core: CoreKind) -> String {
         "{{\n  \"tool_version\": \"{}\",\n  \"commit\": \"{}\",\n  \"windows_build\": \"{}\",\n  \
          \"core\": \"{}\",\n",
         env!("CARGO_PKG_VERSION"),
-        option_env!("VAPOUR_BUILD").unwrap_or("local"),
+        option_env!("HUSHWISP_BUILD").unwrap_or("local"),
         windows_build(),
         core.name()
     )

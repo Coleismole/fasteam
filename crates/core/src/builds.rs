@@ -1,6 +1,6 @@
 //! Builds of steamclient64.dll that we have run ourselves.
 
-use vapour_ipc::Trust;
+use hushwisp_ipc::Trust;
 
 /// (TimeDateStamp, SizeOfImage) from the headers of the mapped image.
 const TESTED: &[(u32, u32)] = &[

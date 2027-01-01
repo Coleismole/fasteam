@@ -9,12 +9,12 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-vapour-ipc = { path = "crates/ipc" }
-vapour-log = { path = "crates/log" }
-vapour-core = { path = "crates/core" }
-vapour-net = { path = "crates/net" }
-vapour-auth = { path = "crates/auth" }
-vapour-update = { path = "crates/update" }
+hushwisp-ipc = { path = "crates/ipc" }
+hushwisp-log = { path = "crates/log" }
+hushwisp-core = { path = "crates/core" }
+hushwisp-net = { path = "crates/net" }
+hushwisp-auth = { path = "crates/auth" }
+hushwisp-update = { path = "crates/update" }
 windows-sys = "0.61"
 embed-resource = "3.0"
 

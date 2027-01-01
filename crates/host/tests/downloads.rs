@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use common::window::{self, *};
 use common::{holds, message, publish_steam, wait_for, Mock, Proc, LONG, MENU_QUIT, MENU_RESUME};
-use vapour_core::mock_app_id as app;
-use vapour_ipc::{
+use hushwisp_core::mock_app_id as app;
+use hushwisp_ipc::{
     control, Act, Denial, HostMsg, Logon, Note, ParkReason, Part, Reach, Run, Stage, Step, UiMsg,
     Watch, Why, CAN_INSTALL, CAN_UNINSTALL, INSTALLED, INSTALL_KNOWN, LIMIT_OF_STEAM, PARTLY,
 };
@@ -747,7 +747,7 @@ mod scripts {
         mock.quit();
     }
 
-    /// Only one vapour at a time, and a window could disturb the script.
+    /// Only one hushwisp at a time, and a window could disturb the script.
     pub fn a_script_is_alone() {
         let mock = product(",signed_in=1,apps=20,size_mb=1000000");
         let host = mock.start(&["--content-test=cycle"]);

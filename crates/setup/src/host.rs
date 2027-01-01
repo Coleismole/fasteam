@@ -1,4 +1,4 @@
-//! Asking a running vapour to end, keeping others from starting, and starting the new one.
+//! Asking a running hushwisp to end, keeping others from starting, and starting the new one.
 
 use std::io;
 use std::mem::{size_of, zeroed};
@@ -7,8 +7,8 @@ use std::path::Path;
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use vapour_ipc::{control, CoreState, ParkReason, Snapshot};
-use vapour_log::{log, Count, Os};
+use hushwisp_ipc::{control, CoreState, ParkReason, Snapshot};
+use hushwisp_log::{log, Count, Os};
 use windows_sys::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -32,7 +32,7 @@ use crate::wide::wide;
 use crate::End;
 
 const VERSION_LIMIT: Duration = Duration::from_secs(20);
-/// vapour itself gives up after 15 s.
+/// hushwisp itself gives up after 15 s.
 const QUIT_LIMIT: Duration = Duration::from_secs(60);
 const REPAIR_LIMIT: Duration = Duration::from_secs(20);
 pub const MUTEX_LIMIT: Duration = Duration::from_secs(15);
@@ -180,7 +180,7 @@ fn successor_starts(place: &Place) -> bool {
     true
 }
 
-/// The mutex of a running host. While we hold it no vapour opens a core. It belongs to the thread
+/// The mutex of a running host. While we hold it no hushwisp opens a core. It belongs to the thread
 /// that took it.
 pub struct Held(OwnedHandle);
 
@@ -213,7 +213,7 @@ fn with_mock(place: &Place, args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string()).chain(mock).collect()
 }
 
-/// Asks a running vapour to end, through the first of these programs that works, and keeps the next
+/// Asks a running hushwisp to end, through the first of these programs that works, and keeps the next
 /// one from starting. `repair`: also let it tidy up after an earlier crash.
 pub fn quit(place: &Place, programs: &[&Path], repair: bool) -> Result<(Option<Was>, Held), End> {
     let was = look(place);
@@ -238,7 +238,7 @@ pub fn quit(place: &Place, programs: &[&Path], repair: bool) -> Result<(Option<W
     Ok((was, held))
 }
 
-/// Arguments of vapour. `then`: an order. Without one, what ran before comes back without a window.
+/// Arguments of hushwisp. `then`: an order. Without one, what ran before comes back without a window.
 pub fn arguments(place: &Place, then: Option<Then>, was: Option<&Was>) -> Option<Vec<String>> {
     let parked = was.and_then(|was| was.parked.clone());
     let then = match (then, was) {
@@ -291,7 +291,7 @@ pub fn start_and_wait(place: &Place, args: &[String]) -> bool {
         Info,
         "setup.answer",
         ok = good,
-        ms = vapour_log::Ms(start.elapsed().as_millis() as u32)
+        ms = hushwisp_log::Ms(start.elapsed().as_millis() as u32)
     );
     good
 }

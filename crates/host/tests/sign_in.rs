@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use common::window::{self, *};
 use common::{fake_steam_with_registry, holds, wait_for, Mock, LONG, MENU_QUIT};
-use vapour_auth::MockService;
-use vapour_ipc::{
+use hushwisp_auth::MockService;
+use hushwisp_ipc::{
     rows, AuthView, ByeReason, CodeKind, CoreState, Denial, HostMsg, LibGap, Logon, Note,
     ParkReason, Stage, UiMsg, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_PHONE,
 };

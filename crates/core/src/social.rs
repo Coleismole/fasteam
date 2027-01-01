@@ -9,12 +9,12 @@ use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::social_wire::{self, person, steam_id};
 use crate::CoreError;
+use hushwisp_ipc::{
+    FriendRow, Line, Mood, Relation, Secret, Shown, SocialReach, Trust, MAY_ANNOUNCE, MAY_SAY,
+};
 use std::ffi::c_char;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
-use vapour_ipc::{
-    FriendRow, Line, Mood, Relation, Secret, Shown, SocialReach, Trust, MAY_ANNOUNCE, MAY_SAY,
-};
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NOT_SUPPORTED};
 use windows_sys::Win32::Security::Cryptography::{
     BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,

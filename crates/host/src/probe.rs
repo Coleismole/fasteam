@@ -5,9 +5,9 @@
 use std::ffi::CStr;
 use std::time::Instant;
 
-use vapour_core::Core;
-use vapour_ipc::Secret;
-use vapour_log::{log, Code, Count, Ms};
+use hushwisp_core::Core;
+use hushwisp_ipc::Secret;
+use hushwisp_log::{log, Code, Count, Ms};
 
 /// `at` names the moment. `account` ends with a NUL and is only passed on to the core.
 pub fn write(core: &mut dyn Core, at: &'static str, account: Option<&Secret>) {
@@ -90,7 +90,7 @@ pub fn suspect() {
     log!(
         Error,
         "probe.signature",
-        file = Code(vapour_core::suspect())
+        file = Code(hushwisp_core::suspect())
     );
 }
 

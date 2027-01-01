@@ -9,8 +9,8 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use vapour_ipc::{read_ui, write_host, HostMsg, LibraryLoad, UiMsg, BUILD_ID, PROTO};
-use vapour_log::{log, Os, Pid};
+use hushwisp_ipc::{read_ui, write_host, HostMsg, LibraryLoad, UiMsg, BUILD_ID, PROTO};
+use hushwisp_log::{log, Os, Pid};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
@@ -66,7 +66,7 @@ impl UiLink {
         let (from_ui_pipe, ui_stdout) = io::pipe()?;
         let mut args = vec!["--link".to_owned()];
         args.extend(instance.map(|name| format!("--instance={name}")));
-        let child = spawn::start_linked("vapour-ui.exe", &args, ui_stdin, ui_stdout, None)?;
+        let child = spawn::start_linked("hushwisp-ui.exe", &args, ui_stdin, ui_stdout, None)?;
         log!(Info, "ui.started", pid = Pid(child.pid));
 
         let (to_ui, outgoing) = sync_channel(QUEUE);
@@ -205,9 +205,9 @@ fn read_loop(mut pipe: PipeReader, messages: SyncSender<Incoming>, hwnd: isize) 
     loop {
         let item = match read_ui(&mut pipe) {
             Ok(Some(msg)) => Incoming::Msg(msg),
-            Err(vapour_ipc::ReadError::Protocol) => Incoming::Broken,
+            Err(hushwisp_ipc::ReadError::Protocol) => Incoming::Broken,
             // The process handle reports what this means.
-            Ok(None) | Err(vapour_ipc::ReadError::Io(_)) => return,
+            Ok(None) | Err(hushwisp_ipc::ReadError::Io(_)) => return,
         };
         let last = matches!(item, Incoming::Broken);
         if messages.send(item).is_err() {

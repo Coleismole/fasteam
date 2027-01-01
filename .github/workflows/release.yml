@@ -57,13 +57,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: vapour-${{ github.sha }}
+          name: hushwisp-${{ github.sha }}
           path: ${{ env.FILES }}
       - name: Exactly the files of a release
         run: |
           $version = $env:GITHUB_REF_NAME.Substring(1)
           Remove-Item -LiteralPath "$env:FILES\bench-mock.json" -ErrorAction SilentlyContinue
-          $hashed = "vapour-$version-setup.exe", "vapour-$version-x64.zip", 'update.txt'
+          $hashed = "hushwisp-$version-setup.exe", "hushwisp-$version-x64.zip", 'update.txt'
           $expected = @($hashed + 'SHA256SUMS' | Sort-Object)
           $found = @(Get-ChildItem -LiteralPath $env:FILES -Force | ForEach-Object { $_.Name } | Sort-Object)
           if (($found -join '|') -cne ($expected -join '|')) { throw "Unexpected files: $($found -join ', ')" }
@@ -80,17 +80,17 @@ jobs:
             An unofficial, lightweight desktop client for Steam on Windows. **Early test version.**
 
             **Read this before you install it**
-            - vapour is not made, checked or approved by Valve. Using it may break the Steam Subscriber Agreement, and Valve can restrict or close accounts for that. **You could lose access to your games.**
-            - Quit vapour before you play. It cannot start games, and cloud saves have not been tested with it.
+            - hushwisp is not made, checked or approved by Valve. Using it may break the Steam Subscriber Agreement, and Valve can restrict or close accounts for that. **You could lose access to your games.**
+            - Quit hushwisp before you play. It cannot start games, and cloud saves have not been tested with it.
             - Windows will warn you, because the setup is not signed with a certificate. Compare its SHA-256 with `SHA256SUMS` first.
             - This version does not look for updates.
 
             **What it does:** sign-in by QR code, library, install, update, verify and uninstall of games, friends list, reading chats, and Steam's web pages in a window of their own. Writing to friends and showing them that you are online are switched off.
 
-            You need 64-bit Windows 10 or 11 and an installed Steam. `vapour-<version>-setup.exe` is the usual way. More in the [README](https://github.com/Coleismole/vapour#readme).
+            You need 64-bit Windows 10 or 11 and an installed Steam. `hushwisp-<version>-setup.exe` is the usual way. More in the [README](https://github.com/Coleismole/hushwisp#readme).
         run: |
           $notes = "$env:RUNNER_TEMP\notes.md"
           [IO.File]::WriteAllText($notes, $env:NOTES)
           $files = @(Get-ChildItem -LiteralPath $env:FILES -File | ForEach-Object { $_.FullName })
-          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "vapour $env:GITHUB_REF_NAME" --notes-file $notes
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "hushwisp $env:GITHUB_REF_NAME" --notes-file $notes
           exit $LASTEXITCODE

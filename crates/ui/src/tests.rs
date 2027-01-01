@@ -1,7 +1,7 @@
 //! Tests of the whole window, drawn into memory. Nothing appears on the screen, and the host is a
 //! pipe that the test reads.
 //!
-//! With `VAPOUR_SHOTS=<folder>` every view is also written there as a picture.
+//! With `HUSHWISP_SHOTS=<folder>` every view is also written there as a picture.
 
 mod downloads;
 mod friends;
@@ -14,6 +14,11 @@ use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hushwisp_ipc::{
+    cover_key, read_ui, AuthView, CodeKind, CoreState, Denial, Kind, LibGap, Logon, Note,
+    ParkReason, Row, Snapshot, Stage, Trust, BUILD_ID, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN,
+    PLAYED_KNOWN, PROTO, UPDATE_NEEDED, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
+};
 use i_slint_backend_testing::{
     get_mocked_time, mock_elapsed_time, AccessibleLiveness, AccessibleRole, ElementHandle,
     ElementQuery,
@@ -21,11 +26,6 @@ use i_slint_backend_testing::{
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{Model, PhysicalSize, SharedString};
-use vapour_ipc::{
-    cover_key, read_ui, AuthView, CodeKind, CoreState, Denial, Kind, LibGap, Logon, Note,
-    ParkReason, Row, Snapshot, Stage, Trust, BUILD_ID, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN,
-    PLAYED_KNOWN, PROTO, UPDATE_NEEDED, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK, WAY_PHONE,
-};
 
 use super::*;
 use crate::covers::tests::{Folder, JPEG};
@@ -321,7 +321,7 @@ impl Test {
             }
         }
 
-        if let Some(folder) = std::env::var_os("VAPOUR_SHOTS") {
+        if let Some(folder) = std::env::var_os("HUSHWISP_SHOTS") {
             let size = self.screen.size();
             let mut out = format!("P6 {} {} 255\n", size.width, size.height).into_bytes();
             out.extend(pixels.iter().flat_map(|p| [p.r, p.g, p.b]));
@@ -414,7 +414,7 @@ type Steps = Box<dyn Fn(&Test)>;
 /// Every picture name with the steps to get there.
 fn views(test: &Test) -> Vec<(&'static str, Steps)> {
     let covers = test.folder.0.join("covers");
-    let shots = std::env::var_os("VAPOUR_SHOTS").map(|dir| Path::new(&dir).join("covers"));
+    let shots = std::env::var_os("HUSHWISP_SHOTS").map(|dir| Path::new(&dir).join("covers"));
     vec![
         ("welcome-top", Box::new(updates::welcome)),
         ("welcome-no-steam", Box::new(updates::welcome_no_steam)),
@@ -1030,7 +1030,9 @@ fn account_tab() {
     test.control("5");
     assert_eq!(test.tab(), Tab::Account);
     assert!(test.has_text("Signed in as made_up_name"));
-    assert!(test.has_text("Quit vapour before you play. Cloud saves have not been tested with it."));
+    assert!(
+        test.has_text("Quit hushwisp before you play. Cloud saves have not been tested with it.")
+    );
     test.press(Key::Return);
     assert!(test.sent().is_empty(), "asks first");
     // The focus is on Cancel.

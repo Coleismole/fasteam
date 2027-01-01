@@ -1,23 +1,23 @@
 # Template. tools/release-text.ps1 -WingetDir fills in what stands in braces. Only the owner sends it to
 # winget, after the first public releases (docs/phase6/SPEC.md 14).
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
-PackageIdentifier: Coleismole.vapour
+PackageIdentifier: Coleismole.hushwisp
 PackageVersion: {VERSION}
 PackageLocale: en-US
 Publisher: Coleismole
 PublisherUrl: https://github.com/Coleismole
-PublisherSupportUrl: https://github.com/Coleismole/vapour/issues
-PrivacyUrl: https://github.com/Coleismole/vapour#your-data
-PackageName: vapour
-PackageUrl: https://github.com/Coleismole/vapour
+PublisherSupportUrl: https://github.com/Coleismole/hushwisp/issues
+PrivacyUrl: https://github.com/Coleismole/hushwisp#your-data
+PackageName: hushwisp
+PackageUrl: https://github.com/Coleismole/hushwisp
 License: {LICENCE}
-LicenseUrl: https://github.com/Coleismole/vapour/blob/main/LICENSE
+LicenseUrl: https://github.com/Coleismole/hushwisp/blob/main/LICENSE
 ShortDescription: An unofficial, lightweight desktop client for Steam. Using it may cost you your Steam account.
 Description: |-
-  vapour shows your Steam library, friends and downloads in a small window without a browser.
+  hushwisp shows your Steam library, friends and downloads in a small window without a browser.
   It is unofficial, may break the Steam Subscriber Agreement, and using it may cost you your Steam account.
   It needs an installed Steam, contains no files of Valve, and cannot start games.
-  "winget upgrade" closes a running vapour without a question and brings it back in the tray. Its list of downloads is lost. While a game runs or a payment page is open, nothing is changed.
-ReleaseNotesUrl: https://github.com/Coleismole/vapour/releases/tag/v{VERSION}
+  "winget upgrade" closes a running hushwisp without a question and brings it back in the tray. Its list of downloads is lost. While a game runs or a payment page is open, nothing is changed.
+ReleaseNotesUrl: https://github.com/Coleismole/hushwisp/releases/tag/v{VERSION}
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0

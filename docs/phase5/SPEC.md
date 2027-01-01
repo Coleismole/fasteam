@@ -1,4 +1,4 @@
-# vapour Phase 5 spec: starting games, and the parity items that are worth it now
+# hushwisp Phase 5 spec: starting games, and the parity items that are worth it now
 
 Status: draft, attacked once by a second reviewer; what he changed is in section 20. File: `docs/phase5/SPEC.md`. It extends the specs of [Phase 1](../phase1/SPEC.md), [Phase 2](../phase2/SPEC.md), [Phase 3](../phase3/SPEC.md) and [Phase 4](../phase4/SPEC.md); anything not mentioned here stays. Where this spec and a research report or [PARITY.md](PARITY.md) differ, this spec wins. "Must" is testable.
 
@@ -6,7 +6,7 @@ Marks: **[B]** seen in the installed `steamclient64.dll` or `SteamUI.dll`, read 
 
 ## 1. Scope
 
-**Part A, starting games:** launch option, checks, cloud saves before and after, states, errors, refusals, Stop, Quit and takeover while a game runs, and **Start in Steam** for everything that vapour does not start itself.
+**Part A, starting games:** launch option, checks, cloud saves before and after, states, errors, refusals, Stop, Quit and takeover while a game runs, and **Start in Steam** for everything that hushwisp does not start itself.
 
 **Part B, the other items**, chosen by value for a normal user and by effort:
 
@@ -32,9 +32,9 @@ Marks: **[B]** seen in the installed `steamclient64.dll` or `SteamUI.dll`, read 
 | Changing DLC or betas | Needs a free test app that has them. A beta can make saves unusable |
 | Writing collections | A wrong upload changes them on every PC of the user |
 | Several accounts | It is not settled whether our sign-in leaves a token in Steam's own cache, and a switch can make the core move local saves [B strings, G]. 8.5 keeps Play away from such a PC |
-| First start of a game with cloud saves on this PC | Only testable with a second PC. Steam does it once, then vapour can (section 5, rule 12) |
+| First start of a game with cloud saves on this PC | Only testable with a second PC. Steam does it once, then hushwisp can (section 5, rule 12) |
 | Offline mode, auto-update rules, cloud switch per game | Shared settings; the first depends on Steam's own saved sign-in, the last also acts on other PCs |
-| Desktop shortcuts, `vapour://` | Of little use before **Play** is open. Never `steam://`: that entry belongs to Steam |
+| Desktop shortcuts, `hushwisp://` | Of little use before **Play** is open. Never `steam://`: that entry belongs to Steam |
 | Screenshots, controller layouts, playtime of friends, notices for achievements | Outputs or callbacks are not settled |
 | Settings page, start with Windows | Phase 6 builds them |
 | Overlay, Big Picture, recording, hosting Remote Play | Not possible without Valve's browser (PARITY.md, section 13) |
@@ -172,7 +172,7 @@ pub trait Core { /* as before, plus: */
 ```
 **There is no function that takes a mode or a flag.** *Why:* the exit step compares the files seen at the start with those present now, and what is missing is **deleted in the cloud and on the other PCs** [B]. Late, or after the game was uninstalled, moved, or its drive unplugged, it can delete good saves. An `OpenRun` that is dropped without `run_close` sends nothing and logs `play.lost`.
 
-## 5. Which games vapour starts (owner 2, `play_rules.rs`)
+## 5. Which games hushwisp starts (owner 2, `play_rules.rs`)
 
 First version: **one plain single-player game at a time.** Everything else gets **Start in Steam** and the reason. The rules are checked for the game page, again on the click, and again directly before `run_open`.
 
@@ -224,7 +224,7 @@ Each line is one or more ticks. The brake, a Quit and a takeover stay in front o
 | 10 | | started = result with error 0 **and** the notice "started" for this app | 30 s | see below |
 | 11 | `Running` | tick back to 1100 ms | - | |
 
-- **Step 10 without both signals:** if `NumGamesRunning` is 0, the run is closed and the answer is `NotStarted`. If it is above 0 or unknown, the state is `Running`. A notice "started" for this app that comes after the run was closed is a foreign game (8.4). vapour never tries again: the core drops a start silently while it still clears the last run of the game [L].
+- **Step 10 without both signals:** if `NumGamesRunning` is 0, the run is closed and the answer is `NotStarted`. If it is above 0 or unknown, the state is `Running`. A notice "started" for this app that comes after the run was closed is a foreign game (8.4). hushwisp never tries again: the core drops a start silently while it still clears the last run of the game [L].
 - An error of `LaunchApp`: close the run, `Steam` with the code.
 - **Cancel** works up to step 8. A step of the core that is already running is not broken off; its end is awaited in the background, and from step 8 on the run is closed.
 - A click for a game does not outlive its window. If the window closes before step 9, that is a Cancel. *Why:* a game that opens minutes after the window was closed looks like it started by itself.
@@ -274,7 +274,7 @@ Flag 1, "ignore what another PC has not finished", and flag 8 are never sent. An
 | result 108: another device has not finished | `OtherDevice` | the same |
 | any other result, `SynchronizeApp` gives 0, another state, 120 s over | `CloudFailed` | the same |
 
-**No way to start anyway.** *Why:* stock Steam offers it, but every one of these states can end in two histories of the same save. Stock Steam also goes on silently when the failure repeats [B]; vapour says it each time.
+**No way to start anyway.** *Why:* stock Steam offers it, but every one of these states can end in two histories of the same save. Stock Steam also goes on silently when the failure repeats [B]; hushwisp says it each time.
 
 In each of these cases the run is closed as in 7.4: as long as a record is open, the core skips the launch step of every later start [B]. After 120 s, or after a Cancel, the download can still be running. Then `run_close` waits for its end. The window says "Stopping", and no other start is possible.
 
@@ -292,7 +292,7 @@ Directly before the order:
 
 **If one fails: no order, now or later.** `Closed::Refused(Folder)`, the app goes to the unsaved list. *Why:* "missing" would be read as "deleted by the game". A save that stays on this PC only can still be saved; one that was deleted everywhere cannot. A game that deletes its last save on purpose falls under this too; that costs one start in Steam.
 
-While a run is open, from `Preparing` to the end of `Saving`, `Uninstall`, `Verify`, `Go` and `Install` of Phase 3 answer the new `Why::Saving = 18` for **every** app, and for an app in the unsaved list always. Phase 3's jobs check it again directly before their order. Moving a game and removing a folder do not exist in vapour.
+While a run is open, from `Preparing` to the end of `Saving`, `Uninstall`, `Verify`, `Go` and `Install` of Phase 3 answer the new `Why::Saving = 18` for **every** app, and for an app in the unsaved list always. Phase 3's jobs check it again directly before their order. Moving a game and removing a folder do not exist in hushwisp.
 
 ### 7.5 When a save is safe
 All of: `Synced { up: true, result: 1 }` for this app after our order; `IsAppSyncInProgress(0)` is 0; `GetRemoteStorageSyncState(app)` is 2. Then the app leaves `play.bin`, and the state is `Ended`. As soon as a `Synced { up: true }` for this app came, with whatever result, the exit step is over, because it runs before the network part [B]; the note then gets stage 3. Limit 10 minutes, then unsaved with `CloudFailed`. If `SynchronizeApp` gives 0: unsaved, stage 2 stays. Result 60 or state 6 or 7: unsaved with `Conflict`.
@@ -324,7 +324,7 @@ In `Cloud` and `Saving` the host asks Windows not to sleep by itself (`SetThread
 | Exit step late, twice, or with the folder or drive gone; game uninstalled or moved meanwhile | `OpenRun`, 7.4, 7.6 without flag 4 |
 | Wrong side in a conflict | never chosen here |
 | Sync while the game runs | no order for a running app |
-| Host dies during the game | new files are **not** registered later [B]. 8.4: the user is told, and vapour does not start this game again until he has started it once in Steam |
+| Host dies during the game | new files are **not** registered later [B]. 8.4: the user is told, and hushwisp does not start this game again until he has started it once in Steam |
 | Core ends during a transfer | 8.2, 8.3. What the core makes of it: G-5 |
 | The PC sleeps with the game open | the core has a path of its own [B], which also downloads on waking. G-8 decides |
 | Game started past us | 8.4 |
@@ -340,7 +340,7 @@ Idle -> Preparing -> Cloud -> Starting -> Running -> Saving -> Ended | Unsaved
 ```
 Tick 250 ms in `Preparing`, `Cloud`, `Starting` and `Saving`, 1100 ms in all others. No new timer and no new thread. Everything runs on `fs-core`; command bit `PLAY = 2048`; `Shared` gains a FIFO of 4 orders and one slot for output.
 
-While a run is open: no content job, no `Say` is delayed, the friends list goes on. vapour closes no window of its own. The game keeps running if the window of vapour is closed; the host must stay.
+While a run is open: no content job, no `Say` is delayed, the friends list goes on. hushwisp closes no window of its own. The game keeps running if the window of hushwisp is closed; the host must stay.
 
 `Risk::Play = 6`, written before the first call of each step and cleared 10 s later, with the rules of Phase 4, 7.1, for marks of others. **It never delays `run_close`:** then the order goes out without a mark. Found at the start: `Blocked` for this run.
 
@@ -378,7 +378,7 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 
 **End of the Windows session.** `ShutdownBlockReasonCreate` with "A game is running" or "Saving to the Steam cloud" while a run is open, and `WM_QUERYENDSESSION` answers no in `Running` and `Saving`; Windows then lets the user decide. This is new: Phase 3 never denies the end of the session. It stays so without a run. `SetProcessShutdownParameters(0x200, 0)`, so that the game is asked before us. At `WM_ENDSESSION`: if the game has ended, `run_close` and at most 4 s; if it still runs, **no exit step**, only the note.
 
-### 8.4 Games that vapour did not start, and crashes
+### 8.4 Games that hushwisp did not start, and crashes
 - A notice "started" for an app without an open run, or `NumGamesRunning` above 0 without one: the state is `Running` with the flag "foreign". Quit, takeover and downloads behave as for our own game.
 - After its end **nothing is sent**. *Why not an upload:* the core has no list of the files at the start and skips new ones [B], and the state of the cloud before the game is unknown. If the game has a cloud (`On`), it goes to the unsaved list with `Foreign`: "Not backed up. Start and close it once in Steam."
 - A second start of our own app during `Saving`, for example by a launcher that comes back: the running upload is left alone, no further order, then the same as foreign.
@@ -393,7 +393,7 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 
 *Why stage 3 comes after and not before the order:* a kill in between would leave a note that says "registered" for files that nobody has registered. State 2 would then look like "saved".
 
-**No app in the list can be started by vapour,** whatever its reason. **Done in Steam** takes it off the list, after the question: "Did you start and close this game in Steam, and did Steam show the cloud as up to date?" The host takes it off only if `GetLastKnownSyncState` is 2, or the cloud is `Off`; otherwise `CloudFailed`, and it stays.
+**No app in the list can be started by hushwisp,** whatever its reason. **Done in Steam** takes it off the list, after the question: "Did you start and close this game in Steam, and did Steam show the cloud as up to date?" The host takes it off only if `GetLastKnownSyncState` is 2, or the cloud is `Off`; otherwise `CloudFailed`, and it stays.
 
 ### 8.5 `play.bin`
 `<data_dir>\play.bin`: `FSP1`, version u8 = 1, count u8 (max 32), per entry app u32, stage u8, why u8; count u16 (max 1,024), the apps marked "Always start in Steam". Written like the vault (`play.tmp`, flush, rename), but the rename is `MoveFileExW` with `MOVEFILE_WRITE_THROUGH`, so that a power cut finds it on the disk. If stage 1 or 2 cannot be written, there is no start (`Disk`).
@@ -406,19 +406,19 @@ An `Err` from a play call: `PlayReach` is `None` for the rest of the process. An
 **Another account on this PC.** The first start after a switch can move local saves aside [B strings, G]. A switch in **stock Steam** counts as well, and we would not see it. So the host does not remember accounts, it looks: `<Steam folder>\userdata` must have exactly one folder with a number as its name (`0` is not counted), and that number is the account that is signed in. Otherwise `Play` answers `Account`. Only the names of these folders are read, nothing in them, and neither a name nor a count is logged. **Start in Steam** works as before. [R-1] shows whether this holds; if it does not, there is no Play.
 
 ### 8.6 Stop
-**Stop** on the game page, only for the run that vapour started. Question, focus on Cancel: "Stop <name>? Progress that the game has not saved is lost." Then `ShutdownApp(app, 0)`, once. The end arrives as a normal notice. If the game still runs after 30 s: "The game does not react. Close it in its own window." vapour ends no process of a game.
+**Stop** on the game page, only for the run that hushwisp started. Question, focus on Cancel: "Stop <name>? Progress that the game has not saved is lost." Then `ShutdownApp(app, 0)`, once. The end arrives as a normal notice. If the game still runs after 30 s: "The game does not react. Close it in its own window." hushwisp ends no process of a game.
 
 ## 9. Start in Steam (owner 4, `hand_over.rs`)
 
-For every installed game, whatever section 5 says. It needs no `PlayReach`, and it also works while vapour is parked.
+For every installed game, whatever section 5 says. It needs no `PlayReach`, and it also works while hushwisp is parked.
 
-1. The window asks: "vapour closes its connection, and Steam starts <name>. Downloads here stop." **Start in Steam**, Cancel.
+1. The window asks: "hushwisp closes its connection, and Steam starts <name>. Downloads here stop." **Start in Steam**, Cancel.
 2. Refused while a run is open or saving, for a game that is unsaved with `Folder` while its folder is still missing (`Folder`), during an uninstall, and while a payment page is open (`Denied`, as for a Quit).
 3. The core ends as in a Quit: chat, downloads, log-off, `Shutdown`, repair of the registry entry.
 4. Only then `CreateProcessW` for `<Steam folder>\steam.exe` with `-- "steam://rungameid/<app>"`, by absolute path, without inherited handles, with the Steam folder as the current one. The folder is the one of the core; the signature of the file is checked as that of the core is.
 5. The host goes on as after a takeover: parked.
 
-- The link is built from a u32 in code. No text from a page, a file or the window gets into it. The link handler of Windows is not used, and vapour never registers one.
+- The link is built from a u32 in code. No text from a page, a file or the window gets into it. The link handler of Windows is not used, and hushwisp never registers one.
 - If `steam.exe` cannot be started: parked, with "Steam could not be started. (code N)". Resume works.
 - One start per click. *Why this is not against rule 4:* the click names the game, and Steam makes its own checks and asks its own questions.
 
@@ -448,13 +448,13 @@ For every installed game, whatever section 5 says. It needs no `PlayReach`, and 
 - Reach is as in 4.2, with these methods. One missing method switches off its own item only.
 
 ### 10.1 Licences
-**Recipe [B1, B-js].** `eulas/<n>/id`, `/url`, `/version` in the app data under `common`. Accepted: `GetInt(3, "Software\Valve\Steam\Apps\<app>\<id>", -1) >= version`; no version counts as 0. Older form: the first entry has version 0 and `...\Apps\<app>\ViewedLaunchEULA` is above 0. Valve skips entries for other countries; vapour shows them.
+**Recipe [B1, B-js].** `eulas/<n>/id`, `/url`, `/version` in the app data under `common`. Accepted: `GetInt(3, "Software\Valve\Steam\Apps\<app>\<id>", -1) >= version`; no version counts as 0. Older form: the first entry has version 0 and `...\Apps\<app>\ViewedLaunchEULA` is above 0. Valve skips entries for other countries; hushwisp shows them.
 
 - The id must be 1 to 64 letters, digits or `_`. Otherwise, or if a part cannot be read: unknown, which is "not accepted", and accepting is left to Steam.
 - Phase 3 then refuses an install only for a licence that is **not accepted**. Licences of DLC are refused as before: where their answers are stored is not known.
 - **Reading it:** button **Read the licence**. The web window opens `https://store.steampowered.com/eula/<id>`, only if the `url` in the app data is that address, with `https:`, `http:` or without a scheme. Any other address: "Accept it in Steam." The pipe carries the id, not an address.
 - **Accepting:** the button **I accept** can be used once the web window has reported this page as open. Text above it: "This accepts version N of the licence for your Steam account. Steam will not ask again." The order names app, id and version. The host reads all three from the core again and compares, then `SetInt`, then `GetInt`. Another value than expected: `Failed`.
-- One licence per click. Never in advance, never "all", never by vapour itself.
+- One licence per click. Never in advance, never "all", never by hushwisp itself.
 
 ### 10.2 Launch options text
 Store 3, `...\Apps\<app>\LaunchOptions`. Shown on the game page as it is. Edit field, at most 1,024 bytes, no control characters; an existing longer text is only shown. **Save for Steam too** writes it, and it is read back. Below: "Steam uses the same text. It can start other programs; enter only what you understand." No writing while a game runs or a run is open. The text is `Secret`: it can hold a password for a server. It is never taken from a page, a link or the clipboard by itself.
@@ -475,13 +475,13 @@ Id, name and installed yes/no, at most 512. Nothing can be changed: "Switch DLC 
 ### 10.6 Small ones
 - **Right-click menu** of a game: Details, Open folder, Store page, Workshop, Achievements, Verify files, Uninstall. The last two open the questions of Phase 3. Also with the menu key and `Shift+F10`.
 - **Open folder:** the host asks the core for the path, checks that it is a folder without a link, and opens it with `explorer.exe` from the Windows folder. The window sends only the app.
-- **Notice "downloads finished":** once when the queue has become empty after a job, only without a vapour window in front. Text by `Notify`: "Downloads have finished" or "<name> has been downloaded"; with a failure "A download needs your attention". The click opens the Downloads tab. All rules of Phase 4, 7.6.
+- **Notice "downloads finished":** once when the queue has become empty after a job, only without a hushwisp window in front. Text by `Notify`: "Downloads have finished" or "<name> has been downloaded"; with a failure "A download needs your attention". The click opens the Downloads tab. All rules of Phase 4, 7.6.
 - **Tray menu:** Open, Games, Friends, Downloads, Store, then Resume and Quit. No names of games. `Show` gains 4 = Downloads and 5 = Games.
 - **`Page::Inventory` = 12:** `https://steamcommunity.com/my/inventory/`, a button in the Store tab.
 
 # Both parts
 
-## 11. `vapour-ipc` (owner 1)
+## 11. `hushwisp-ipc` (owner 1)
 
 `PROTO = 5`. Header, body limit and "close on any error" stay. Nothing here derives `Debug` with an id or a text.
 
@@ -520,7 +520,7 @@ pub const CAN_EDIT: u8 = 16;
 
 - S: writer and reader wipe their buffers. `Clash` follows directly after a `Run` or `Unsaved` that names a `Conflict`; without plausible times it is left out, and the text then has no times.
 - `Watch::App` also brings `Play`, `LaunchText` and `Licences`. After each greeting: `Run` and `Unsaved`.
-- `Why` gains `Saving = 18`, `Denial` gains `Saving = 4`, `Risk` in `vapour-auth` gains `Play = 6` with its own arm. `control` gains `QUERY_PLAY = 5`: bit 0 a run is open (from `Cloud` to the end of `Saving`), 1 a sync of ours runs, 2 the unsaved list is not empty.
+- `Why` gains `Saving = 18`, `Denial` gains `Saving = 4`, `Risk` in `hushwisp-auth` gains `Play = 6` with its own arm. `control` gains `QUERY_PLAY = 5`: bit 0 a run is open (from `Cloud` to the end of `Saving`), 1 a sync of ours runs, 2 the unsaved list is not empty.
 - To the web program: 0x05 `Licence`, app u32, id str8. Its page is made in `pages.rs`.
 
 **Golden vectors (computed)**
@@ -558,16 +558,16 @@ A strip on every tab: "Preparing <name>", "Loading saves from the cloud" with **
 
 | `PlayWhy` | Text |
 |---|---|
-| Gate | vapour does not start games yet. Steam does it. |
-| SignedOut, Offline | Not connected to Steam. vapour starts games only when it can check your saves. In the unsaved strip: The connection was lost. This save is only on this PC. |
+| Gate | hushwisp does not start games yet. Steam does it. |
+| SignedOut, Offline | Not connected to Steam. hushwisp starts games only when it can check your saves. In the unsaved strip: The connection was lost. This save is only on this PC. |
 | GameRuns | Close the running game first. |
 | Busy | Something else has to finish first. |
 | Update / NotInstalled | Update this game first. / This game is not completely installed. |
 | AntiCheat | This game uses, or may use, anti-cheat software. Start it in Steam. |
-| Online | This game can be played with others, or vapour cannot tell. Start it in Steam. |
-| Kind, Option | This needs parts of Steam that vapour does not have. Start it in Steam. |
+| Online | This game can be played with others, or hushwisp cannot tell. Start it in Steam. |
+| Kind, Option | This needs parts of Steam that hushwisp does not have. Start it in Steam. |
 | Licence | Accept the licence of this game first. |
-| CloudUnknown | vapour does not know the cloud saves of this game on this PC yet. Start and close it once in Steam. If this stays, always start it there. |
+| CloudUnknown | hushwisp does not know the cloud saves of this game on this PC yet. Start and close it once in Steam. If this stays, always start it there. |
 | Conflict | Your saves here and in the cloud differ. This PC: <time>. Cloud: <time>. Nothing was changed. Choose in Steam. |
 | OtherDevice | Another device has not finished saving this game. Let it finish, or start the game in Steam. |
 | CloudFailed | The cloud did not answer as it should. Nothing was started. In the unsaved strip: This save is only on this PC. |
@@ -576,17 +576,17 @@ A strip on every tab: "Preparing <name>", "Loading saves from the cloud" with **
 | OtherSession | Your account is playing on another PC. |
 | NotStarted | Steam did not start the game. |
 | Steam | the texts of Phase 3, 9.5, by code; new: 17 "Files that this game shares are missing.", 28 "The program of this game is missing. Verify it.", 33 "Somebody in your family is playing this.", 35 as OtherSession, 46 "Windows could not start this game.", 48 and 56 "The time for this game is used up.". Always "(code N)" |
-| Blocked | Something went wrong while starting a game. Quit vapour and start it again. |
+| Blocked | Something went wrong while starting a game. Quit hushwisp and start it again. |
 | Cancelled | Cancelled. |
-| Disk | vapour could not write its note about your saves, so it starts nothing. |
-| Foreign | This game was not started by vapour, so its save was not backed up. Start and close it once in Steam. |
-| Crashed | vapour stopped while this game was open. Start and close it once in Steam. |
+| Disk | hushwisp could not write its note about your saves, so it starts nothing. |
+| Foreign | This game was not started by hushwisp, so its save was not backed up. Start and close it once in Steam. |
+| Crashed | hushwisp stopped while this game was open. Start and close it once in Steam. |
 | Always | You chose Steam for this game. |
 | Account | More than one Steam account has been used on this PC. Start games in Steam. |
 | Unsupported | This does not work with this Steam version yet. |
 | Failed | Steam did not take the change. |
 
-The warning "Quit vapour before you play" stays everywhere, also in the risk text of Phase 6, until `PROVEN_PLAY` opens. It is then rewritten together with the gate.
+The warning "Quit hushwisp before you play" stays everywhere, also in the risk text of Phase 6, until `PROVEN_PLAY` opens. It is then rewritten together with the gate.
 
 ### 12.4 Accessibility
 Roles and labels as before. A change of the run is a polite live message; "not in the cloud" is an assertive one. The menu works with the keyboard.
@@ -679,7 +679,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 - An idle run ends with exit 2 if a bit of `QUERY_PLAY` is set; `play-tray` if bit 0 is not. Must-fail: `sync_ms=600000` in an idle run.
 - **`pe`:** the host may hold the names of 4.1 and 10, so `LaunchApp` too; window and web program none. None may hold a never-resolved name.
 - **`check-repo.ps1`:** the label `Play` is allowed only in `ui/src/ui/play.slint` and `ui/src/play.rs`; "Launch", "Start game", "Join game" and "Invite" stay forbidden. `rungameid` only in `hand_over.rs`, its test and the rules of the web program. `play.bin` and `play.bad` are private names. `PROVEN_PLAY` is `false` unless the report has a line for each of G-1 to G-8.
-- **README:** which games vapour starts and which it hands on, what happens to saves, the unsaved list, `play.bin`, that launch options and accepted licences are shared with Steam.
+- **README:** which games hushwisp starts and which it hands on, what happens to saves, the unsaved list, `play.bin`, that launch options and accepted licences are shared with Steam.
 
 ## 15. Gates
 
@@ -700,7 +700,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 
 ## 16. Live tests
 
-**Harness** as in Phases 3 and 4: `attended` build, host argument `--play-test=<name>`, saved sign-in only, no window, exit code 4 if another vapour runs, stock Steam closed in the normal way only if no game runs, nothing downloads and nobody used keyboard or mouse for 10 minutes, opened again afterwards. Every test implies `--no-announce`. Output `probe.play.*`: yes/no, ms, Valve's codes and states, sizes of callbacks. No name, id or count of a game; the test app is named only as "test app". A stop condition ends the series until it is understood.
+**Harness** as in Phases 3 and 4: `attended` build, host argument `--play-test=<name>`, saved sign-in only, no window, exit code 4 if another hushwisp runs, stock Steam closed in the normal way only if no game runs, nothing downloads and nobody used keyboard or mouse for 10 minutes, opened again afterwards. Every test implies `--no-announce`. Output `probe.play.*`: yes/no, ms, Valve's codes and states, sizes of callbacks. No name, id or count of a game; the test app is named only as "test app". A stop condition ends the series until it is understood.
 
 ### 16.1 Without the owner. They change nothing and start no game
 
@@ -708,7 +708,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 |---|---|---|---|
 | **R-1** | `read`: signed in, the reading calls of 4.1 and 10 over the installed games, twice, 10 s apart. **Not** `SynchronizeApp`, `LaunchApp`, `ShutdownApp`, `RunInstallScript`, `RequestCustomBinaries`, `BUpdateAppOwnershipTicket` or a setter | every form plausible yes/no; which output of `GetQuota` is the total; share of games where the three sources of 7.1 agree; states outside 0 to 8 yes/no; keys for categories, launch options, `ufs` and `eulas` answer yes/no; a save root that we do not know, or `rootoverrides`, yes/no; exactly one account folder and it is ours yes/no; share of the games with cloud whose last known state passes rule 12; size or time of `local.vdf` changed by our sign-in yes/no, never opened (for a later phase); an accepted licence found yes/no; achievements have name and text yes/no; both rounds equal yes/no; longest check of section 5 in ms | crash, `overrun`, a value that changes the file of an app |
 | **R-2** | `groups`: one `Download` request | result code; read completely yes/no; JSON accepted yes/no; `favorite` or `hidden` found yes/no; size below 4 MiB yes/no | a result other than 1 |
-| **R-3** | `handover`: section 9 with `steam://open/games` in place of the game link. Nothing is started but Steam | ms of the log-off; ms until our core is gone; Steam starts after that yes/no; Steam signed in by itself yes/no; vapour parked yes/no; one Steam only yes/no | two cores at once, Steam signed out, any game starts |
+| **R-3** | `handover`: section 9 with `steam://open/games` in place of the game link. Nothing is started but Steam | ms of the log-off; ms until our core is gone; Steam starts after that yes/no; Steam signed in by itself yes/no; hushwisp parked yes/no; one Steam only yes/no | two cores at once, Steam signed out, any game starts |
 | **R-4** | `bench run --core real --signed-in` with the gates that R-1 to R-3 have opened | bench JSON | a budget is missed: report it, do not raise it |
 
 Order: R-1, R-3, R-2, R-4. R-2 needs a passed S-2.
@@ -719,7 +719,7 @@ He sits at the PC. The lead says before each one what will be started, what is w
 | # | Test | Record | Stop if |
 |---|---|---|---|
 | **G-1** | A: start and close it, three times, the third time with **Stop**; then with the cloud switched off for A in Steam; then a cancel after the download | result and notice arrive, in ms; order of the signals; what mode 4 answers, and a quota of 0 if A has none; what `RunInstallScript` answers; does the core end cleanly | crash, `overrun`, the game hangs at its end, the second start is dropped |
-| **G-2** | B: start, let it write a save, close; then look in stock Steam; then delete the local file while **Steam is closed**, start with vapour: the file is back | 1250002 with 1, state 2; the file is in the cloud, seen in stock Steam; the download brings it back; the file has the same hash. If the core takes the deletion as the user's wish instead, that is written down, and the download then has to be proven by G-13 | a file differs anywhere, or is gone although nobody deleted it |
+| **G-2** | B: start, let it write a save, close; then look in stock Steam; then delete the local file while **Steam is closed**, start with hushwisp: the file is back | 1250002 with 1, state 2; the file is in the cloud, seen in stock Steam; the download brings it back; the file has the same hash. If the core takes the deletion as the user's wish instead, that is written down, and the download then has to be proven by G-13 | a file differs anywhere, or is gone although nobody deleted it |
 | **G-3** | B: cancel right after the download; then start stock Steam and the game there | does Steam speak of an unfinished session; is the file unchanged | a file is missing, or a conflict |
 | **G-4** | B: kill the host while the game runs and has written a new file; then stock Steam: start and close it once | is the new file found afterwards, and by whom; is `Crashed` shown; no exit step was sent | an **old** file is gone |
 | **G-5** | B: a file of 20 MB; end the core in the middle of its upload, first by a takeover, then by a kill | conflict, new try or loss; does 7.6 finish it; hash. If G-2 has shown a download: the same kill in the middle of it | a file is lost or cut off on both sides |
@@ -730,7 +730,7 @@ He sits at the PC. The lead says before each one what will be started, what is w
 | **G-10** | A: write `-test` as launch options, look in Steam, start A once, put the old text back | the same text in Steam; the core uses it once, not twice | another setting changed |
 | **G-11** | **Start in Steam** with B | Steam starts it; the cloud is as before | two games start |
 | **G-12** | `bench` while A runs for 30 min in the tray; playtime and one achievement of A afterwards on the website | bench JSON; arrived yes/no | a budget is missed: report it |
-| **G-13** | Only with a second PC. B: save on PC 1, first start with vapour on PC 2, save there, back to PC 1. Then an upload that was cut off on PC 1, a newer save on PC 2, and **Try again** on PC 1 | the newest file arrives each time before the game starts; the last case answers 60 and changes nothing | an older file replaces a newer one |
+| **G-13** | Only with a second PC. B: save on PC 1, first start with hushwisp on PC 2, save there, back to PC 1. Then an upload that was cut off on PC 1, a newer save on PC 2, and **Try again** on PC 1 | the newest file arrives each time before the game starts; the last case answers 60 and changes nothing | an older file replaces a newer one |
 
 Order: G-1, G-2, G-3, G-6, G-4, G-5, G-7, G-8, then the rest. After G-1 to G-8 he removes B himself, or asks us to.
 
@@ -766,7 +766,7 @@ Order: G-1, G-2, G-3, G-6, G-4, G-5, G-7, G-8, then the rest. After G-1 to G-8 h
 - **A foreign game** can play on with an old save. We can only say so afterwards.
 - **Launch options and licences** are written into Steam's own settings. A mistake there shows up in stock Steam.
 - **Collections** are read in a form that Valve can change on any day; then hidden games appear, with a note.
-- **Terms of Steam.** Starting games with an unofficial client is the most visible thing that vapour can do. Valve can restrict accounts for it.
+- **Terms of Steam.** Starting games with an unofficial client is the most visible thing that hushwisp can do. Valve can restrict accounts for it.
 - **A new Steam version** closes Play until somebody lists the build **and repeats G-2, G-3 and G-6**. That is intended.
 
 ## 18. Order of work
@@ -813,7 +813,7 @@ If Phase 6 reaches the same host files first, it lands first, and owner 4 rebase
 - No save, setting or game of the owner changed in any test, except what G-9 and G-10 name.
 - The signed-in tray is inside 100 MB, 150 MB, 0.5% CPU and 1 own wakeup per second, also while a game runs and after 20 runs.
 - PARITY.md is brought up to date: what is done, what is shut, and the reason for everything that stays out.
-- `docs/phase5/REPORT.md` says in plain words which games vapour starts, what happens to saves, and what is left to Steam.
+- `docs/phase5/REPORT.md` says in plain words which games hushwisp starts, what happens to saves, and what is left to Steam.
 
 ## 20. What the second reviewer changed
 The marks and forms of 4.1 and 10 were read out of the file once more; all agree. Changed:

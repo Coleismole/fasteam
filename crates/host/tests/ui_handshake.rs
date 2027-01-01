@@ -1,4 +1,4 @@
-//! Window processes that misbehave. A copy of this program takes the place of `vapour-ui.exe`.
+//! Window processes that misbehave. A copy of this program takes the place of `hushwisp-ui.exe`.
 
 #![allow(clippy::print_stdout)] // reports like the usual test program
 
@@ -10,9 +10,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::{folder, wait_for, Mock, Proc, EXE, LONG};
-use vapour_ipc::{read_host, write_ui, CoreState, UiMsg, BUILD_ID, PROTO};
+use hushwisp_ipc::{read_host, write_ui, CoreState, UiMsg, BUILD_ID, PROTO};
 
-const MODE: &str = "VAPOUR_TEST_UI";
+const MODE: &str = "HUSHWISP_TEST_UI";
 
 type Case = (&'static str, fn());
 
@@ -21,7 +21,7 @@ fn main() {
     if args.iter().any(|arg| arg == "--link") {
         return play_window(&std::env::var(MODE).unwrap_or_default());
     }
-    if std::env::var_os("VAPOUR_TEST_FAKE_STEAM").is_some() {
+    if std::env::var_os("HUSHWISP_TEST_FAKE_STEAM").is_some() {
         return std::thread::sleep(Duration::from_secs(120));
     }
     let cases: [Case; 7] = [
@@ -86,10 +86,14 @@ fn host_with_fake_window(mode: &str) -> Mock {
     std::env::set_var(MODE, mode);
     let dir: PathBuf = folder().join("fake-ui");
     fs::create_dir_all(&dir).unwrap();
-    let exe = dir.join("vapour.exe");
+    let exe = dir.join("hushwisp.exe");
     if !exe.exists() {
         fs::copy(EXE, &exe).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), dir.join("vapour-ui.exe")).unwrap();
+        fs::copy(
+            std::env::current_exe().unwrap(),
+            dir.join("hushwisp-ui.exe"),
+        )
+        .unwrap();
     }
     Mock::new("").with_exe(exe)
 }

@@ -1,5 +1,5 @@
 //! The real program with a small host made of two pipes. It uses a made-up instance name and a
-//! data folder of its own, so it touches neither a running vapour nor its files, and it never
+//! data folder of its own, so it touches neither a running hushwisp nor its files, and it never
 //! uses the network.
 
 use std::fs;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use vapour_ipc::{
+use hushwisp_ipc::{
     read_ui, write_host, Act, AppInfo, AuthView, ByeReason, CoreState, Downloads, Entry, Folder,
     FriendList, FriendRow, HostMsg, Kind, Line, LineKind, LoadBuilder, Logon, Mood, Note, Part,
     Presence, Reach, Relation, Row, Run, Secret, Show, Shown, Snapshot, Social, SocialReach, Stage,
@@ -25,9 +25,9 @@ struct Window {
 impl Window {
     fn start(name: &str, build: u64) -> Self {
         let id = format!("ui{}{name}", std::process::id());
-        let folder = std::env::temp_dir().join(format!("vapour-{id}"));
+        let folder = std::env::temp_dir().join(format!("hushwisp-{id}"));
         fs::create_dir_all(&folder).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vapour-ui"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hushwisp-ui"))
             .args(["--link", &format!("--instance=mock-{id}")])
             .env("LOCALAPPDATA", &folder)
             .stdin(Stdio::piped())
@@ -96,7 +96,7 @@ impl Window {
 
     /// Everything in its log files.
     fn log(&self) -> String {
-        let instance = fs::read_dir(self.folder.join("vapour")).unwrap().next();
+        let instance = fs::read_dir(self.folder.join("hushwisp")).unwrap().next();
         let logs = instance.unwrap().unwrap().path().join("logs");
         fs::read_to_string(logs.join("ui.log")).unwrap()
     }
@@ -112,7 +112,7 @@ impl Drop for Window {
 
 #[test]
 fn the_version_ends_at_once() {
-    let version = Command::new(env!("CARGO_BIN_EXE_vapour-ui"))
+    let version = Command::new(env!("CARGO_BIN_EXE_hushwisp-ui"))
         .arg("--version")
         .status();
     assert!(version.unwrap().success());
@@ -233,7 +233,7 @@ fn a_session_leaves_nothing_private_in_the_log() {
     window.send(&HostMsg::Bye(ByeReason::Refresh));
     assert_eq!(window.exit_code(), Some(0));
     // Only the log. Nothing about a friend gets to the disk.
-    let instance = fs::read_dir(window.folder.join("vapour")).unwrap().next();
+    let instance = fs::read_dir(window.folder.join("hushwisp")).unwrap().next();
     let instance = instance.unwrap().unwrap().path();
     let names: Vec<_> = fs::read_dir(instance)
         .unwrap()

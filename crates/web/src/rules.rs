@@ -5,7 +5,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use vapour_ipc::{Page, Show};
+use hushwisp_ipc::{Page, Show};
 
 use crate::pages;
 
@@ -149,7 +149,7 @@ pub enum Verdict {
     Offer(Address),
     /// Stop it and open this in its place.
     Go(String),
-    /// Stop it and ask the window of vapour to show this.
+    /// Stop it and ask the window of hushwisp to show this.
     Show(Show),
     /// Stop it and say that only Steam can do that.
     NeedsSteam,
@@ -182,7 +182,7 @@ impl Guard {
     /// What the user must know about the open page before typing anything into it.
     pub fn warning(&self) -> Option<String> {
         if self.unknown {
-            let text = "vapour cannot tell whose page this is. Do not type anything into it.";
+            let text = "hushwisp cannot tell whose page this is. Do not type anything into it.";
             return Some(text.to_owned());
         }
         let foreign = self.shown.as_ref().filter(|page| !page.is_ours())?;

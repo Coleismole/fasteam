@@ -1,4 +1,4 @@
-//! Friends, chat and what vapour shows about its user.
+//! Friends, chat and what hushwisp shows about its user.
 //!
 //! Nothing here has a `Debug`, not even the enums: all of it says something about people.
 

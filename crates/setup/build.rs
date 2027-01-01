@@ -17,8 +17,8 @@ fn main() {
     // Static imports resolve from System32 only, never from the folder we are started in.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
 
-    println!("cargo:rerun-if-env-changed=VAPOUR_PAYLOAD");
-    let files = match env::var_os("VAPOUR_PAYLOAD") {
+    println!("cargo:rerun-if-env-changed=HUSHWISP_PAYLOAD");
+    let files = match env::var_os("HUSHWISP_PAYLOAD") {
         Some(folder) if !folder.is_empty() => payload(Path::new(&folder)),
         _ => String::new(),
     };
@@ -29,11 +29,11 @@ fn main() {
 
 /// One tuple of name, content and hash per file. The folder must hold exactly the closed list.
 fn payload(folder: &Path) -> String {
-    let folder = folder.canonicalize().expect("VAPOUR_PAYLOAD");
+    let folder = folder.canonicalize().expect("HUSHWISP_PAYLOAD");
     println!("cargo:rerun-if-changed={}", folder.display());
     let mut found: Vec<String> = fs::read_dir(&folder)
-        .expect("VAPOUR_PAYLOAD")
-        .map(|entry| entry.expect("VAPOUR_PAYLOAD").file_name())
+        .expect("HUSHWISP_PAYLOAD")
+        .map(|entry| entry.expect("HUSHWISP_PAYLOAD").file_name())
         .map(|name| name.into_string().expect("a plain file name"))
         .collect();
     found.sort();

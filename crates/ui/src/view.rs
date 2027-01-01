@@ -1,6 +1,6 @@
 //! What the window shows for each state. Pure, so a table can test it.
 
-use vapour_ipc::{
+use hushwisp_ipc::{
     AuthView, CodeKind, CoreState, Denial, LibGap, Logon, Note, ParkReason, Snapshot, Stage,
     WAY_APP_CODE, WAY_EMAIL_CODE,
 };
@@ -416,7 +416,7 @@ pub fn in_attempt(stage: Stage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vapour_ipc::{Trust, WAY_EMAIL_LINK, WAY_PHONE};
+    use hushwisp_ipc::{Trust, WAY_EMAIL_LINK, WAY_PHONE};
 
     fn snapshot(state: CoreState, park: ParkReason, detail: u16, games: u16) -> Snapshot {
         Snapshot {

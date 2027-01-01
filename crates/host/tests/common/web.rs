@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use vapour_ipc::{
+use hushwisp_ipc::{
     read_to_web, write_from_web, FromWeb, Page, Show, ToWeb, WebState, WebWhy, BUILD_ID, PROTO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThread
 use super::window::wire;
 use super::{close_window, wait_for, Mock, Proc, LONG};
 
-pub const EXE_NAME: &str = "vapour-web.exe";
+pub const EXE_NAME: &str = "hushwisp-web.exe";
 
 pub fn is_web_program() -> bool {
     std::env::current_exe().is_ok_and(|exe| exe.ends_with(EXE_NAME))
@@ -43,7 +43,7 @@ pub fn play(instance: &str) {
     assert!(bad.is_empty());
     if has("child") {
         let child = Command::new(std::env::current_exe().unwrap())
-            .env("VAPOUR_TEST_FAKE_STEAM", "1")
+            .env("HUSHWISP_TEST_FAKE_STEAM", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -87,7 +87,7 @@ pub fn play(instance: &str) {
         let mut stdin = io::stdin().lock();
         let mut seen = String::new();
         let data = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-        let data = data.join("vapour").join(instance);
+        let data = data.join("hushwisp").join(instance);
         while let Ok(Some(msg)) = read_to_web(&mut stdin) {
             match msg {
                 ToWeb::Hello { keep, mock, .. } => {
@@ -184,7 +184,7 @@ pub fn forget_web(mock: &Mock) {
 /// Closes the window of the real program, as the user does it.
 #[track_caller]
 pub fn close_real_view(mock: &Mock) {
-    let class: Vec<u16> = "vapour.web\0".encode_utf16().collect();
+    let class: Vec<u16> = "hushwisp.web\0".encode_utf16().collect();
     let end = format!("--instance={}", mock.instance());
     let mut hwnd = null_mut();
     loop {

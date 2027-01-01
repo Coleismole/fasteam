@@ -10,26 +10,26 @@ mod sealed {
 /// a SteamID or app id is one too; the wrapper types say what a number means.
 /// ```compile_fail,E0277
 /// let text = String::from("runtime");
-/// vapour_log::log!(Info, "test.value", v = text.as_str());
+/// hushwisp_log::log!(Info, "test.value", v = text.as_str());
 /// ```
 /// ```compile_fail,E0597
 /// let text = String::from("runtime");
-/// vapour_log::log!(Info, "test.value", v = vapour_log::Code(text.as_str()));
+/// hushwisp_log::log!(Info, "test.value", v = hushwisp_log::Code(text.as_str()));
 /// ```
 /// ```compile_fail,E0277
-/// vapour_log::log!(Info, "test.value", v = String::from("runtime"));
+/// hushwisp_log::log!(Info, "test.value", v = String::from("runtime"));
 /// ```
 /// ```compile_fail,E0277
-/// vapour_log::log!(Info, "test.value", v = 7u32);
+/// hushwisp_log::log!(Info, "test.value", v = 7u32);
 /// ```
 /// ```compile_fail,E0277
-/// vapour_log::log!(Info, "test.value", v = 7u64);
+/// hushwisp_log::log!(Info, "test.value", v = 7u64);
 /// ```
 /// ```compile_fail,E0277
-/// vapour_log::log!(Info, "test.value", v = std::path::Path::new("folder"));
+/// hushwisp_log::log!(Info, "test.value", v = std::path::Path::new("folder"));
 /// ```
 /// ```compile_fail,E0277
-/// vapour_log::log!(Info, "test.value", v = std::io::Error::last_os_error());
+/// hushwisp_log::log!(Info, "test.value", v = std::io::Error::last_os_error());
 /// ```
 pub trait LogValue: sealed::Sealed {
     #[doc(hidden)]
@@ -51,7 +51,7 @@ pub struct EResult(pub i32);
 /// Process id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pid(pub u32);
-/// Version of vapour.
+/// Version of hushwisp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Version(pub [u16; 3]);
 /// Fixed text from the source code.

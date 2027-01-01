@@ -9,15 +9,15 @@ use crate::content::{
     STATE_UNINSTALLING,
 };
 use crate::CoreError;
+use hushwisp_ipc::{
+    Act, Folder, Reach, Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
+};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path};
 use std::time::{Duration, Instant};
-use vapour_ipc::{
-    Act, Folder, Reach, Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
-};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
 };

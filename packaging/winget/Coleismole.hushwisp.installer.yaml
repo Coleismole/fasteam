@@ -1,7 +1,7 @@
 # Template. tools/release-text.ps1 -WingetDir fills in what stands in braces. Only the owner sends it to
 # winget, after the first public releases (docs/phase6/SPEC.md 14).
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
-PackageIdentifier: Coleismole.vapour
+PackageIdentifier: Coleismole.hushwisp
 PackageVersion: {VERSION}
 Platform:
   - Windows.Desktop
@@ -16,7 +16,7 @@ InstallerSwitches:
   Silent: --quiet
   SilentWithProgress: --quiet
 ExpectedReturnCodes:
-  # A game, a payment page or an uninstall keeps vapour open.
+  # A game, a payment page or an uninstall keeps hushwisp open.
   - InstallerReturnCode: 3
     ReturnResponse: packageInUse
   - InstallerReturnCode: 4
@@ -28,17 +28,17 @@ ExpectedReturnCodes:
   - InstallerReturnCode: 8
     ReturnResponse: cancelledByUser
 UpgradeBehavior: install
-# vapour updates itself.
+# hushwisp updates itself.
 RequireExplicitUpgrade: true
-ProductCode: vapour
+ProductCode: hushwisp
 AppsAndFeaturesEntries:
-  - DisplayName: vapour
+  - DisplayName: hushwisp
     Publisher: Coleismole
-    ProductCode: vapour
+    ProductCode: hushwisp
 ReleaseDate: {DATE}
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/Coleismole/vapour/releases/download/v{VERSION}/vapour-{VERSION}-setup.exe
+    InstallerUrl: https://github.com/Coleismole/hushwisp/releases/download/v{VERSION}/hushwisp-{VERSION}-setup.exe
     InstallerSha256: {SHA256}
 ManifestType: installer
 ManifestVersion: 1.28.0

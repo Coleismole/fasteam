@@ -6,9 +6,9 @@
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use vapour_core::{Core, CoreError, Mode, SocialProbe, SocialTest as Gate};
-use vapour_ipc::{LinkState, Logon, Mood, Page, SocialReach, WebState};
-use vapour_log::{log, Code, Count, EResult};
+use hushwisp_core::{Core, CoreError, Mode, SocialProbe, SocialTest as Gate};
+use hushwisp_ipc::{LinkState, Logon, Mood, Page, SocialReach, WebState};
+use hushwisp_log::{log, Code, Count, EResult};
 
 use super::{ms_since, to_ms, CoreAuth, CoreThread, FAST_MS, QUIT};
 use crate::args::SocialTest;

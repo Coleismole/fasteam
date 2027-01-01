@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::mem::take;
 
-use vapour_ipc::{Act, HostMsg, Watch, Why};
+use hushwisp_ipc::{Act, HostMsg, Watch, Why};
 
 /// More clicks than this are not kept.
 pub const MAX_CHANGES: usize = 16;
