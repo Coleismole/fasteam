@@ -1,7 +1,7 @@
 import { Button, Palette } from "std-widgets.slint";
 import {
     Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
-    Main, Page, RowKind, SignIn, Tab, ThisPc, Updates, Web
+    Main, MenuChoice, Page, RowKind, SignIn, Tab, ThisPc, Updates, Web
 } from "state.slint";
 import { Body, FocusHolder, Heading, LeaveQuestion } from "parts.slint";
 import { GuardPage, QrPage, SignInPage, WorkingPage } from "signin.slint";
@@ -13,11 +13,14 @@ import { DownloadsPage } from "downloads.slint";
 import { StorePage } from "store.slint";
 import { AccountPage } from "account.slint";
 import { AboutPage, SettingsPage, UpdateStrip } from "update.slint";
+import { AskPlace, PlayAsk, PlayView, RunStrips, RunView, UnsavedItem } from "play.slint";
+import { DlcItem, ExtraView, Fold, GoalItem, LicenceItem } from "extras.slint";
 import { AnnouncePage, WelcomePage } from "welcome.slint";
 
 export {
-    Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line, LineKind,
-    Main, Page, Palette, RowKind, SignIn, Tab, ThisPc, Updates, Web
+    Aim, Ask, AskPlace, Chat, ChatRow, DlcItem, Downloads, ExtraView, Fold, FriendItem, Friends, Game, GameRow,
+    GoalItem, Job, Library, LicenceItem, Line, LineKind, Main, MenuChoice, Page, Palette, PlayAsk, PlayView,
+    RowKind, RunView, SignIn, Tab, ThisPc, UnsavedItem, Updates, Web
 }
 
 component TabButton inherits Rectangle {
@@ -144,9 +147,9 @@ component Notice inherits Rectangle {
 }
 
 component StatusPage inherits VerticalLayout {
-    // "Quit" was chosen while there are downloads.
+    // "Quit" was chosen, and something would be lost.
     property <bool> quitting;
-    property <bool> asking: quitting && Main.unfinished-jobs && !Main.lost;
+    property <bool> asking: quitting && Main.leaving != "" && !Main.lost;
 
     // A question that went away must not come back by itself.
     changed asking => {
@@ -194,7 +197,7 @@ component StatusPage inherits VerticalLayout {
         if !Main.lost: Button {
             text: "Quit";
             clicked => {
-                if Main.unfinished-jobs {
+                if Main.leaving != "" {
                     quitting = true;
                 } else {
                     Main.quit();
@@ -309,6 +312,7 @@ export component MainWindow inherits Window {
             }
             if Main.page != Page.welcome: Tabs { }
             if Main.page != Page.welcome: UpdateStrip { }
+            if Main.page != Page.welcome: RunStrips { }
             if Main.notice != "" && (Main.tab == Tab.games || !Main.notice-for-games): Notice { }
             if Main.page == Page.welcome: WelcomePage { vertical-stretch: 1; }
             if Main.page != Page.welcome: Rectangle {

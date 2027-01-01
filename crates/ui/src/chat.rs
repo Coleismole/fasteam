@@ -516,6 +516,10 @@ impl App {
         self.lines.talk.borrow().friend
     }
 
+    pub fn utc_offset(&self) -> i16 {
+        self.lines.talk.borrow().utc_offset_min.unwrap_or(0)
+    }
+
     pub fn set_utc_offset(&self, minutes: i16) {
         let old = self.lines.talk.borrow_mut().utc_offset_min.replace(minutes);
         if old != Some(minutes) {

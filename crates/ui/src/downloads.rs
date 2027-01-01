@@ -6,14 +6,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
-    Act, AppInfo, Downloads as Picture, Entry, Folder, Part, Reach, Run, Step, UiMsg, Watch, Why,
-    CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED, LIMIT_OF_STEAM, MINUTES_KNOWN,
-    PARTLY, PLAYED_KNOWN,
+    Act, AppInfo, Downloads as Picture, Entry, Folder, Page as WebPage, Part, Reach, Run, Step,
+    UiMsg, Watch, Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED,
+    LIMIT_OF_STEAM, MINUTES_KNOWN, PARTLY, PLAYED_KNOWN,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::library::Unfinished;
-use crate::{fonts, text, Aim, App, Ask, Downloads, Game, Job, Line, LineKind, Main, Page, Tab};
+use crate::{
+    fonts, text, Aim, App, Ask, Downloads, Game, Job, Line, LineKind, Main, MenuChoice, Page, Tab,
+};
 
 /// Shortest time between two pictures that differ in numbers only.
 const REDRAW: Duration = Duration::from_millis(900);
@@ -36,6 +38,9 @@ struct Open {
     act: Act,
     app: u32,
 }
+
+/// How long the host has to describe a game before a choice from its menu is forgotten.
+const WISH: Duration = Duration::from_secs(2);
 
 /// What has to be confirmed. No `Debug`: a path says what somebody owns.
 struct Question {
@@ -61,6 +66,10 @@ pub struct Content {
     page: Option<u32>,
     info: Option<AppInfo>,
     question: Option<Question>,
+    /// Chosen in the menu of the list. It is asked once the host has described the game.
+    wish: Option<(Act, Instant)>,
+    /// The game that the open menu is about, wherever its row has gone.
+    menu: Option<u32>,
     open: Vec<Open>,
     last_request: u32,
     /// App and text of the last "no". 0 for what is not about an app.
@@ -83,6 +92,11 @@ pub struct Content {
 impl Content {
     pub fn moved_now(&mut self) {
         self.moved = Some(Clock::now());
+    }
+
+    #[cfg(test)]
+    pub fn take_moved(&mut self) -> bool {
+        self.moved.take().is_some()
     }
 
     /// Whether the click that ends now was meant for what it hits.
@@ -142,7 +156,7 @@ impl Content {
     }
 
     /// Quit and Sign out would stop them. An uninstall is not stopped, the host refuses them then.
-    fn unfinished_downloads(&self) -> bool {
+    pub fn unfinished_downloads(&self) -> bool {
         let mut jobs = self.entries().iter();
         jobs.any(|job| job.act != Act::Uninstall && !ended(job))
     }
@@ -274,12 +288,14 @@ impl Content {
         self.page = None;
         self.info = None;
         self.question = None;
+        self.wish = None;
         self.refused = None;
     }
 
     /// Nothing of this user may be left. The folders and what the core allows belong to the PC.
     pub fn sign_in_ended(&mut self) {
         self.close_page();
+        self.menu = None;
         self.open.clear();
         self.rest.clear();
         self.awaited = None;
@@ -323,6 +339,7 @@ impl Content {
     /// Opens a question about the game on the page, or about a job that runs.
     fn ask(&mut self, act: Act, app: u32, (named, row): (bool, u8)) {
         self.refused = None;
+        self.wish = None;
         let mut question = Question {
             act,
             app,
@@ -692,8 +709,10 @@ impl App {
             {
                 let mut content = app.content.borrow_mut();
                 content.question = None;
+                content.wish = None;
                 content.refused = None;
             }
+            app.play.tab_changed();
             // The line that had the focus is gone with its tab.
             app.window.global::<Downloads>().set_focused("".into());
             app.refresh_content();
@@ -701,9 +720,19 @@ impl App {
                 app.chat_tab_opened();
             }
         }));
-        self.window
-            .global::<crate::Library>()
-            .on_open(on(App::open_page));
+        let library = self.window.global::<crate::Library>();
+        library.on_open(on(App::open_page));
+        let app = Rc::downgrade(self);
+        library.on_menu(move |row, mouse| {
+            let app = app.upgrade();
+            app.is_some_and(|app| app.open_menu(row as usize, mouse))
+        });
+        let app = Rc::downgrade(self);
+        library.on_choose(move |choice| {
+            if let Some(app) = app.upgrade() {
+                app.choose_from_menu(choice);
+            }
+        });
 
         let aim = self.window.global::<Aim>();
         aim.on_pressed(on(|app| {
@@ -802,16 +831,33 @@ impl App {
     }
 
     pub fn set_info(&self, info: AppInfo) {
-        self.games.set_state(info.id, info.flags, &self.filter());
-        self.refresh_library();
-        self.content.borrow_mut().info = Some(info);
+        self.set_flags(info.id, info.flags);
+        {
+            let mut content = self.content.borrow_mut();
+            let id = info.id;
+            content.info = Some(info);
+            if content.page == Some(id) {
+                let wish = content.wish.take();
+                let wish = wish.filter(|(_, at)| Clock::now().duration_since(*at) < WISH);
+                if let Some((act, _)) = wish {
+                    self.play.drop_page_question();
+                    content.ask(act, id, self.row(id));
+                }
+            }
+        }
         self.refresh_content();
     }
 
     pub fn set_row_state(&self, id: u32, flags: u8) {
-        self.games.set_state(id, flags, &self.filter());
-        self.refresh_library();
+        self.set_flags(id, flags);
         self.refresh_content();
+    }
+
+    fn set_flags(&self, id: u32, flags: u8) {
+        if self.games.set_state(id, flags, &self.filter()) {
+            self.content.borrow_mut().moved_now();
+        }
+        self.refresh_library();
     }
 
     pub fn set_done(&self, request: u32, why: Why, code: u8) {
@@ -826,6 +872,52 @@ impl App {
         if let Some(id) = self.games.selected_id() {
             self.open_game(id);
         }
+    }
+
+    /// `mouse`: the row was clicked, so it has to be the one that stood there before.
+    fn open_menu(&self, row: usize, mouse: bool) -> bool {
+        let mut content = self.content.borrow_mut();
+        if mouse && !content.calm() {
+            return false;
+        }
+        self.games.select(row);
+        content.menu = self.games.selected_id();
+        drop(content);
+        self.refresh_library();
+        let id = self.content.borrow().menu;
+        let flags = id.and_then(|id| self.games.flags(id)).unwrap_or(0);
+        let library = self.window.global::<crate::Library>();
+        library.set_menu_installed(flags & INSTALLED != 0);
+        id.is_some()
+    }
+
+    fn choose_from_menu(&self, choice: MenuChoice) {
+        let id = self.content.borrow_mut().menu.take();
+        let Some(id) = id.filter(|id| self.games.flags(*id).is_some()) else {
+            return;
+        };
+        match choice {
+            MenuChoice::Details => self.open_game(id),
+            MenuChoice::OpenFolder => {
+                self.play.open_folder(id);
+                self.refresh_play();
+            }
+            MenuChoice::StorePage if id != 0 => self.open_web(WebPage::StoreApp, id),
+            MenuChoice::Workshop if id != 0 => self.open_web(WebPage::Workshop, id),
+            MenuChoice::StorePage | MenuChoice::Workshop => {}
+            MenuChoice::Achievements => {
+                self.open_game(id);
+                self.play.open_goals();
+                self.refresh_play();
+            }
+            MenuChoice::Verify => self.open_and_ask(id, Act::Verify),
+            MenuChoice::Uninstall => self.open_and_ask(id, Act::Uninstall),
+        }
+    }
+
+    fn open_and_ask(&self, id: u32, act: Act) {
+        self.open_game(id);
+        self.content.borrow_mut().wish = Some((act, Clock::now()));
     }
 
     /// Shows the page of an app, or the list if it is not in the library.
@@ -855,6 +947,7 @@ impl App {
 
     fn ask_page(&self, act: Act) {
         {
+            self.play.drop_page_question();
             let mut content = self.content.borrow_mut();
             if let Some(id) = content.page {
                 content.ask(act, id, self.row(id));
@@ -938,7 +1031,6 @@ impl App {
         let tab = main.get_tab();
         let before = self.shape();
         let content = self.content.borrow();
-        main.set_unfinished_jobs(content.unfinished_downloads());
         main.set_said(content.said.as_str().into());
         self.show_question(&content);
         // Before a list appears it has its content, and no work is done for one that nobody sees.
@@ -955,6 +1047,7 @@ impl App {
         if moved || self.shape() != before {
             self.content.borrow_mut().moved_now();
         }
+        self.refresh_play();
     }
 
     /// Everything outside the lines that has buttons, moves them, or says what they do.

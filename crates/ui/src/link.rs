@@ -7,8 +7,8 @@ use std::os::windows::io::AsHandle;
 
 use fasteam_ipc::{
     friend_rows, read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg,
-    LibGap, Line, Pc, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Update, Why, BUILD_ID,
-    PROTO, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
+    LibGap, Line, Pc, PlayMsg, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Update, Why,
+    BUILD_ID, PROTO, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
 };
 use fasteam_log::{log, Code};
 
@@ -65,6 +65,8 @@ pub enum Event {
     Show(Show),
     Update(Update),
     Pc(Pc),
+    /// Starting games, and the page of a game.
+    Play(PlayMsg),
     Denied(Denial),
     Focus,
     Bye,
@@ -268,8 +270,7 @@ fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
         HostMsg::Show(show) => Event::Show(show),
         HostMsg::Update(update) => Event::Update(update),
         HostMsg::Pc(pc) => Event::Pc(pc),
-        // The parts for them are not in the window yet.
-        HostMsg::Play(_) => return Some(Taken::Part),
+        HostMsg::Play(msg) => Event::Play(msg),
     }))
 }
 
@@ -334,6 +335,7 @@ mod tests {
                 Event::Social(_) => "social".to_owned(),
                 Event::Update(_) => "update".to_owned(),
                 Event::Pc(_) => "pc".to_owned(),
+                Event::Play(_) => "play".to_owned(),
                 Event::Friends(None) => "no friends list".to_owned(),
                 Event::Friends(Some(friends)) => format!("friends {}", friends.len()),
                 Event::Friend(_) => "friend".to_owned(),

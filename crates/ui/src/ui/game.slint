@@ -2,6 +2,8 @@ import { Button, ComboBox, Palette, ProgressIndicator, ScrollView } from "std-wi
 import { Ask, Downloads, Game, Job, Web } from "state.slint";
 import { AimedButton, Body, Heading, Hint, QuestionBox } from "parts.slint";
 import { CoverBox } from "library.slint";
+import { ExtraPart } from "extras.slint";
+import { PlayPart } from "play.slint";
 
 // What a job does, and how far it is. One label for a screen reader.
 export component JobText inherits VerticalLayout {
@@ -76,12 +78,11 @@ component Fact inherits HorizontalLayout {
 component Action inherits AimedButton {
     // Its bit in `Game.buttons`.
     in property <int> bit;
-    callback reached();
     enabled: !Game.busy;
     changed has-focus => {
         if self.has-focus {
             Game.focused = bit;
-            root.reached();
+            self.ensure-visible(ScrollBehavior.instant);
         } else if Game.focused == bit {
             Game.focused = 0;
         }
@@ -122,7 +123,7 @@ export component GamePage inherits FocusScope {
         }
     }
 
-    // All buttons but "Back" are at the end.
+    // A question is the last thing on the page.
     function to-end() {
         scroll.content-y = min(0px, scroll.visible-height - scroll.content-height);
     }
@@ -187,6 +188,7 @@ export component GamePage inherits FocusScope {
                 }
             }
             if Game.has-job: JobText { job: Game.job; }
+            if !asking: PlayPart { focus-gone => { back.focus(); } }
             if Game.why != "" && !asking: Body { text: Game.why; }
             if Game.refused != "" && !asking: Body {
                 text: Game.refused;
@@ -201,38 +203,32 @@ export component GamePage inherits FocusScope {
                     bit: 1;
                     text: "Install";
                     primary: true;
-                    reached => { to-end(); }
                     chosen => { Game.install(); }
                 }
                 if Game.can-update: Action {
                     bit: 2;
                     text: Game.update-text;
                     primary: true;
-                    reached => { to-end(); }
                     chosen => { Game.update(); }
                 }
                 if Game.can-verify: Action {
                     bit: 4;
                     text: "Verify files";
-                    reached => { to-end(); }
                     chosen => { Game.verify(); }
                 }
                 if Game.can-uninstall: Action {
                     bit: 8;
                     text: "Uninstall";
-                    reached => { to-end(); }
                     chosen => { Game.uninstall(); }
                 }
                 if Game.can-pause: Action {
                     bit: 16;
                     text: Downloads.pause-text == "Resume" ? "Resume" : "Pause";
-                    reached => { to-end(); }
                     chosen => { Downloads.pause(); }
                 }
                 if Game.can-remove: Action {
                     bit: 32;
                     text: "Remove from queue";
-                    reached => { to-end(); }
                     chosen => { Game.remove(); }
                 }
             }
@@ -242,14 +238,15 @@ export component GamePage inherits FocusScope {
                 AimedButton {
                     text: "Store page";
                     chosen => { Web.app-store(); }
-                    changed has-focus => { if self.has-focus { to-end(); } }
+                    changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
                 }
                 AimedButton {
                     text: "Workshop";
                     chosen => { Web.app-workshop(); }
-                    changed has-focus => { if self.has-focus { to-end(); } }
+                    changed has-focus => { if self.has-focus { self.ensure-visible(ScrollBehavior.instant); } }
                 }
             }
+            if !asking: ExtraPart { focus-gone => { back.focus(); } }
             // At the end, so that it moves no button.
             if !asking && Web.status != "": Hint {
                 text: Web.status;

@@ -24,8 +24,9 @@ export global Main {
     in property <string> core;
     in property <string> trust;
     in property <bool> signed-in;
-    // Downloads would stop if fasteam quits or signs out: one runs, waits or is paused.
-    in property <bool> unfinished-jobs;
+    // What has to be known before fasteam quits or signs out: downloads would stop, or a save is only
+    // on this PC. Empty if there is nothing to ask.
+    in property <string> leaving;
     // The last change of a job, for a screen reader only.
     in property <string> said;
     // Version and commit that this program was built from.
@@ -88,6 +89,8 @@ export struct GameRow {
     label: string,
 }
 
+export enum MenuChoice { details, open-folder, store-page, workshop, achievements, verify, uninstall }
+
 export global Library {
     in property <[GameRow]> rows;
     // Row of the selected game, -1 if it is not visible.
@@ -102,9 +105,14 @@ export global Library {
     in-out property <bool> find;
     // Where the list stands, also while a game page hides it.
     in-out property <length> scroll-y;
+    // The game that the open menu is about is on this PC.
+    in property <bool> menu-installed;
 
     callback filter-edited();
     callback select(row: int);
+    // Selects the game for a menu. False if another one stood there a moment ago.
+    callback menu(row: int, mouse: bool) -> bool;
+    callback choose(choice: MenuChoice);
     // Opens the page of the selected game.
     callback open();
     callback scrolled(first: int, count: int);
@@ -351,6 +359,7 @@ export global Web {
     callback community();
     callback market();
     callback workshop();
+    callback inventory();
     callback support();
     callback news-page();
     // Of the game whose page is open.

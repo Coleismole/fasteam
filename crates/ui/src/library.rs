@@ -335,6 +335,12 @@ pub fn clock_text(seconds: u32, utc_offset_min: i16) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
+/// "3 Mar 2026, 14:05". For a text that can stand for days.
+pub fn time_text(seconds: u32, utc_offset_min: i16) -> String {
+    let date = date_text(day_of(seconds.into(), utc_offset_min));
+    format!("{date}, {}", clock_text(seconds, utc_offset_min))
+}
+
 /// `day` counts from 1 January 1970.
 fn date_text(day: i64) -> String {
     const MONTHS: [&str; 12] = [
@@ -448,25 +454,31 @@ impl Games {
     }
 
     /// Takes a new install state of one app. What is known about the playtime stays, and so do the
-    /// place in the list and the selection.
-    pub fn set_state(&self, id: u32, flags: u8, filter: &Filter) {
+    /// place in the list and the selection. Returns whether other rows have moved.
+    pub fn set_state(&self, id: u32, flags: u8, filter: &Filter) -> bool {
         {
             let mut table = self.table.borrow_mut();
-            let Some(table) = table.as_mut() else { return };
-            let Some(at) = table.find(id) else { return };
+            let Some(table) = table.as_mut() else {
+                return false;
+            };
+            let Some(at) = table.find(id) else {
+                return false;
+            };
             let app = &mut table.apps[at];
             let flags = flags | (app.flags & (MINUTES_KNOWN | PLAYED_KNOWN));
             if app.flags == flags {
-                return;
+                return false;
             }
             app.flags = flags;
         }
         let visible = self.table.borrow().as_ref().map(|t| t.select(filter));
         if visible.as_ref() == Some(&*self.visible.borrow()) {
             self.row_changed(id);
+            false
         } else {
             // A filter shows it now, or no longer.
             self.apply(filter);
+            true
         }
     }
 

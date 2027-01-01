@@ -17,6 +17,8 @@ pub struct State {
     /// Entries without details, while there is a library.
     library: Option<u32>,
     denied: Option<Denial>,
+    /// What `Denial::Saving` meant when it came.
+    why_saving: &'static str,
     /// "Sign in again" was chosen on the held page, or an attempt from there has failed.
     again: bool,
     /// The held sign-in is one that the user wants to be rid of. A failed attempt hides that note.
@@ -75,6 +77,7 @@ impl State {
             gap: LibGap::Reading,
             library: None,
             denied: None,
+            why_saving: text::STILL_SAVING,
             again: false,
             not_removed: false,
             signed_out: false,
@@ -142,6 +145,10 @@ impl State {
     pub fn set_denied(&mut self, denial: Denial) {
         self.denied = Some(denial);
         self.busy = false;
+    }
+
+    pub fn set_why_saving(&mut self, text: &'static str) {
+        self.why_saving = text;
     }
 
     /// A payment page is in the way of what the user wants, or not any more. Returns whether that
@@ -306,7 +313,10 @@ impl State {
             return plain("");
         }
         if let Some(denial) = self.denied {
-            return plain(text::denied(denial));
+            return plain(match denial {
+                Denial::Saving => self.why_saving,
+                _ => text::denied(denial),
+            });
         }
         match self.page() {
             Page::SignIn if self.auth.stage == Stage::Held => (self.held(), self.offer()),

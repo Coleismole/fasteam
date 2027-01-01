@@ -132,10 +132,11 @@ impl Test {
         });
     }
 
-    /// Without the two of a game page that are always there.
+    /// Without those of a game page that are always there.
     fn buttons(&self) -> Vec<String> {
         let mut buttons = self.labels(AccessibleRole::Button);
         buttons.retain(|label| label != "Store page" && label != "Workshop");
+        buttons.retain(|label| !label.starts_with("Show "));
         buttons
     }
 

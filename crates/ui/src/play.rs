@@ -1,31 +1,26 @@
 //! Starting a game: what its page and the strips show, and what a click sends to the host.
 //!
-//! Nothing of this is in the window yet. Until then `tests/play.rs` is the only one that reads this
-//! file. All decisions are those of the host: this only shows what it says.
+//! All decisions are those of the host: this only shows what it says.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use slint::{Model, ModelRc, SharedString, Timer, VecModel};
 
-// Once `fasteam-ipc` has them, they come from there.
 use crate::{
-    fonts, text, AskPlace, DlcItem, ExtraView, Fold, GoalItem, LicenceItem, PlayAsk, PlayView,
-    RunView, UnsavedItem,
+    fonts, library, text, App, AskPlace, DlcItem, ExtraView, Fold, GoalItem, LicenceItem, Main,
+    PlayAsk, PlayView, RunView, UnsavedItem,
 };
 use fasteam_ipc::{
     Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
     RunAct, RunStep, See, TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY,
     MAX_LAUNCH_TEXT, PART_FAILED, PART_FIRST, PART_LAST,
 };
-use fasteam_ipc::{Secret, Why};
-
-// For the window around this, next to the texts of `Denial` and of a Quit.
-pub const STILL_STARTING: &str = "The start is being stopped. Quit again in a moment.";
-pub const STILL_SAVING: &str = "Your save is being copied to the Steam cloud.";
+use fasteam_ipc::{Secret, UiMsg, Why};
+use slint::ComponentHandle;
 
 const NO_REACTION: &str = "The game does not react. Close it in its own window.";
 /// A game can ask its player something before it closes.
@@ -39,14 +34,7 @@ const NO_GOALS: &str = "Steam has no achievements for this game, or did not answ
 const NO_DLC: &str = "Steam knows no DLC for this game, or did not answer.";
 const ASKING: &str = "Asking Steam...";
 const IN_STEAM_ONLY: &str = "Accept it in Steam.";
-
-/// What the window asks before a Quit or a Sign out while saves are only here.
-pub fn only_here(saves: usize) -> String {
-    match saves {
-        1 => "One save is only on this PC.".to_owned(),
-        _ => format!("{saves} saves are only on this PC."),
-    }
-}
+const NO_FOLDER: &str = "The folder of this game could not be opened.";
 
 pub fn cloud(cloud: Cloud) -> &'static str {
     match cloud {
@@ -365,6 +353,38 @@ impl State {
         Some(request)
     }
 
+    /// Opens or closes a part of the page.
+    fn toggle(&mut self, fold: Fold) -> Option<PlayOrder> {
+        let page = self.page.as_mut()?;
+        let open = &mut page.open[fold as usize];
+        *open = !*open;
+        let app = page.app;
+        let what = match fold {
+            // Loaded when somebody wants to see them, and then again only if that has failed.
+            Fold::Achievements if *open => {
+                let again = page.goals.as_ref().is_none_or(|list| list.failed);
+                again.then(|| page.goals = Some(Loaded::asked()))?;
+                See::Goals
+            }
+            Fold::Dlc if *open => {
+                let again = page.dlc.as_ref().is_none_or(|list| list.failed);
+                again.then(|| page.dlc = Some(Loaded::asked()))?;
+                See::Dlc
+            }
+            _ => return None,
+        };
+        Some(PlayOrder::See { what, app })
+    }
+
+    fn drop_page_question(&mut self) {
+        if matches!(
+            self.question,
+            Some(Question::Way(_) | Question::InSteam { strip: false, .. })
+        ) {
+            self.question = None;
+        }
+    }
+
     fn act(&mut self, app: u32, what: RunAct, strip: bool) -> Option<PlayOrder> {
         let request = self.request(app, strip, None)?;
         self.waiting.last_mut()?.act = Some(what);
@@ -580,6 +600,11 @@ impl State {
                         NOT_YET_SAVED.to_owned()
                     }
                     Some(RunAct::DoneInSteam | RunAct::SaveAgain) => why_unsaved(reason, clash),
+                    Some(RunAct::OpenFolder)
+                        if !matches!(reason, PlayWhy::None | PlayWhy::NotInstalled) =>
+                    {
+                        NO_FOLDER.to_owned()
+                    }
                     _ => why(reason, code, clash),
                 };
                 if open.strip {
@@ -647,6 +672,8 @@ pub struct Games {
     models: Models,
     /// Of everything that takes room, as it was shown last.
     shape: Cell<u64>,
+    /// The same for the strips alone.
+    strips: Cell<u64>,
 }
 
 impl Games {
@@ -656,6 +683,7 @@ impl Games {
             hooks,
             models: Models::default(),
             shape: Cell::new(0),
+            strips: Cell::new(0),
         })
     }
 
@@ -689,6 +717,8 @@ impl Games {
                     }
                 );
                 (games.hooks.send)(order);
+                // The second click of a double click was not meant for what comes next.
+                (games.hooks.moved)();
                 if stops {
                     let (games, refresh) = (Rc::downgrade(&games), refresh.clone());
                     Timer::single_shot(PATIENCE, move || {
@@ -746,27 +776,7 @@ impl Games {
         run.on_done(on!(|state, app| {
             state.act(app as u32, RunAct::DoneInSteam, true)
         }));
-        extra.on_toggle(on!(|state, fold| {
-            let page = state.page.as_mut()?;
-            let open = &mut page.open[fold as usize];
-            *open = !*open;
-            let app = page.app;
-            let what = match fold {
-                // Loaded when somebody wants to see them, and then again only if that has failed.
-                Fold::Achievements if *open => {
-                    let again = page.goals.as_ref().is_none_or(|list| list.failed);
-                    again.then(|| page.goals = Some(Loaded::asked()))?;
-                    See::Goals
-                }
-                Fold::Dlc if *open => {
-                    let again = page.dlc.as_ref().is_none_or(|list| list.failed);
-                    again.then(|| page.dlc = Some(Loaded::asked()))?;
-                    See::Dlc
-                }
-                _ => return None,
-            };
-            Some(PlayOrder::See { what, app })
-        }));
+        extra.on_toggle(on!(|state, fold| state.toggle(fold)));
         extra.on_launch_edited(on!(|state, text| {
             let page = state.page.as_mut()?;
             page.edited = Some(Secret::from_vec(str::as_bytes(&text).to_vec()));
@@ -823,6 +833,79 @@ impl Games {
             open: [false; 4],
         });
         state.check_question();
+    }
+
+    /// App of the open page.
+    fn page(&self) -> Option<u32> {
+        self.state.borrow().page.as_ref().map(|page| page.app)
+    }
+
+    /// Another tab is shown, and the host stops what it was reading for the page.
+    pub fn tab_changed(&self) {
+        let state = &mut *self.state.borrow_mut();
+        state.drop_page_question();
+        state.strip_refused.clear();
+        let Some(page) = &mut state.page else { return };
+        if page.goals.as_ref().is_some_and(|list| list.waits) {
+            page.goals = None;
+            page.open[Fold::Achievements as usize] = false;
+        }
+        if page.dlc.as_ref().is_some_and(|list| list.waits) {
+            page.dlc = None;
+            page.open[Fold::Dlc as usize] = false;
+        }
+    }
+
+    /// The page asks something else now.
+    pub fn drop_page_question(&self) {
+        self.state.borrow_mut().drop_page_question();
+    }
+
+    /// Nothing of this user may be left. The host says itself what stays of the runs and saves.
+    pub fn sign_in_ended(&self) {
+        let state = &mut *self.state.borrow_mut();
+        state.page = None;
+        state.question = None;
+        state.waiting.clear();
+        state.refused.clear();
+        state.strip_refused.clear();
+    }
+
+    /// The host is gone, so nothing of this is known any more.
+    pub fn lost(&self) {
+        *self.state.borrow_mut() = State::default();
+    }
+
+    pub fn open_folder(&self, app: u32) {
+        let order = self.state.borrow_mut().act(app, RunAct::OpenFolder, true);
+        if let Some(order) = order {
+            (self.hooks.send)(order);
+        }
+    }
+
+    pub fn open_goals(&self) {
+        let order = {
+            let mut state = self.state.borrow_mut();
+            let fold = Fold::Achievements;
+            match &state.page {
+                Some(page) if !page.open[fold as usize] => state.toggle(fold),
+                _ => None,
+            }
+        };
+        if let Some(order) = order {
+            (self.hooks.send)(order);
+        }
+    }
+
+    /// What `Denial::Saving` means now.
+    pub fn why_saving(&self) -> &'static str {
+        match self.state.borrow().run.as_ref().map(|r| (r.step, r.stays)) {
+            Some((RunStep::Preparing | RunStep::Cloud | RunStep::Starting, _)) => {
+                text::STILL_STARTING
+            }
+            Some((_, true)) => text::STILL_BUSY,
+            _ => text::STILL_SAVING,
+        }
     }
 
     pub fn take(&self, msg: PlayMsg) {
@@ -938,8 +1021,10 @@ impl Games {
             &state.refused,
             can(CAN_PLAY),
             can(CAN_IN_STEAM),
+            facts.map(|facts| facts.always),
         )
             .hash(shape);
+        view.set_known(facts.is_some());
         view.set_can_start(can(CAN_PLAY));
         view.set_start_text(if can(CAN_PLAY) { "Play" } else { "" }.into());
         view.set_can_in_steam(can(CAN_IN_STEAM));
@@ -951,6 +1036,7 @@ impl Games {
     }
 
     fn show_run(&self, state: &State, view: &RunView, shape: &mut impl Hasher) {
+        let mut strips = DefaultHasher::new();
         let (mut text, mut button, mut font) = (String::new(), "", "");
         if let Some(run) = state.run.as_ref().filter(|run| !run.read) {
             let name = self.name(run.app);
@@ -997,10 +1083,12 @@ impl Games {
             1 => "1 save is not in the cloud".to_owned(),
             n => format!("{n} saves are not in the cloud"),
         };
-        (&text, button, &state.strip_refused, &title).hash(shape);
+        (&text, button, &state.strip_refused, &title).hash(&mut strips);
         for item in &items {
-            (item.text.as_str(), item.why.as_str(), item.can_again).hash(shape);
+            (item.text.as_str(), item.why.as_str(), item.can_again).hash(&mut strips);
         }
+        let strips = strips.finish();
+        strips.hash(shape);
         view.set_text(text.into());
         view.set_font(font.into());
         view.set_button(button.into());
@@ -1008,6 +1096,9 @@ impl Games {
         view.set_refused(state.strip_refused.as_str().into());
         view.set_unsaved_title(title.into());
         sync(&self.models.unsaved, items);
+        if self.strips.replace(strips) != strips {
+            view.set_changes(view.get_changes().wrapping_add(1));
+        }
     }
 
     fn show_extras(&self, state: &State, view: &ExtraView, shape: &mut impl Hasher) {
@@ -1147,5 +1238,74 @@ fn upper(text: String) -> String {
     match text.strip_prefix("a game") {
         Some(rest) => format!("A game{rest}"),
         None => text,
+    }
+}
+
+impl App {
+    fn play_views(&self) -> Views<'_> {
+        Views {
+            ask: self.window.global::<PlayAsk>(),
+            play: self.window.global::<PlayView>(),
+            run: self.window.global::<RunView>(),
+            extra: self.window.global::<ExtraView>(),
+        }
+    }
+
+    /// For the one `Games` of the window.
+    pub fn play_hooks(app: &Weak<App>) -> Hooks {
+        let with = |app: &Weak<App>| {
+            let app = app.clone();
+            move || app.upgrade()
+        };
+        let (send, name, time, moved) = (with(app), with(app), with(app), with(app));
+        Hooks {
+            send: Box::new(move |order| {
+                if let Some(app) = send() {
+                    app.link.send(&UiMsg::Play(order));
+                }
+            }),
+            name: Box::new(move |id| {
+                let app = name();
+                app.and_then(|app| app.games.name(id)).unwrap_or_default()
+            }),
+            time: Box::new(move |seconds| {
+                let offset = time().map_or(0, |app| app.utc_offset());
+                library::time_text(seconds, offset)
+            }),
+            moved: Box::new(move || {
+                if let Some(app) = moved() {
+                    app.content.borrow_mut().moved_now();
+                }
+            }),
+        }
+    }
+
+    pub fn connect_play(self: &Rc<Self>) {
+        let app = Rc::downgrade(self);
+        let refresh = move || {
+            if let Some(app) = app.upgrade() {
+                app.refresh_play();
+            }
+        };
+        self.play.connect(&self.play_views(), Rc::new(refresh));
+    }
+
+    /// The host has said something about a game.
+    pub fn set_play(&self, msg: PlayMsg) {
+        self.play.take(msg);
+        self.refresh_play();
+    }
+
+    pub fn refresh_play(&self) {
+        let (page, downloads) = {
+            let content = self.content.borrow();
+            (content.page(), content.unfinished_downloads())
+        };
+        if self.play.page() != page {
+            self.play.open_page(page);
+        }
+        let leaving = text::leaving(downloads, self.play.unsaved());
+        self.window.global::<Main>().set_leaving(leaving.into());
+        self.play.show(&self.play_views());
     }
 }

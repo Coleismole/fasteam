@@ -1,5 +1,5 @@
 import { Button, Palette } from "std-widgets.slint";
-import { Aim } from "state.slint";
+import { Aim, Main } from "state.slint";
 
 // Takes the focus where a page has no control, so that the shortcuts of the window keep working.
 export component FocusHolder inherits FocusScope {
@@ -63,9 +63,17 @@ component ChoiceBase inherits Rectangle {
 
     touch := TouchArea {
         enabled: root.enabled;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                Aim.pressed();
+            }
+        }
         clicked => {
-            keys.focus();
-            root.choose();
+            // As for `AimedButton`.
+            if Aim.steady() {
+                keys.focus();
+                root.choose();
+            }
         }
     }
     keys := FocusScope {
@@ -173,6 +181,7 @@ export component QuestionBox inherits VerticalLayout {
     in property <string> confirm;
     callback yes();
     callback no();
+    out property <bool> has-focus: yes-button.has-focus || no-button.has-focus;
 
     spacing: 8px;
     Body {
@@ -184,12 +193,12 @@ export component QuestionBox inherits VerticalLayout {
     HorizontalLayout {
         alignment: start;
         spacing: 8px;
-        AimedButton {
+        yes-button := AimedButton {
             text: root.confirm;
             accessible-description: root.text;
             chosen => { root.yes(); }
         }
-        Button {
+        no-button := Button {
             text: "Cancel";
             accessible-description: root.text;
             clicked => { root.no(); }
@@ -199,7 +208,7 @@ export component QuestionBox inherits VerticalLayout {
 }
 
 export component LeaveQuestion inherits QuestionBox {
-    text: "There are unfinished downloads. They stop now, and Steam or fasteam can continue them later.";
+    text: Main.leaving;
 }
 
 // For the password only. The stock field has a button that shows it, and gives it to every program

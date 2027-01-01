@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette } from "std-widgets.slint";
-import { GameRow, Library } from "state.slint";
+import { Aim, GameRow, Library, MenuChoice } from "state.slint";
 
 // Widths of the columns, shared by the header and the rows. The name gets the rest.
 global Columns {
@@ -60,6 +60,7 @@ component GameItem inherits Rectangle {
     in property <bool> focused;
     callback clicked();
     callback opened();
+    callback menu(x: length, y: length);
 
     height: Columns.height;
 
@@ -83,6 +84,12 @@ component GameItem inherits Rectangle {
     TouchArea {
         clicked => { root.clicked(); }
         double-clicked => { root.opened(); }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                Aim.pressed();
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
     }
     HorizontalLayout {
         padding-left: Columns.pad;
@@ -109,6 +116,7 @@ component GameItem inherits Rectangle {
 
 component GameRows inherits ListView {
     callback clicked();
+    callback menu(at: Point);
 
     accessible-label: "Games";
     accessible-item-count: Library.rows.length;
@@ -126,6 +134,13 @@ component GameRows inherits ListView {
 
     protected function go-last() {
         go(last);
+    }
+
+    protected function menu-of-current() {
+        if Library.current >= 0 && Library.menu(Library.current, false) {
+            self.ensure-row-visible(Library.current, ScrollBehavior.instant);
+            root.menu({ x: 84px, y: Library.current * Columns.height + self.content-y + 60px });
+        }
     }
 
     public function to-top() {
@@ -154,6 +169,12 @@ component GameRows inherits ListView {
             root.clicked();
         }
         opened => { Library.open(); }
+        menu(x, y) => {
+            root.clicked();
+            if Library.menu(index, true) {
+                root.menu({ x: x, y: self.absolute-position.y - root.absolute-position.y + y });
+            }
+        }
     }
 }
 
@@ -167,6 +188,10 @@ component GameList inherits GameRows {
         width: 0; // clicks belong to the rows
         focus-changed-event => { root.has-focus = self.has-focus; }
         key-pressed(event) => {
+            if event.text == Key.Menu || (event.text == Key.F10 && event.modifiers.shift) {
+                root.menu-of-current();
+                return accept;
+            }
             if event.modifiers.control || event.modifiers.alt {
                 return reject;
             }
@@ -286,6 +311,47 @@ export component LibraryPage inherits VerticalLayout {
             list := GameList {
                 width: 100%;
                 height: 100%;
+                menu(at) => { menu.show(at); }
+            }
+            // It acts on the game that it was opened for, wherever the row has gone.
+            menu := ContextMenuArea {
+                x: 0;
+                y: 0;
+                width: 0;
+                height: 0;
+                Menu {
+                    MenuItem {
+                        title: "Details";
+                        activated => { Library.choose(MenuChoice.details); }
+                    }
+                    MenuItem {
+                        title: "Open folder";
+                        enabled: Library.menu-installed;
+                        activated => { Library.choose(MenuChoice.open-folder); }
+                    }
+                    MenuItem {
+                        title: "Store page";
+                        activated => { Library.choose(MenuChoice.store-page); }
+                    }
+                    MenuItem {
+                        title: "Workshop";
+                        activated => { Library.choose(MenuChoice.workshop); }
+                    }
+                    MenuItem {
+                        title: "Achievements";
+                        activated => { Library.choose(MenuChoice.achievements); }
+                    }
+                    MenuItem {
+                        title: "Verify files";
+                        enabled: Library.menu-installed;
+                        activated => { Library.choose(MenuChoice.verify); }
+                    }
+                    MenuItem {
+                        title: "Uninstall";
+                        enabled: Library.menu-installed;
+                        activated => { Library.choose(MenuChoice.uninstall); }
+                    }
+                }
             }
             if Library.empty-text != "": Text {
                 text: Library.empty-text;

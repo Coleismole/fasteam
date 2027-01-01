@@ -5,6 +5,7 @@
 
 mod downloads;
 mod friends;
+mod play;
 mod updates;
 
 use std::cell::Cell;
@@ -338,7 +339,7 @@ fn row(id: u32, name: &str) -> Row<'_> {
         id,
         kind: Kind::Game,
         flags: ALL_KNOWN,
-        minutes: id * 37 % 9000,
+        minutes: id % 9000 * 37 % 9000,
         last_played: 0,
         art_time: 5,
         name,
@@ -561,6 +562,18 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
         ),
         ("game-ask-install", Box::new(downloads::ask_install)),
         ("game-job", Box::new(downloads::game_with_job)),
+        ("game-play-gate", Box::new(play::shut_gate)),
+        ("game-play-ready", Box::new(play::ready)),
+        ("game-play-ways", Box::new(play::ways)),
+        ("game-launch-text", Box::new(play::launch_text)),
+        ("game-goals", Box::new(play::goals)),
+        ("game-licence", Box::new(play::licence)),
+        ("game-strip-run", Box::new(play::running)),
+        ("game-strip-stop", Box::new(play::ask_stop)),
+        ("game-strip-unsaved", Box::new(play::not_saved)),
+        ("game-strip-again", Box::new(play::ask_again)),
+        ("game-menu", Box::new(play::menu)),
+        ("game-menu-closed", Box::new(play::menu_end)),
         ("downloads-jobs", Box::new(downloads::all_jobs)),
         ("downloads-refused", Box::new(downloads::refused)),
         ("downloads-ask", Box::new(|t| t.click(&t.button("Remove")))),

@@ -107,13 +107,36 @@ pub fn trust(trust: Trust) -> &'static str {
     }
 }
 
+pub const STILL_STARTING: &str = "The start is being stopped. Quit again in a moment.";
+pub const STILL_SAVING: &str =
+    "Your save is being copied to the Steam cloud. Try again in a moment.";
+/// For a game whose cloud is off.
+pub const STILL_BUSY: &str = "fasteam is looking after the save of a game. Try again in a moment.";
+
+/// What is asked before a Quit or a Sign out. Empty if there is nothing to ask.
+pub fn leaving(downloads: bool, saves: usize) -> String {
+    const DOWNLOADS: &str = "There are unfinished downloads. They stop now, and Steam or fasteam \
+                             can continue them later.";
+    let saves = match saves {
+        0 => String::new(),
+        1 => "One save is only on this PC.".to_owned(),
+        _ => format!("{saves} saves are only on this PC."),
+    };
+    match (saves.is_empty(), downloads) {
+        (false, true) => format!("{saves} {DOWNLOADS}"),
+        (true, true) => DOWNLOADS.to_owned(),
+        _ => saves,
+    }
+}
+
 pub fn denied(denial: Denial) -> &'static str {
     match denial {
         Denial::GamesRunning => "A game is running. Close it first, then try again.",
         Denial::NotNow => "That is not possible right now.",
         Denial::Busy => "A game is being uninstalled. Wait until it has finished.",
         Denial::Payment => "A payment page is open. Finish or close it first.",
-        Denial::Saving => "Your save is being copied to the Steam cloud. Try again in a moment.",
+        // `State` has the words that fit what happens.
+        Denial::Saving => STILL_SAVING,
     }
 }
 

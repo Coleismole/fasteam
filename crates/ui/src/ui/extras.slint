@@ -1,5 +1,4 @@
 // What the page of a game shows below its buttons, each part folded until somebody opens it.
-// Nothing of this is in the window yet.
 
 import { Button, LineEdit, ListView } from "std-widgets.slint";
 import { AimedButton, Body, Hint } from "parts.slint";
@@ -69,6 +68,9 @@ component FoldButton inherits HorizontalLayout {
         accessible-expandable: true;
         accessible-expanded: root.open;
         chosen => { ExtraView.toggle(root.fold); }
+        changed has-focus => {
+            if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
+        }
     }
 }
 
@@ -111,6 +113,18 @@ component Row inherits VerticalLayout {
 }
 
 export component ExtraPart inherits VerticalLayout {
+    // The button that had the focus is gone, and no key would work.
+    callback focus-gone();
+    property <int> at-licence;
+
+    function licence-focused(button: int, gained: bool) {
+        if gained {
+            at-licence = button;
+        } else if at-licence == button {
+            at-licence = 0;
+        }
+    }
+
     spacing: 8px;
 
     FoldButton {
@@ -134,6 +148,9 @@ export component ExtraPart inherits VerticalLayout {
                 text: "Save for Steam too";
                 enabled: ExtraView.launch-changed && !ExtraView.busy;
                 chosen => { ExtraView.save-launch(); }
+                changed has-focus => {
+                    if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
+                }
             }
         }
         if ExtraView.launch-note != "": Body {
@@ -200,6 +217,13 @@ export component ExtraPart inherits VerticalLayout {
     if ExtraView.licence-open: VerticalLayout {
         spacing: 8px;
         for licence[index] in ExtraView.licences: VerticalLayout {
+            property <bool> can-read: licence.can-read;
+            changed can-read => {
+                if !can-read && ceil(at-licence / 2) == index + 1 {
+                    at-licence = 0;
+                    root.focus-gone();
+                }
+            }
             spacing: 4px;
             Body { text: licence.text; }
             if licence.accept-text != "": Hint { text: licence.accept-text; }
@@ -210,12 +234,14 @@ export component ExtraPart inherits VerticalLayout {
                     text: "Read the licence";
                     accessible-description: licence.text;
                     chosen => { ExtraView.read-licence(index); }
+                    changed has-focus => { licence-focused(2 * index + 1, self.has-focus); }
                 }
                 AimedButton {
                     text: "I accept";
                     enabled: licence.can-accept && !ExtraView.busy;
                     accessible-description: licence.accept-text;
                     chosen => { ExtraView.accept-licence(index); }
+                    changed has-focus => { licence-focused(2 * index + 2, self.has-focus); }
                 }
             }
         }

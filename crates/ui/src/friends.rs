@@ -519,6 +519,7 @@ impl App {
         web.on_community(on(|app| app.open_web(WebPage::Community, 0)));
         web.on_market(on(|app| app.open_web(WebPage::Market, 0)));
         web.on_workshop(on(|app| app.open_web(WebPage::Workshop, 0)));
+        web.on_inventory(on(|app| app.open_web(WebPage::Inventory, 0)));
         web.on_support(on(|app| app.open_web(WebPage::Support, 0)));
         web.on_news_page(on(|app| app.open_web(WebPage::News, 0)));
         web.on_app_store(on(|app| app.open_app_page(WebPage::StoreApp)));
@@ -541,7 +542,7 @@ impl App {
         }
     }
 
-    fn open_web(&self, page: WebPage, id: u32) {
+    pub fn open_web(&self, page: WebPage, id: u32) {
         let mut doors = self.doors.borrow_mut();
         let now = Clock::now();
         // The second click of a double click would load the page again.

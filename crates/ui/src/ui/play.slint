@@ -1,8 +1,7 @@
 // Starting a game: a part of its page, and the strips that stand on every tab.
-// Nothing of this is in the window yet.
 
-import { Button, CheckBox } from "std-widgets.slint";
-import { AimedButton, Body, Hint, QuestionBox } from "parts.slint";
+import { Button, Palette, ScrollView } from "std-widgets.slint";
+import { AimedButton, Body, Hint, QuestionBox, TickBox } from "parts.slint";
 
 export enum AskPlace { nowhere, page, strip }
 
@@ -21,6 +20,8 @@ export global PlayAsk {
 }
 
 export global PlayView {
+    // The host has said something about the game on the page.
+    in property <bool> known;
     in property <bool> can-start;
     in property <bool> can-in-steam;
     // Empty as long as nothing may be started here.
@@ -28,8 +29,8 @@ export global PlayView {
     // Why it cannot be started here.
     in property <string> why;
     in property <string> cloud;
-    // The tick box. What counts is the answer of the host, which sets it again.
-    in-out property <bool> always;
+    // The tick box. What counts is the answer of the host.
+    in property <bool> always;
     // The host has not answered the last click yet.
     in property <bool> busy;
     // The answer to the last click, if it was no.
@@ -62,6 +63,8 @@ export global RunView {
     in property <string> refused;
     in property <string> unsaved-title;
     in property <[UnsavedItem]> unsaved;
+    // Counts how often the strips have changed.
+    in-out property <int> changes;
 
     callback press();
     callback again(app: int);
@@ -70,7 +73,20 @@ export global RunView {
 }
 
 component Question inherits VerticalLayout {
+    // Cancel has the focus at the start.
+    callback focused(inside: bool);
+
+    // Its place is known only after the first layout.
+    Timer {
+        interval: 16ms;
+        triggered => {
+            self.running = false;
+            root.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+
     if PlayAsk.confirm != "": QuestionBox {
+        changed has-focus => { root.focused(self.has-focus); }
         text: PlayAsk.text;
         font: PlayAsk.font;
         confirm: PlayAsk.confirm;
@@ -106,10 +122,39 @@ component Question inherits VerticalLayout {
 }
 
 export component PlayPart inherits VerticalLayout {
+    // The button that had the focus is gone, and no key would work.
+    callback focus-gone();
+
     spacing: 8px;
     property <bool> asking: PlayAsk.place == AskPlace.page;
+    property <bool> can-start: PlayView.can-start && !asking;
+    property <bool> can-in-steam: PlayView.can-in-steam && !asking;
+    // What has the focus: 1 and 2 the buttons, 3 the question.
+    property <int> inside;
 
-    if asking: Question { }
+    function focused(part: int, gained: bool) {
+        if gained {
+            inside = part;
+        } else if inside == part {
+            inside = 0;
+        }
+    }
+
+    function gone(part: int) {
+        if inside == part {
+            inside = 0;
+            root.focus-gone();
+        }
+    }
+
+    changed asking => { if !asking { gone(3); } }
+    changed can-start => { if !can-start { gone(1); } }
+    changed can-in-steam => { if !can-in-steam { gone(2); } }
+
+    if asking: Question {
+        init => { inside = 3; }
+        focused(has) => { root.focused(3, has); }
+    }
     if !asking && (PlayView.can-start || PlayView.can-in-steam): HorizontalLayout {
         alignment: start;
         spacing: 8px;
@@ -118,11 +163,19 @@ export component PlayPart inherits VerticalLayout {
             primary: true;
             enabled: !PlayView.busy;
             chosen => { PlayView.start(); }
+            changed has-focus => {
+                root.focused(1, self.has-focus);
+                if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
+            }
         }
         if PlayView.can-in-steam: AimedButton {
             text: "Start in Steam";
             enabled: !PlayView.busy;
             chosen => { PlayView.in-steam(); }
+            changed has-focus => {
+                root.focused(2, self.has-focus);
+                if self.has-focus { self.ensure-visible(ScrollBehavior.instant); }
+            }
         }
     }
     if PlayView.why != "": Body { text: PlayView.why; }
@@ -135,75 +188,145 @@ export component PlayPart inherits VerticalLayout {
         text: "No Steam overlay, no Steam controller layouts, no pop-up for achievements. Use Start in Steam if you need them.";
     }
     if PlayView.cloud != "": Body { text: PlayView.cloud; }
-    CheckBox {
-        text: "Always start in Steam";
-        enabled: !PlayView.busy;
-        checked <=> PlayView.always;
-        toggled => { PlayView.set-always(self.checked); }
+    if PlayView.known: HorizontalLayout {
+        alignment: start;
+        TickBox {
+            text: "Always start in Steam";
+            chosen: PlayView.always;
+            choose => { PlayView.set-always(!PlayView.always); }
+        }
     }
 }
 
-export component RunStrips inherits VerticalLayout {
+component StripButton inherits AimedButton {
+    callback focused(has: bool);
+    changed has-focus => {
+        root.focused(self.has-focus);
+        if self.has-focus {
+            self.ensure-visible(ScrollBehavior.instant);
+        }
+    }
+}
+
+export component RunStrips inherits Rectangle {
     property <bool> asking: PlayAsk.place == AskPlace.strip;
+    property <bool> shown: RunView.text != "" || RunView.refused != "" || RunView.unsaved-title != "" || asking;
+    property <int> changes: RunView.changes;
+    // One of the buttons has the focus. When it goes, the keys would go nowhere.
+    property <bool> inside;
 
-    padding-left: 24px;
-    padding-right: 24px;
-    spacing: 8px;
+    function leave() {
+        if inside {
+            inside = false;
+            anchor.focus();
+        }
+    }
 
-    if RunView.text != "": HorizontalLayout {
-        spacing: 12px;
-        Body {
-            text: RunView.text;
-            font-family: RunView.font;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            accessible-live-region: polite;
-        }
-        if RunView.button != "": AimedButton {
-            text: RunView.button;
-            enabled: !RunView.busy;
-            accessible-description: RunView.text;
-            chosen => { RunView.press(); }
+    changed changes => {
+        if !asking {
+            leave();
         }
     }
-    if RunView.refused != "": Body {
-        text: RunView.refused;
-        accessible-live-region: polite;
-    }
-    if RunView.unsaved-title != "": Body {
-        text: RunView.unsaved-title;
-        font-weight: 600;
-        accessible-live-region: assertive;
-    }
-    for item in RunView.unsaved: VerticalLayout {
-        spacing: 4px;
-        Body {
-            text: item.text;
-            font-family: item.font;
+    changed asking => {
+        if !asking {
+            leave();
+        } else {
+            scroll.content-y = 0;
         }
-        Hint { text: item.why; }
-        HorizontalLayout {
-            alignment: start;
+    }
+
+    // The page below keeps most of the smallest window. The rest scrolls.
+    height: shown ? min(200px, strips.preferred-height) + 1px : 0px;
+    background: shown ? Palette.alternate-background : transparent;
+    clip: true;
+
+    if shown: Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Palette.border;
+    }
+    anchor := FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+    }
+    scroll := ScrollView {
+        height: max(0px, parent.height - 1px);
+        content-width: self.visible-width;
+        content-height: strips.preferred-height;
+
+        strips := VerticalLayout {
+            width: scroll.visible-width;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 8px;
             spacing: 8px;
-            if item.can-again: AimedButton {
-                text: "Try again";
-                enabled: !item.busy;
-                accessible-description: item.text;
-                chosen => { RunView.again(item.app); }
+
+            if RunView.text != "": HorizontalLayout {
+                spacing: 12px;
+                Body {
+                    text: RunView.text;
+                    font-family: RunView.font;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    accessible-live-region: polite;
+                }
+                if RunView.button != "" && !asking: StripButton {
+                    text: RunView.button;
+                    enabled: !RunView.busy;
+                    accessible-description: RunView.text;
+                    chosen => { RunView.press(); }
+                    focused(has) => { inside = has; }
+                }
             }
-            if item.can-in-steam: AimedButton {
-                text: "Start in Steam";
-                enabled: !item.busy;
-                accessible-description: item.text;
-                chosen => { RunView.in-steam(item.app); }
+            if RunView.refused != "": Body {
+                text: RunView.refused;
+                accessible-live-region: polite;
             }
-            AimedButton {
-                text: "Done in Steam";
-                enabled: !item.busy;
-                accessible-description: item.text;
-                chosen => { RunView.done(item.app); }
+            // It takes the place of the list, which can be long.
+            if asking: Question {
+                init => { inside = true; }
+                focused(has) => { inside = has; }
+            }
+            if RunView.unsaved-title != "": Body {
+                text: RunView.unsaved-title;
+                font-weight: 600;
+                accessible-live-region: assertive;
+            }
+            for item in asking ? [] : RunView.unsaved: VerticalLayout {
+                spacing: 4px;
+                Body {
+                    text: item.text;
+                    font-family: item.font;
+                }
+                Hint { text: item.why; }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    if item.can-again: StripButton {
+                        text: "Try again";
+                        enabled: !item.busy;
+                        accessible-description: item.text;
+                        chosen => { RunView.again(item.app); }
+                        focused(has) => { inside = has; }
+                    }
+                    if item.can-in-steam: StripButton {
+                        text: "Start in Steam";
+                        enabled: !item.busy;
+                        accessible-description: item.text;
+                        chosen => { RunView.in-steam(item.app); }
+                        focused(has) => { inside = has; }
+                    }
+                    StripButton {
+                        text: "Done in Steam";
+                        enabled: !item.busy;
+                        accessible-description: item.text;
+                        chosen => { RunView.done(item.app); }
+                        focused(has) => { inside = has; }
+                    }
+                }
             }
         }
     }
-    if asking: Question { }
 }

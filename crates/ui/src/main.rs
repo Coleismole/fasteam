@@ -10,6 +10,7 @@ mod fonts;
 mod friends;
 mod library;
 mod link;
+mod play;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -44,9 +45,10 @@ use view::{Offer, State};
 slint::slint! {
     #[edition = "1.19"]
     export {
-        Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line,
-        LineKind, Main, MainWindow, Page, Palette, RowKind, SignIn, Tab, ThisPc,
-        Updates, Web
+        Aim, Ask, AskPlace, Chat, ChatRow, DlcItem, Downloads, ExtraView, Fold, FriendItem,
+        Friends, Game, GameRow, GoalItem, Job, Library, LicenceItem, Line, LineKind, Main,
+        MainWindow, MenuChoice, Page, Palette, PlayAsk, PlayView, RowKind, RunView, SignIn, Tab,
+        ThisPc, UnsavedItem, Updates, Web
     } from "ui/main.slint";
 }
 
@@ -211,6 +213,7 @@ struct App {
     window: MainWindow,
     state: RefCell<State>,
     games: Rc<Games>,
+    play: Rc<play::Games>,
     content: RefCell<Content>,
     /// The tab Downloads. Empty while nobody sees it.
     downloads: Rc<VecModel<Line>>,
@@ -233,8 +236,10 @@ impl App {
         instance: Option<String>,
     ) -> Result<Rc<Self>, PlatformError> {
         let games = Rc::new(Games::new(Rc::new(covers)));
-        let app = Rc::new(App {
-            window: MainWindow::new()?,
+        let window = MainWindow::new()?;
+        let app = Rc::new_cyclic(|app| App {
+            window,
+            play: play::Games::new(App::play_hooks(app)),
             state: RefCell::new(State::new()),
             people: Rc::new(People::new(Rc::new(avatars), games.clone())),
             games,
@@ -265,6 +270,7 @@ impl App {
         app.connect_friends();
         app.connect_chat();
         app.connect_updates();
+        app.connect_play();
         app.refresh();
         Ok(app)
     }
@@ -360,7 +366,9 @@ impl App {
             Event::State(snapshot) => self.state.borrow_mut().set_snapshot(snapshot),
             Event::Denied(denial) => {
                 self.upkeep.borrow_mut().accepted = false;
-                self.state.borrow_mut().set_denied(denial);
+                let mut state = self.state.borrow_mut();
+                state.set_why_saving(self.play.why_saving());
+                state.set_denied(denial);
             }
             Event::Auth(view) => {
                 let signed_out = view.stage == Stage::Out;
@@ -370,6 +378,7 @@ impl App {
                 if self.state.borrow_mut().set_auth(view) {
                     self.set_table(None);
                     self.content.borrow_mut().sign_in_ended();
+                    self.play.sign_in_ended();
                     self.games.set_jobs(Vec::new());
                     self.window.global::<Library>().set_scroll_y(0.0);
                     self.friends_ended();
@@ -416,8 +425,10 @@ impl App {
             Event::Show(show) => return self.show_what(show),
             Event::Update(update) => return self.set_update(update),
             Event::Pc(pc) => return self.set_pc(pc),
+            Event::Play(msg) => return self.set_play(msg),
             Event::Lost => {
                 self.state.borrow_mut().set_lost();
+                self.play.lost();
                 self.window.global::<Main>().set_tab(Tab::Games);
             }
         }
@@ -519,6 +530,7 @@ impl App {
             .covers()
             .set_scale(self.window.window().scale_factor());
         self.games.set_table(table, &self.filter());
+        self.content.borrow_mut().moved_now();
         self.refresh_library();
     }
 
