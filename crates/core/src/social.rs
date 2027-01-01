@@ -22,8 +22,8 @@ use windows_sys::Win32::Security::Cryptography::{
 
 // What a live test has shown to work. While one of these is false, the real core refuses what
 // needs it. The mock does not care.
-/// The connection on which messages arrive.
-const PROVEN_LINK: bool = false;
+/// The connection on which messages arrive. Live test S-2, 2026-12-31.
+const PROVEN_LINK: bool = true;
 /// Announcing a state of the user.
 const PROVEN_STATE: bool = false;
 /// Sending a text, and marking texts as read.
@@ -1227,9 +1227,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_gates_are_shut() {
+    fn gates_that_are_shut() {
         // Each is opened in a commit of its own, after its live test.
-        assert_eq!([PROVEN_LINK, PROVEN_STATE, PROVEN_CHAT], [false; 3]);
+        assert_eq!(
+            [PROVEN_LINK, PROVEN_STATE, PROVEN_CHAT],
+            [true, false, false]
+        );
     }
 
     #[test]
