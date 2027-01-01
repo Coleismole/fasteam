@@ -19,15 +19,15 @@ end
 /// Made for `TEXT` by the `ssh-keygen.exe` of Windows 11.
 const GOLDEN: &str = "-----BEGIN SSH SIGNATURE-----
 U1NIU0lHAAAAAQAAAGgAAAATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAAhuaXN0cDI1NgAAAE
-EEfMeD+qaK+2CjJG7SkOWl4JCwo+qhAoOuZ/DmtZr6isSSLh8iWsWxgWVKIedHmxtUDqpi
-8Pfmjat7zMxxcRunSgAAAA5mYXN0ZWFtLXVwZGF0ZQAAAAAAAAAGc2hhNTEyAAAAYwAAAB
-NlY2RzYS1zaGEyLW5pc3RwMjU2AAAASAAAACAsnzRmphM/ZOmx2SEX7Hhq+Tq9ycQZ1Ofa
-RZcEwoRTeAAAACATIosk3dhvm/UQTD4nauCmffSmpSwlc9WbFf7tIK3zPQ==
+EEN3PwmeWi3EzRXSbx7FXipnRy2gK5k7DSSBgTe3xd+OdlCZzTpBUXL/hVy21v9nbtfYuj
+ateuv7t5Pn2o8BIr2gAAAA9odXNod2lzcC11cGRhdGUAAAAAAAAABnNoYTUxMgAAAGQAAA
+ATZWNkc2Etc2hhMi1uaXN0cDI1NgAAAEkAAAAgbKdSK7gk/vEYhAW4v270OR1KYYxh48ws
+4F0BSMJ5ShAAAAAhAM92//0EkrmCiP4+fCJBaVb7Khei/uba/NWWIJwuBdwQ
 -----END SSH SIGNATURE-----
 ";
-const GOLDEN_KEY: &str = "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHzHg/qmivtgoyRu0pDlpeCQsKPqoQKDrmfw5rWa+orEki4fIlrFsYFlSiHnR5sbVA6qYvD35o2re8zMcXEbp0o=";
+const GOLDEN_KEY: &str = "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDdz8JnlotxM0V0m8exV4qZ0ctoCuZOw0kgYE3t8XfjnZQmc06QVFy/4Vcttb/Z27X2Lo2rXrr+7eT59qPASK9o=";
 /// What `ssh-keygen -l` shows for it.
-const GOLDEN_ID: &str = "2Cb3F7dZ2VB5pk+YG3U/brYjn1yMknupKsG2uMesRus";
+const GOLDEN_ID: &str = "jj2IKo4jYlEuRBiXtrgQTBr63WVWyBePZLeIsQGJlyQ";
 
 fn golden_key() -> PublicKey {
     PublicKey::from_ssh(GOLDEN_KEY).unwrap()
