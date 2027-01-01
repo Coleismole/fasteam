@@ -484,6 +484,8 @@ fn remove_setup(path: &Path) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcome {
     pub good: bool,
+    /// It was tried and did not start. Otherwise the setup could not replace the files.
+    pub not_started: bool,
     pub from: Version,
     pub to: Version,
 }
@@ -498,8 +500,12 @@ fn parse_outcome(text: &str) -> Option<Outcome> {
     // "-" after a first install.
     let from = Version::parse(value("from")?).unwrap_or(NONE);
     let to = Version::parse(value("to")?)?;
-    let good = code == 0;
-    lines.next().is_none().then_some(Outcome { good, from, to })
+    lines.next().is_none().then_some(Outcome {
+        good: code == 0,
+        not_started: code == 10,
+        from,
+        to,
+    })
 }
 
 /// What has happened, for whoever shows it.
@@ -876,14 +882,19 @@ impl Updates {
             Info,
             "update.result",
             good = outcome.good,
+            not_started = outcome.not_started,
             from = logged(outcome.from),
             to = logged(outcome.to)
         );
-        if !outcome.good {
+        if outcome.not_started {
             self.remember(|memory| memory.went_back = outcome.to);
-            if self.is_on() {
-                self.set(UpdateState::Failed, Why::WentBack);
-            }
+        }
+        if !outcome.good && self.is_on() {
+            let why = match outcome.not_started {
+                true => Why::WentBack,
+                false => Why::Disk,
+            };
+            self.set(UpdateState::Failed, why);
         }
         Some(outcome)
     }

@@ -932,6 +932,7 @@ impl App {
         self.refresh_watch();
         self.refresh_look();
         self.show_friends();
+        self.refresh_updates();
 
         let main = self.window.global::<Main>();
         let tab = main.get_tab();

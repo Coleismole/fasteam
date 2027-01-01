@@ -1,0 +1,263 @@
+import { AboutSlint, Button, Palette, ScrollView } from "std-widgets.slint";
+import { Friends, Main, ThisPc, Updates } from "state.slint";
+import { AimedButton, Body, Choice, Heading, Hint, PickBox, QuestionBox, TickBox } from "parts.slint";
+
+component Title inherits Text {
+    font-weight: 600;
+    accessible-role: text;
+}
+
+// ---- The parts that the first page and the tab Settings share ----
+
+export component UpdateChoice inherits VerticalLayout {
+    spacing: 4px;
+    Title { text: "Updates of fasteam"; }
+    Choice {
+        text: "Look for a new version once a day. This asks github.com, which then sees your IP address.";
+        chosen: Updates.choice == 2;
+        choose => { Updates.choose(2); }
+    }
+    Choice {
+        text: "Do not look";
+        chosen: Updates.choice == 1;
+        choose => { Updates.choose(1); }
+    }
+}
+
+export component NoticeChoice inherits VerticalLayout {
+    spacing: 4px;
+    Title { text: "Notices about friends"; }
+    HorizontalLayout {
+        alignment: start;
+        PickBox {
+            title: "Notices";
+            choices: ["Off", "Without a name", "With the name of the friend"];
+            current: Friends.notices;
+            chosen(index) => { Friends.choose-notices(index); }
+            changed has-focus => {
+                if self.has-focus {
+                    self.ensure-visible(ScrollBehavior.instant);
+                }
+            }
+        }
+    }
+    if Friends.notices == 2: Hint {
+        text: "Windows may keep the name in its notification list and show it on the lock screen.";
+    }
+}
+
+export component StartChoice inherits VerticalLayout {
+    spacing: 4px;
+    Title { text: "Start with Windows"; }
+    TickBox {
+        text: "Start fasteam when I sign in to Windows";
+        enabled: ThisPc.installed;
+        chosen: ThisPc.autostart;
+        choose => {
+            ThisPc.autostart = !ThisPc.autostart;
+            ThisPc.set-autostart(ThisPc.autostart);
+        }
+    }
+    Hint {
+        text: ThisPc.installed
+            ? "Windows' own list of startup apps can still switch this off. If Steam also starts with Windows, fasteam gives way to it and waits in the tray."
+            : "Only a copy that the setup has installed can start with Windows.";
+    }
+}
+
+// ---- Tabs ----
+
+export component SettingsPage inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, page.preferred-height);
+
+    page := VerticalLayout {
+        width: root.visible-width;
+        padding: 24px;
+        spacing: 16px;
+        alignment: start;
+        if Updates.on: UpdateChoice { }
+        NoticeChoice { }
+        StartChoice { }
+    }
+}
+
+export component AboutPage inherits ScrollView {
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, page.preferred-height);
+
+    page := VerticalLayout {
+        width: root.visible-width;
+        padding: 24px;
+        spacing: 12px;
+        alignment: start;
+
+        VerticalLayout {
+            spacing: 4px;
+            Heading { text: "fasteam"; }
+            Body { text: Main.version; }
+            Body { text: Main.build; }
+            Body { text: "Unofficial. Not affiliated with or endorsed by Valve."; }
+        }
+        if Updates.on: VerticalLayout {
+            spacing: 4px;
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: "Look now";
+                    accessible-description: "Look for a new version of fasteam. This asks github.com.";
+                    enabled: Updates.can-look;
+                    clicked => { Updates.look(); }
+                }
+            }
+            if Updates.result != "": Body {
+                text: Updates.result;
+                accessible-live-region: polite;
+            }
+            Hint { text: Updates.last-look; }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Body { text: "fasteam has no licence yet. The parts that others have written have their own."; }
+            FlexboxLayout {
+                spacing: 8px;
+                Button {
+                    text: "Licences of these parts";
+                    clicked => { ThisPc.open-licences(); }
+                }
+                Button {
+                    text: "Page of the project";
+                    accessible-description: ThisPc.project;
+                    clicked => { ThisPc.open-project(); }
+                }
+            }
+            Hint { text: "\{ThisPc.project}, opens in your browser"; }
+        }
+        // The licence of Slint asks for this.
+        HorizontalLayout {
+            alignment: start;
+            AboutSlint { }
+        }
+    }
+}
+
+// ---- The line about a new version, above every tab ----
+
+export component UpdateStrip inherits Rectangle {
+    // One of the buttons has the focus. When it goes, the keys would go nowhere.
+    property <int> inside: -1;
+    property <int> changes: Updates.changes;
+
+    function focused(button: int, gained: bool) {
+        if gained {
+            inside = button;
+        } else if inside == button {
+            inside = -1;
+        }
+    }
+
+    changed changes => {
+        if inside >= 0 {
+            inside = -1;
+            if !Updates.asking {
+                anchor.focus();
+            }
+        }
+    }
+
+    background: Updates.strip == "" ? transparent : Palette.alternate-background;
+    if Updates.strip != "": Rectangle {
+        y: parent.height - self.height;
+        height: 1px;
+        background: Palette.border;
+    }
+    // The strip has no height while there is nothing to say.
+    anchor := FocusScope {
+        width: 0;
+        height: 0;
+        focus-on-tab-navigation: false;
+    }
+    VerticalLayout {
+        if Updates.strip != "" && Updates.asking: Rectangle {
+            VerticalLayout {
+                padding: 12px;
+                padding-left: 24px;
+                padding-right: 24px;
+                QuestionBox {
+                    text: Updates.question;
+                    confirm: "Update";
+                    yes => {
+                        anchor.focus();
+                        Updates.yes();
+                    }
+                    no => {
+                        anchor.focus();
+                        Updates.no();
+                    }
+                }
+            }
+        }
+        if Updates.strip != "" && !Updates.asking: VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: Updates.strip;
+                    min-width: 0;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                    accessible-role: text;
+                    accessible-label: Updates.strip;
+                    accessible-live-region: polite;
+                }
+                if Updates.percent != "": Text {
+                    text: Updates.percent;
+                    vertical-alignment: center;
+                }
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                if Updates.install-text != "": AimedButton {
+                    text: Updates.install-text;
+                    primary: true;
+                    accessible-description: Updates.strip;
+                    chosen => { Updates.ask(); }
+                    changed has-focus => { focused(0, self.has-focus); }
+                }
+                if Updates.page-text != "": AimedButton {
+                    text: Updates.page-text;
+                    accessible-description: "Opens in your browser";
+                    chosen => { Updates.open-page(); }
+                    changed has-focus => { focused(1, self.has-focus); }
+                }
+                if Updates.can-project: AimedButton {
+                    text: "Page of the project";
+                    accessible-description: "Opens in your browser";
+                    chosen => { ThisPc.open-project(); }
+                    changed has-focus => { focused(2, self.has-focus); }
+                }
+                if Updates.can-skip: AimedButton {
+                    text: "Skip this version";
+                    chosen => { Updates.skip(); }
+                    changed has-focus => { focused(3, self.has-focus); }
+                }
+                if Updates.can-cancel: AimedButton {
+                    text: "Cancel";
+                    accessible-description: Updates.strip;
+                    chosen => { Updates.cancel(); }
+                    changed has-focus => { focused(4, self.has-focus); }
+                }
+                if Updates.can-close: AimedButton {
+                    text: "Close";
+                    accessible-description: Updates.strip;
+                    chosen => { Updates.close(); }
+                    changed has-focus => { focused(5, self.has-focus); }
+                }
+            }
+        }
+    }
+}

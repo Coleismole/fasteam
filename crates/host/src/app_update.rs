@@ -46,7 +46,11 @@ impl App {
         };
         let [from, to] = [outcome.from, outcome.to];
         if !outcome.good {
-            let text = format!("Version {to} did not start on this PC. Version {from} is back.");
+            let what = match outcome.not_started {
+                true => "did not start on this PC",
+                false => "could not be installed",
+            };
+            let text = format!("Version {to} {what}. Version {from} is back.");
             self.balloon(&text, true);
         } else if self.wants_notices() {
             self.balloon(&format!("{PRODUCT} is now version {to}."), false);

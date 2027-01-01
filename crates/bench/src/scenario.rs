@@ -1,5 +1,5 @@
-//! The scenarios of SPEC 9.2 (Phase 1), 10.2 (Phase 2), 11 (Phase 3) and 12 (Phase 4). Each group
-//! is measured in one host lifetime.
+//! The scenarios of SPEC 9.2 (Phase 1), 10.2 (Phase 2), 11 (Phase 3), 12 (Phase 4) and
+//! 12.4 (Phase 6). Each group is measured in one host lifetime.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -8,18 +8,20 @@ use std::time::{Duration, Instant};
 use fasteam_ipc::control::{
     SOCIAL_ANNOUNCED, SOCIAL_CHAT, SOCIAL_LINK_READY, SOCIAL_LIST, SOCIAL_REQUEST, SOCIAL_WEB,
 };
-use fasteam_ipc::{CoreState, Logon, ParkReason, Snapshot, Trust};
+use fasteam_ipc::{brand, CoreState, Logon, ParkReason, Snapshot, Trust};
 use windows_sys::Win32::System::Registry::{
-    RegDeleteTreeW, RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
-    RRF_SUBKEY_WOW6432KEY,
+    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
 };
 
-use crate::budgets::{judge, limits, CoreKind, Limits, Metric, Scenario, Totals, MB};
+use crate::budgets::{judge, limits, CoreKind, Limits, Metric, Scenario, Totals, LOADING_MB, MB};
 use crate::covers::Covers;
 use crate::host::{
     describe, wait_for, Host, Setup, Tab, DOWN, ENTER, FRIEND_ROW, GAME_ROW, HOME, HOST_EXE,
+    SETUP_EXE,
 };
 use crate::sample::{cross_check, is_ours, named_threads, report_name, usage, Process, Reading};
+use crate::update;
 
 const UI_CYCLES: usize = 10;
 /// Without covers in memory the scenario `lib-open` would measure an easier case than it says.
@@ -96,6 +98,8 @@ pub struct Outcome {
     pub logon: Logon,
     /// From the request for a window until it was given the library. Only `lib-open` has it.
     pub ms_to_library: Option<u32>,
+    /// How much the host grew while it loaded an update. Only `upd-after` has it.
+    pub loading_mb: Option<f64>,
     pub totals: Totals,
     pub windows: Vec<Window>,
     pub limits: Limits,
@@ -138,6 +142,8 @@ pub struct Lifetime {
     job: bool,
     /// The host announces a state and has a link for messages.
     social: bool,
+    /// There is a newer version, and the mock seems to be installed.
+    update: bool,
     mock: &'static str,
     scenarios: &'static [Scenario],
 }
@@ -148,6 +154,7 @@ impl Lifetime {
         signed_in: false,
         job: false,
         social: false,
+        update: false,
         mock: "",
         scenarios: &Scenario::SIGNED_OUT,
     };
@@ -156,6 +163,7 @@ impl Lifetime {
         signed_in: true,
         job: false,
         social: false,
+        update: false,
         mock: ",signed_in=1,apps=2000",
         scenarios: &Scenario::SIGNED_IN,
     };
@@ -164,6 +172,7 @@ impl Lifetime {
         signed_in: true,
         job: true,
         social: false,
+        update: false,
         mock: ",signed_in=1,apps=2000,job=1,size_mb=1000000",
         scenarios: &Scenario::LOADING,
     };
@@ -172,6 +181,7 @@ impl Lifetime {
         signed_in: true,
         job: true,
         social: false,
+        update: false,
         mock: ",signed_in=1,apps=2000,job=1,size_mb=2000",
         scenarios: &Scenario::LOADED,
     };
@@ -181,6 +191,7 @@ impl Lifetime {
         signed_in: true,
         job: false,
         social: true,
+        update: false,
         mock: ",signed_in=1,apps=2000,friends=300,friend_churn=5,presence=online",
         scenarios: &Scenario::FRIENDS,
     };
@@ -197,6 +208,13 @@ impl Lifetime {
         mock: ",signed_in=1,apps=2000,friends=300,friend_churn=5,presence=online,web=selftest",
         scenarios: &Scenario::WEB,
         ..Lifetime::FRIENDS
+    };
+
+    const UPDATE: Lifetime = Lifetime {
+        letter: 'h',
+        update: true,
+        scenarios: &Scenario::UPDATE,
+        ..Lifetime::SIGNED_IN
     };
 
     fn only(self, scenarios: &'static [Scenario]) -> Lifetime {
@@ -216,7 +234,9 @@ fn lifetimes(options: &Options) -> Vec<Lifetime> {
         (_, false, Some(_)) => vec![L::SIGNED_OUT.only(&[Scenario::Tray])],
         // The tray has its own such runs. This one is about the open window.
         (_, true, Some(_)) => vec![L::SIGNED_IN.only(&[Scenario::LibOpen])],
-        (CoreKind::Mock, true, None) => vec![L::SIGNED_IN, L::LOADING, L::LOADED],
+        (CoreKind::Mock, true, None) => {
+            vec![L::SIGNED_IN, L::LOADING, L::LOADED, L::UPDATE]
+        }
         (CoreKind::Mock, false, None) => vec![
             L::SIGNED_OUT,
             L::SIGNED_IN,
@@ -225,6 +245,7 @@ fn lifetimes(options: &Options) -> Vec<Lifetime> {
             L::FRIENDS,
             L::CHAT,
             L::WEB,
+            L::UPDATE,
         ],
         (CoreKind::Real, true, None) => vec![L::SIGNED_IN],
         // Signing in is the choice of the person who sits there.
@@ -259,10 +280,13 @@ pub fn run(options: &Options) -> Result<Report, String> {
             continue;
         }
         let bench = Bench::new(options.core, &lifetime, options.announced, &start);
-        let mock = match options.core {
+        let mut mock = match options.core {
             CoreKind::Mock => Some(Mock::new(&lifetime, options.mock_extra.as_deref())?),
             CoreKind::Real => None,
         };
+        if let Some(mock) = mock.as_mut().filter(|_| lifetime.update) {
+            mock.offer_update(&options.dir)?;
+        }
         let mut host = Host::start(Setup {
             dir: &options.dir,
             mock_spec: mock.as_ref().map(|mock| mock.spec.clone()),
@@ -303,6 +327,39 @@ impl Mock {
             _ => None,
         };
         Ok(Mock { id, spec, covers })
+    }
+
+    /// Makes this copy an installed one for the mock, and puts an update where it looks.
+    fn offer_update(&mut self, dir: &Path) -> Result<(), String> {
+        let dir = std::path::absolute(dir).map_err(|e| e.to_string())?;
+        if !dir.join(SETUP_EXE).is_file() {
+            return Err(format!(
+                "{SETUP_EXE} is not in the given folder, so nothing can be updated"
+            ));
+        }
+        let key = wide(&format!(
+            "Software\\fasteam-mock\\{}\\pc\\Uninstall\\{}",
+            self.id,
+            brand::ENTRY
+        ));
+        let place = wide(&dir.to_string_lossy());
+        // SAFETY: terminated strings that outlive the call. The key is below our own test key.
+        let status = unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                wide("InstallLocation").as_ptr(),
+                REG_SZ,
+                place.as_ptr().cast(),
+                size_of_val(place.as_slice()) as u32,
+            )
+        };
+        if status != 0 {
+            return Err(format!("cannot write to the registry: error {status}"));
+        }
+        let data = data_dir(&self.id).ok_or("LOCALAPPDATA is not set")?;
+        self.spec += &update::publish(&data.join("site"))?;
+        Ok(())
     }
 
     fn rows(&self) -> u32 {
@@ -351,6 +408,8 @@ pub struct Bench {
     announced: bool,
     /// Where the web program of this host keeps its files.
     web_folder: Option<PathBuf>,
+    /// Where the mock keeps its files.
+    data: Option<PathBuf>,
     /// Valve's service was not running before, so whatever it uses was caused by our core.
     count_service: bool,
 }
@@ -366,6 +425,10 @@ impl Bench {
             announced: lifetime.social || announced,
             web_folder: match core {
                 CoreKind::Mock => data_dir(&mock_id(lifetime)).map(|dir| dir.join("web")),
+                CoreKind::Real => None,
+            },
+            data: match core {
+                CoreKind::Mock => data_dir(&mock_id(lifetime)),
                 CoreKind::Real => None,
             },
             count_service: core == CoreKind::Real && !start.has_image("SteamService.exe"),
@@ -469,6 +532,7 @@ impl Bench {
         rows: u32,
     ) -> Result<Outcome, String> {
         let mut ms_to_library = None;
+        let mut loading_mb = None;
         match scenario {
             Scenario::Tray | Scenario::InTray | Scenario::DlTray => {}
             Scenario::DlOpen => {
@@ -506,6 +570,14 @@ impl Bench {
                     Err(e) => Some(Err(e)),
                 })
                 .ok_or("the download did not end in time")??;
+            }
+            Scenario::UpdAfter => {
+                // Nothing of the start may count as part of the loading.
+                std::thread::sleep(Duration::from_secs(5));
+                self.open_library(host)?;
+                let data = self.data.as_deref().ok_or("only the mock has an update")?;
+                loading_mb = Some(update::look_and_cancel(host, data)?);
+                host.close_ui()?;
             }
             Scenario::UiOpen => host.open_ui()?,
             Scenario::LibOpen => {
@@ -549,12 +621,17 @@ impl Bench {
         }
         let totals = combine(&windows);
         let limits = limits(self.core, scenario);
+        let mut failed = judge(self.core, &limits, &totals);
+        if loading_mb.is_some_and(|mb| mb > LOADING_MB) && !failed.contains(&Metric::Private) {
+            failed.push(Metric::Private);
+        }
         Ok(Outcome {
             scenario,
             logon,
             ms_to_library,
+            loading_mb,
             totals,
-            failed: judge(self.core, &limits, &totals),
+            failed,
             windows,
             limits,
         })
@@ -815,8 +892,13 @@ pub fn no_steam(dir: &Path) -> Result<(), String> {
         other => Some(other),
     });
     let state = parked.ok_or("the host did not park within 10 s")??;
-    if state.state != CoreState::Parked || state.park != ParkReason::NoInstall {
-        return Err(format!("expected no-install, got {}", describe(&state)));
+    // A PC that never had fasteam stops at the first page, before it looks for Steam.
+    let expected = [ParkReason::NoInstall, ParkReason::Welcome];
+    if state.state != CoreState::Parked || !expected.contains(&state.park) {
+        return Err(format!(
+            "expected no-install or welcome, got {}",
+            describe(&state)
+        ));
     }
     host.quit()
 }
@@ -935,12 +1017,13 @@ mod tests {
         let (out, signed_in) = ((false, false, 3), (true, false, 3));
         let (friends, chat, web) = ((true, false, 3), (true, false, 1), (true, false, 2));
         let (loading, loaded) = ((true, true, 2), (true, true, 1));
-        let all = [out, signed_in, loading, loaded, friends, chat, web];
+        let update = (true, false, 1);
+        let all = [out, signed_in, loading, loaded, friends, chat, web, update];
         assert_eq!(run(Mock, false, None), all);
-        assert_eq!(run_all(Mock, false, true, None), all[4..]);
+        assert_eq!(run_all(Mock, false, true, None), all[4..7]);
         let busy = run_all(Mock, false, true, Some(Metric::Cpu));
         assert_eq!(busy, [(true, false, 1)]);
-        assert_eq!(run(Mock, true, None), [signed_in, loading, loaded]);
+        assert_eq!(run(Mock, true, None), [signed_in, loading, loaded, update]);
         assert_eq!(run(Mock, false, Some(Metric::Cpu)), [(false, false, 1)]);
         assert_eq!(run(Mock, true, Some(Metric::Cpu)), [(true, false, 1)]);
         // The real core never signs in without being told so, and never downloads.
@@ -957,6 +1040,7 @@ mod tests {
             link,
             announced,
             web_folder: None,
+            data: None,
             count_service: false,
         };
         let judge = |b: &Bench, bits, needed, idle| b.judge_social(bits, needed, idle).err();

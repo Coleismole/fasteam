@@ -1,20 +1,25 @@
 <#
 .SYNOPSIS
-  Puts the three built programs, a readme and the licences into one zip and writes SHA256SUMS.
+  Puts the four built programs, a readme and the licences into one zip and writes SHA256SUMS.
 
 .DESCRIPTION
-  -BinDir holds fasteam.exe, fasteam-ui.exe and fasteam-web.exe. The zip name says "unsigned" unless
-  all of them carry a valid signature. Needs cargo, because the licence list comes from the locked dependency tree.
+  -BinDir holds fasteam.exe, fasteam-ui.exe, fasteam-web.exe and fasteam-setup.exe, the last one built
+  without a payload. What the zip holds is exactly the payload of the setup that users download: unpack
+  it and name the folder in FASTEAM_PAYLOAD. Needs cargo, because the licence list comes from the
+  locked dependency tree.
+  -Release is for files that will be published. It fails without a LICENSE in the repository. Without
+  -Release the zip then says that there is no licence yet.
   Prints the zip path. Any problem exits 1 and leaves no zip.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$BinDir,
-    [Parameter(Mandatory = $true)][string]$OutDir
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [switch]$Release
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$programs = 'fasteam.exe', 'fasteam-ui.exe', 'fasteam-web.exe'
+$programs = 'fasteam.exe', 'fasteam-ui.exe', 'fasteam-web.exe', 'fasteam-setup.exe'
 $sizeLimit = 25MB
 $utf8 = New-Object Text.UTF8Encoding $false
 # cargo writes UTF-8. Windows PowerShell would otherwise read it with the OEM code page.
@@ -45,15 +50,22 @@ READ THIS FIRST
 - While it runs, it stops updates that Steam starts by itself. Steam makes them when you open it.
 
 USE
-- Keep the three programs in the same folder and start fasteam.exe. Quit from the icon near the clock.
-- "fasteam.exe --quit" does the same from a command line.
-- To remove it, sign out, quit, and delete this folder and the folder "fasteam" in %LOCALAPPDATA%.
+- Installed by the setup: start fasteam from the Start menu, and remove it in the Windows settings under
+  "Installed apps". Steam and your games stay as they are.
+- Unpacked from the zip: keep all files in the same folder and start fasteam.exe. To remove it, sign
+  out, quit, and delete this folder and the folder "fasteam" in %LOCALAPPDATA%. Such a copy does not
+  replace itself by a newer version.
+- At the first start fasteam explains the risk and asks a few things. Nothing of Steam is loaded before
+  you have agreed.
+- Quit from the icon near the clock. "fasteam.exe --quit" does the same from a command line.
 
 YOUR DATA
 - The folder "fasteam" in %LOCALAPPDATA% holds your sign-in (encrypted for your Windows user, never
-  your password), three settings, cover pictures, and logs without names, ids or games. Signing out
+  your password), your settings, cover pictures, and logs without names, ids or games. Signing out
   deletes the sign-in and the covers.
-- fasteam itself asks only Valve: its sign-in service, after you ask for that, and its picture servers
+- If you choose it, fasteam asks github.com once a day for a new version. GitHub then sees your IP
+  address and the version you have. Without that choice it asks only when you click "Look now".
+- Everything else fasteam asks only Valve: its sign-in service, after you ask for that, and its picture servers
   for the covers and the friends that you scroll past. The Steam core has its own connection to Steam.
 - fasteam shows nothing about you to your friends until you choose a state in the tab Friends.
 - Steam's web pages open in a window of their own with "Microsoft Edge WebView2", a part of Windows.
@@ -193,7 +205,7 @@ function Assert-NoUserPath([string]$Path) {
 function New-ThirdPartyText {
     $target = 'x86_64-pc-windows-msvc'
     # "normal" without proc macros is what ends up inside the programs.
-    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'fasteam', '-p', 'fasteam-ui', '-p', 'fasteam-web', '--target', $target,
+    $tree = Invoke-Cargo @('tree', '--locked', '-p', 'fasteam', '-p', 'fasteam-ui', '-p', 'fasteam-web', '-p', 'fasteam-setup', '--target', $target,
         '-e', 'normal,no-proc-macro', '--prefix', 'none', '-f', '{p}|{l}')
     $lines = @($tree | ForEach-Object { $_ -replace ' \(\*\)$', '' } |
             Where-Object { $_ -and $_ -notmatch '^fasteam[a-z-]* v[^ ]+ \(' } | Sort-Object -Unique)
@@ -247,7 +259,7 @@ function New-ThirdPartyText {
     $rustTexts = @((& $addText $rust.Own), (& $addText "MIT License`n`nCopyright (c) The Rust Project Contributors`n`n$($mitText -replace "`r", '')"))
 
     $out = New-Object Collections.Generic.List[string]
-    $out.Add('Third-party software inside fasteam.exe, fasteam-ui.exe and fasteam-web.exe')
+    $out.Add('Third-party software inside fasteam.exe, fasteam-ui.exe, fasteam-web.exe and fasteam-setup.exe')
     $out.Add('')
     $out.Add('Where a licence says "OR", any one of the choices applies. The numbers name the texts below.')
     $out.Add('')
@@ -281,7 +293,6 @@ try {
     $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
 
     $sources = @(foreach ($name in $programs) { (Resolve-Path -LiteralPath (Join-Path $BinDir $name)).ProviderPath })
-    $signed = $true
     foreach ($source in $sources) {
         $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($source)
         $file = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
@@ -290,9 +301,11 @@ try {
             throw "$(Split-Path $source -Leaf): version $file / $product, expected $version.0."
         }
         Assert-NoUserPath $source
-        if ((Get-AuthenticodeSignature -LiteralPath $source).Status -ne 'Valid') { $signed = $false }
     }
-    $suffix = if ($signed) { '' } else { '-unsigned' }
+    $licence = Join-Path $root 'LICENSE'
+    $ownLicence = if (Test-Path -LiteralPath $licence -PathType Leaf) { Read-Text $licence }
+    elseif ($Release) { throw 'There is no LICENSE. Without one nobody may pass fasteam on, so there is no release.' }
+    else { 'There is no licence yet. Nobody may pass this build on.' }
 
     $out = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
     $stage = (New-Item -ItemType Directory -Path (Join-Path $out "stage-$([guid]::NewGuid().ToString('N'))")).FullName
@@ -300,16 +313,17 @@ try {
     $crlf = { param([string]$Text) $Text -replace "`r", '' -replace "`n", "`r`n" }
     [IO.File]::WriteAllText((Join-Path $stage 'README.txt'), (& $crlf ($readme.Replace('VERSION', $version) + "`n")), $utf8)
     [IO.File]::WriteAllText((Join-Path $stage 'THIRD-PARTY.txt'), (& $crlf (New-ThirdPartyText)), $utf8)
+    [IO.File]::WriteAllText((Join-Path $stage 'LICENSE.txt'), (& $crlf "$ownLicence`n"), $utf8)
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $path = Join-Path $out "fasteam-$version-x64$suffix.zip"
+    $path = Join-Path $out "fasteam-$version-x64.zip"
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     $zip = $path
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try { $names = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $archive.Dispose() }
-    $expected = @($programs + 'README.txt', 'THIRD-PARTY.txt' | Sort-Object)
+    $expected = @($programs + 'README.txt', 'THIRD-PARTY.txt', 'LICENSE.txt' | Sort-Object)
     if (($names -join '|') -ne ($expected -join '|')) { throw "Unexpected zip content: $($names -join ', ')" }
     $size = (Get-Item -LiteralPath $zip).Length
     if ($size -gt $sizeLimit) { throw "The zip has $size bytes, the limit is $sizeLimit." }

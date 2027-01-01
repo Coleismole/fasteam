@@ -837,7 +837,17 @@ fn the_result_is_shown_once() {
         let text = format!("fasteam-result 1\ncode {code}\nfrom 0.1.0\nto 9.0.0\nend\n");
         fs::write(rig.updates().join("result"), text).unwrap();
     };
+    // A file that was in use says nothing about the version, so it is offered again.
     result(1);
+    let (_host, window) = start(&rig.mock);
+    let update = wait_update(&window, UpdateState::Failed, UpdateWhy::Disk);
+    assert_eq!(update.version, [0; 3]);
+    act(&window, UpdateAct::Look);
+    let update = wait_update(&window, UpdateState::Found, UpdateWhy::None);
+    assert_eq!(update.version, NEW);
+    rig.mock.quit();
+
+    result(10);
     let (_host, window) = start(&rig.mock);
     let update = wait_update(&window, UpdateState::Failed, UpdateWhy::WentBack);
     assert_eq!(update.version, NEW);

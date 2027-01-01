@@ -260,7 +260,7 @@ try {
     Assert-Installed $version
     Assert (@(Wait-Host).Count -eq 1) 'the old one runs again'
     $result = Join-Path $data 'update\result'
-    Assert ((Test-Path -LiteralPath $result) -and [IO.File]::ReadAllText($result).Contains("`ncode 1`nfrom $version`nto $high`n")) 'and can say so'
+    Assert ((Test-Path -LiteralPath $result) -and [IO.File]::ReadAllText($result).Contains("`ncode 10`nfrom $version`nto $high`n")) 'and can say so'
     Assert ((Invoke-Lowered $lowSetup '--quiet') -eq 5) 'an older version is refused'
     Assert-Installed $version
 

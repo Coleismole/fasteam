@@ -13,7 +13,9 @@ mod link;
 #[cfg(test)]
 mod tests;
 mod text;
+mod update;
 mod view;
+mod welcome;
 
 use std::cell::{OnceCell, RefCell};
 use std::io;
@@ -23,7 +25,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 use std::thread;
 
-use fasteam_ipc::{Secret, Stage, UiMsg};
+use fasteam_ipc::{brand, Secret, Stage, UiMsg};
 use fasteam_log::{log, Os, Proc};
 use qrcode::{Color, EcLevel, QrCode};
 use slint::{
@@ -36,13 +38,15 @@ use downloads::Content;
 use friends::{Doors, People};
 use library::{Filter, Games, Show, Sort, Table};
 use link::{Event, Link};
+use update::Upkeep;
 use view::{Offer, State};
 
 slint::slint! {
     #[edition = "1.19"]
     export {
         Aim, Ask, Chat, ChatRow, Downloads, FriendItem, Friends, Game, GameRow, Job, Library, Line,
-        LineKind, Main, MainWindow, Page, Palette, RowKind, SignIn, Tab, Web
+        LineKind, Main, MainWindow, Page, Palette, RowKind, SignIn, Tab, ThisPc,
+        Updates, Web
     } from "ui/main.slint";
 }
 
@@ -93,6 +97,10 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().ok())
         .collect();
+    // The setup asks this of a new version before it closes the old one.
+    if args.as_deref().is_some_and(|args| args == ["--version"]) {
+        return ExitCode::SUCCESS;
+    }
     let Some(args) = args.and_then(|args| parse_args(args.into_iter())) else {
         return EXIT_BAD_ARGS.into();
     };
@@ -142,6 +150,10 @@ fn fetch_avatars_for(instance: Option<&str>) -> covers::Fetch {
 }
 
 fn run(instance: Option<String>) -> Result<(), PlatformError> {
+    // A test window must not end up behind the button of a real one.
+    if instance.is_none() && !fasteam_log::set_app_id(brand::APP_ID) {
+        log!(Warn, "ui.no_app_id");
+    }
     let failed = |e: io::Error| PlatformError::from(e.to_string());
     let fetch = fetch_for(instance.as_deref());
     let folder = fasteam_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
@@ -205,6 +217,7 @@ struct App {
     /// The open chat.
     lines: Rc<chat::Lines>,
     people: Rc<People>,
+    upkeep: RefCell<Upkeep>,
     doors: RefCell<Doors>,
     link: Link,
     instance: Option<String>,
@@ -228,6 +241,7 @@ impl App {
             content: RefCell::default(),
             lines: Rc::default(),
             downloads: Rc::default(),
+            upkeep: RefCell::default(),
             doors: RefCell::default(),
             link,
             instance,
@@ -236,6 +250,7 @@ impl App {
         let window = &app.window;
         window.global::<Main>().set_icon(app_icon());
         window.global::<Main>().set_version(text::VERSION.into());
+        window.global::<Main>().set_build(text::build().into());
         window
             .global::<Library>()
             .set_rows(ModelRc::from(app.games.clone()));
@@ -249,6 +264,7 @@ impl App {
         app.connect_content();
         app.connect_friends();
         app.connect_chat();
+        app.connect_updates();
         app.refresh();
         Ok(app)
     }
@@ -342,7 +358,10 @@ impl App {
             Event::Focus => return self.window.window().set_minimized(false),
 
             Event::State(snapshot) => self.state.borrow_mut().set_snapshot(snapshot),
-            Event::Denied(denial) => self.state.borrow_mut().set_denied(denial),
+            Event::Denied(denial) => {
+                self.upkeep.borrow_mut().accepted = false;
+                self.state.borrow_mut().set_denied(denial);
+            }
             Event::Auth(view) => {
                 let signed_out = view.stage == Stage::Out;
                 // A new sign-in has succeeded, perhaps in the place of a held one.
@@ -395,6 +414,8 @@ impl App {
                 code,
             } => return self.set_said(request, friend, why, code),
             Event::Show(show) => return self.show_what(show),
+            Event::Update(update) => return self.set_update(update),
+            Event::Pc(pc) => return self.set_pc(pc),
             Event::Lost => {
                 self.state.borrow_mut().set_lost();
                 self.window.global::<Main>().set_tab(Tab::Games);

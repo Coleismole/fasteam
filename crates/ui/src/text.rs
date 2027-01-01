@@ -2,11 +2,16 @@
 
 use fasteam_ipc::{
     Act, Denial, Entry, Mood, Note, Part, Presence, Relation, SayWhy, Shown, Social, SocialReach,
-    Step, Trust, WebState, WebWhy, Why, MAY_ANNOUNCE, WAY_APP_CODE, WAY_EMAIL_CODE, WAY_EMAIL_LINK,
-    WAY_PHONE,
+    Step, Trust, UpdateWhy, WebState, WebWhy, Why, MAY_ANNOUNCE, WAY_APP_CODE, WAY_EMAIL_CODE,
+    WAY_EMAIL_LINK, WAY_PHONE,
 };
 
 pub const VERSION: &str = concat!("Version ", env!("CARGO_PKG_VERSION"));
+
+pub const LOOKING: &str = "Looking for a new version...";
+pub const NOTHING_NEWER: &str = "No newer version was found.";
+pub const WHAT_IS_NEW: &str = "What is new";
+pub const DOWNLOAD_PAGE: &str = "Open the download page";
 
 pub const STARTING: &str = "Starting Steam core";
 pub const READY: &str = "Steam core running";
@@ -107,6 +112,152 @@ pub fn denied(denial: Denial) -> &'static str {
         Denial::NotNow => "That is not possible right now.",
         Denial::Busy => "A game is being uninstalled. Wait until it has finished.",
         Denial::Payment => "A payment page is open. Finish or close it first.",
+    }
+}
+
+/// What this program was made from. Only the builds of the project name both.
+pub fn build() -> String {
+    match (option_env!("FASTEAM_DATE"), option_env!("FASTEAM_BUILD")) {
+        (Some(date), Some(commit)) => built(date, commit),
+        _ => "Built on a PC of a developer".to_owned(),
+    }
+}
+
+fn built(date: &str, commit: &str) -> String {
+    let commit: String = commit.chars().take(12).collect();
+    match date.as_bytes().try_into().ok().and_then(long_date) {
+        Some(date) => format!("Of {date}, commit {commit}"),
+        None => format!("Commit {commit}"),
+    }
+}
+
+/// "1 February 2027" for `2027-02-01`.
+fn long_date(date: &[u8; 10]) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let number = |from: usize, to: usize| -> Option<usize> {
+        std::str::from_utf8(&date[from..to]).ok()?.parse().ok()
+    };
+    let month = MONTHS.get(number(5, 7)?.checked_sub(1)?)?;
+    let day = number(8, 10).filter(|day| *day > 0)?;
+    Some(format!("{day} {month} {}", number(0, 4)?))
+}
+
+pub fn release(version: [u16; 3]) -> String {
+    let [major, minor, patch] = version;
+    format!("{major}.{minor}.{patch}")
+}
+
+pub fn found(version: &str, date: &[u8; 10]) -> String {
+    match long_date(date) {
+        Some(date) => format!("Version {version} of {date} is available."),
+        None => format!("Version {version} is available."),
+    }
+}
+
+pub fn loading(version: &str) -> String {
+    format!("Loading version {version} of fasteam from GitHub.")
+}
+
+pub fn restarting(version: &str) -> String {
+    format!("fasteam closes now and starts again as version {version}.")
+}
+
+pub fn not_updated(version: &str) -> String {
+    format!("Version {version} was not installed.")
+}
+
+pub fn ask_update(size: u32, web_open: bool) -> String {
+    let web = if web_open {
+        " The web window closes."
+    } else {
+        ""
+    };
+    format!(
+        "fasteam loads {} MB from GitHub, closes, and starts again. A running download stops, and \
+         the list of downloads is lost.{web}",
+        size.div_ceil(1_000_000)
+    )
+}
+
+/// Why an update was not found, not installed or not begun. `version` is the new one.
+pub fn update_why(why: UpdateWhy, version: &str) -> String {
+    match why {
+        UpdateWhy::None => "",
+        UpdateWhy::Net => {
+            "GitHub could not be reached, or the connection broke off. Check your internet \
+             connection, then try again."
+        }
+        UpdateWhy::NoText => {
+            "GitHub has no news about versions that this version of fasteam understands. The page \
+             of the project shows whether there is a new one."
+        }
+        UpdateWhy::Signature => {
+            "The new version is not signed by us. It was not installed. Please do not install it by \
+             hand either, and look at the project page."
+        }
+        UpdateWhy::Key => {
+            "The new version is signed with a key that this version does not know. It was not \
+             installed. The project page says whether the key was changed."
+        }
+        UpdateWhy::Size => "The file on GitHub does not have the size that was signed.",
+        UpdateWhy::Disk => {
+            "A file could not be written or replaced. Check the free disk space and close other \
+             programs, then try again."
+        }
+        UpdateWhy::Blocked => {
+            "Windows did not let it run. Smart App Control, a virus scanner or a rule of your \
+             company can be the reason."
+        }
+        UpdateWhy::NotClosed => {
+            "fasteam could not be closed for it. A game, a payment or a removal may still be \
+             running."
+        }
+        UpdateWhy::GameRuns => "A game is running. Close it first, then try again.",
+        UpdateWhy::Busy => {
+            "A sign-in, a change to a game or another setup has to finish first. Then try again."
+        }
+        UpdateWhy::Payment => "A payment page is open. Finish or close it first, then try again.",
+        UpdateWhy::WentBack => {
+            return format!(
+                "Version {version} did not start on this PC. Version {} was put back.",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+        UpdateWhy::NotInstalled => {
+            "This copy was not installed by the setup, so it cannot replace itself."
+        }
+        UpdateWhy::Rights => {
+            "fasteam runs as administrator. Start it normally to update it."
+        }
+        UpdateWhy::CoreStuck => {
+            "The Steam core does not answer. Quit fasteam and start it again, then try once more."
+        }
+    }
+    .to_owned()
+}
+
+/// Both in Unix time. A last look in the future comes from a clock that was changed.
+pub fn last_look(last: u64, now: u64) -> String {
+    let hours = now.saturating_sub(last) / 3600;
+    match (last, hours) {
+        (0, _) => "fasteam has never looked for a new version.".to_owned(),
+        (_, 0) => "Last look: less than an hour ago".to_owned(),
+        (_, 1) => "Last look: 1 hour ago".to_owned(),
+        (_, 2..48) => format!("Last look: {hours} hours ago"),
+        _ => format!("Last look: {} days ago", hours / 24),
     }
 }
 
@@ -507,6 +658,52 @@ pub fn ask_stop(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_reason_about_an_update_has_its_own_text() {
+        let whys = (0..=u8::MAX).filter_map(UpdateWhy::from_u8);
+        let mut texts: Vec<_> = whys.map(|why| update_why(why, "9.8.7")).collect();
+        assert_eq!(texts.remove(0), "");
+        assert!(texts.iter().all(|text| text.ends_with('.')));
+        assert!(texts.iter().any(|text| text.contains("Version 9.8.7 did")));
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), 15);
+    }
+
+    #[test]
+    fn versions_and_dates() {
+        assert_eq!(
+            found("0.6.0", b"2027-02-01"),
+            "Version 0.6.0 of 1 February 2027 is available."
+        );
+        for date in [&[0; 10], b"2027-00-01", b"2027-13-01", b"2027-01-00"] {
+            assert_eq!(found("0.6.0", date), "Version 0.6.0 is available.");
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            built("2027-12-31", commit),
+            "Of 31 December 2027, commit 0123456789ab"
+        );
+        assert_eq!(built("", commit), "Commit 0123456789ab");
+        assert!(ask_update(12_000_001, false).starts_with("fasteam loads 13 MB from GitHub"));
+        assert!(ask_update(1, true).ends_with("The web window closes."));
+    }
+
+    #[test]
+    fn the_last_look() {
+        const HOUR: u64 = 3600;
+        for (last, want) in [
+            (0, "fasteam has never looked for a new version."),
+            (100 * HOUR, "Last look: less than an hour ago"),
+            (101 * HOUR, "Last look: less than an hour ago"),
+            (99 * HOUR, "Last look: 1 hour ago"),
+            (53 * HOUR, "Last look: 47 hours ago"),
+            (52 * HOUR, "Last look: 2 days ago"),
+        ] {
+            assert_eq!(last_look(last, 100 * HOUR), want);
+        }
+    }
 
     #[test]
     fn every_reason_has_its_own_text() {

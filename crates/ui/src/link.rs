@@ -7,8 +7,8 @@ use std::os::windows::io::AsHandle;
 
 use fasteam_ipc::{
     friend_rows, read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg,
-    LibGap, Line, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Why, BUILD_ID, PROTO,
-    ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
+    LibGap, Line, Pc, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Update, Why, BUILD_ID,
+    PROTO, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
 };
 use fasteam_log::{log, Code};
 
@@ -63,6 +63,8 @@ pub enum Event {
         code: i32,
     },
     Show(Show),
+    Update(Update),
+    Pc(Pc),
     Denied(Denial),
     Focus,
     Bye,
@@ -264,7 +266,8 @@ fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
             code,
         },
         HostMsg::Show(show) => Event::Show(show),
-        HostMsg::Update(_) | HostMsg::Pc(_) => return Some(Taken::Part),
+        HostMsg::Update(update) => Event::Update(update),
+        HostMsg::Pc(pc) => Event::Pc(pc),
     }))
 }
 
@@ -327,6 +330,8 @@ mod tests {
                 Event::RowState { flags, .. } => format!("row {flags}"),
                 Event::Done { request, why, .. } => format!("done {request} {}", why.code()),
                 Event::Social(_) => "social".to_owned(),
+                Event::Update(_) => "update".to_owned(),
+                Event::Pc(_) => "pc".to_owned(),
                 Event::Friends(None) => "no friends list".to_owned(),
                 Event::Friends(Some(friends)) => format!("friends {}", friends.len()),
                 Event::Friend(_) => "friend".to_owned(),

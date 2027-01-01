@@ -1,5 +1,5 @@
 import { Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
-import { Aim, FriendItem, Friends, Web } from "state.slint";
+import { Aim, FriendItem, Friends, Main, Tab, Web } from "state.slint";
 import { AimedButton, Body, Heading, Hint, PickBox } from "parts.slint";
 
 export component Portrait inherits Rectangle {
@@ -355,14 +355,10 @@ component SidePanel inherits ScrollView {
 
         if Friends.reach != "": Body { text: Friends.reach; font-weight: 600; }
         Text { text: "Notices"; font-weight: 600; }
-        PickBox {
-            title: "Notices";
-            choices: ["Off", "Without a name", "With the name of the friend"];
-            current: Friends.notices;
-            chosen(index) => { Friends.choose-notices(index); }
-        }
-        if Friends.notices == 2: Hint {
-            text: "Windows may keep the name in its notification list and show it on the lock screen.";
+        AimedButton {
+            text: "Choose in Settings";
+            accessible-description: "Notices";
+            chosen => { Main.tab = Tab.settings; }
         }
         Text { text: "Group chats and voice"; font-weight: 600; }
         AimedButton {

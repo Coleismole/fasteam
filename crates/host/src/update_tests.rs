@@ -152,13 +152,15 @@ fn a_look_is_due_once_a_day() {
 #[test]
 fn the_result_of_the_setup() {
     let text = |code: &str| format!("fasteam-result 1\ncode {code}\nfrom 0.5.0\nto 0.6.0\nend\n");
-    let outcome = |good| Outcome {
+    let outcome = |good, not_started| Outcome {
         good,
+        not_started,
         from: Version(0, 5, 0),
         to: Version(0, 6, 0),
     };
-    assert_eq!(parse_outcome(&text("0")), Some(outcome(true)));
-    assert_eq!(parse_outcome(&text("1")), Some(outcome(false)));
+    assert_eq!(parse_outcome(&text("0")), Some(outcome(true, false)));
+    assert_eq!(parse_outcome(&text("1")), Some(outcome(false, false)));
+    assert_eq!(parse_outcome(&text("10")), Some(outcome(false, true)));
     let first = text("0").replace("0.5.0", "-");
     assert_eq!(parse_outcome(&first).map(|o| o.from), Some(NONE));
     for bad in [

@@ -52,6 +52,10 @@ $steamHost = '(?i)\b(steam(powered|community|content|static|usercontent|games|cd
 # Only these make an address of Steam. Everything else asks them for a page or a site. The test
 # programs of Phase 0 are not part of the product.
 $mayNameHosts = '^crates/(net|web)/src/|^spike/'
+# Names that end up on the PCs of users have one place in the code: brand.rs. The product name alone
+# stands in many texts and folders, so only what is unmistakable is looked for.
+$brand = 'crates/ipc/src/brand.rs', 'crates/net/src/updates.rs' # the second one in a test of addresses
+$brandNames = 'https://github\.com/|Coleismole\.Fasteam'
 foreach ($file in $files) {
     $name = ($file -split '/')[-1]
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
@@ -75,6 +79,7 @@ foreach ($file in $files) {
     if ($text -match 'BEGIN [A-Z ]*PRIVATE KEY-----') { $problems.Add("${file}: private key") }
     if ($file -match '\.slint$|(^|/)text\.rs$' -and $text -match $labelPattern) { $problems.Add("${file}: a label that offers $($Matches[0])") }
     if ($file -match $scriptPattern -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
+    if ($file -match '\.(rs|slint)$' -and $brand -notcontains $file -and $text -match $brandNames) { $problems.Add("${file}: names $($Matches[0]), which belongs in brand.rs") }
     if ($file -match '^crates/setup/' -and $text -match '(?i)Software\\{1,2}Valve') { $problems.Add("${file}: names a registry key of Steam") }
     if ($file -match '\.rs$' -and $file -notmatch $mayNameHosts -and $text -match $steamHost) { $problems.Add("${file}: names a Steam host") }
 }

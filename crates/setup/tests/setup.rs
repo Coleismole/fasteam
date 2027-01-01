@@ -529,6 +529,9 @@ fn bad_new_version() {
             assert!(pc.trace().is_empty(), "the old one was not even asked");
         } else {
             assert_eq!(pc.trace().last().unwrap(), "0.5.0 --tray");
+            // Not the code of a file that could not be replaced: the host does not offer it again.
+            let result = fs::read_to_string(pc.data().join(r"update\result")).unwrap();
+            assert!(result.contains("\ncode 10\n"), "{result}");
         }
     }
     assert_eq!(pc.install(NEW, &[]), 0);

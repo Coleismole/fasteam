@@ -59,6 +59,10 @@ pub fn lock(place: &Place) -> Result<Lock, End> {
     }
 }
 
+/// In the result for the host, and no exit code: the new version was tried and did not start. The
+/// host does not offer it again. After any other failure it does.
+const NOT_STARTED: u8 = 10;
+
 /// Does nothing unless the folder is empty.
 pub fn leave(place: &Place) {
     let _ = files::remove_empty(&place.programs);
@@ -325,10 +329,10 @@ fn forward(
     })();
     if let Err(e) = moved {
         failed(e);
-        return Err(back(job, journal, was, Some(held)));
+        return Err(back(job, journal, was, Some(held), End::Failed.code()));
     }
     reach("trying");
-    write_result(place, &journal, End::Done);
+    write_result(place, &journal, End::Done.code());
     let args = host::arguments(place, job.then, was.as_ref()).filter(|_| job.may_start);
     let good = match args {
         Some(args) => {
@@ -342,7 +346,7 @@ fn forward(
         }
     };
     if !good {
-        return Err(back(job, journal, was, None));
+        return Err(back(job, journal, was, None, NOT_STARTED));
     }
     reach("answered");
     if !first {
@@ -362,8 +366,8 @@ fn forward(
     Ok(())
 }
 
-/// Puts the old version back and starts it.
-fn back(job: &Job, mut journal: Journal, was: Option<Was>, held: Option<Held>) -> End {
+/// Puts the old version back and starts it. `result` is for the host.
+fn back(job: &Job, mut journal: Journal, was: Option<Was>, held: Option<Held>, result: u8) -> End {
     let place = job.place;
     log!(Warn, "setup.back");
     let first = is_first(&journal);
@@ -399,7 +403,7 @@ fn back(job: &Job, mut journal: Journal, was: Option<Was>, held: Option<Held>) -
         // An interrupted setup may have written the new version there.
         let _ = shell::write_entry(place, from, installed_size(place));
     }
-    write_result(place, &journal, End::Failed);
+    write_result(place, &journal, result);
     if let Err(e) = files::remove(&place.journal()) {
         failed(e);
         return End::Failed;
@@ -476,7 +480,8 @@ pub fn recover(job: &Job) -> Result<(), End> {
         }
         Plan::Back(_) => {
             log!(Info, "setup.recover", way = Code("back"));
-            Err(back(job, journal, was, Some(held)))
+            // The journal does not say why. If the version is offered again, it is tried again.
+            Err(back(job, journal, was, Some(held), End::Failed.code()))
         }
         Plan::Neither => {
             log!(Error, "setup.recover", way = Code("none"));
@@ -511,14 +516,14 @@ fn installed_size(place: &Place) -> u64 {
 }
 
 /// For the host, which shows it once. A first install has nothing to tell.
-fn write_result(place: &Place, journal: &Journal, end: End) {
+fn write_result(place: &Place, journal: &Journal, code: u8) {
     let Some(from) = journal.from else {
         return;
     };
     if !files::no_links(&[&place.data, &place.updates()]) {
         return;
     }
-    let (code, to) = (end.code(), journal.to);
+    let to = journal.to;
     let text = format!("fasteam-result 1\ncode {code}\nfrom {from}\nto {to}\nend\n");
     let written = std::fs::create_dir_all(place.updates())
         .and_then(|()| files::write_text(&place.result_draft(), &place.result(), &text));

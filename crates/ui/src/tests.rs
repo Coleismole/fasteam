@@ -5,6 +5,7 @@
 
 mod downloads;
 mod friends;
+mod updates;
 
 use std::cell::Cell;
 use std::fs;
@@ -295,14 +296,23 @@ impl Test {
             use AccessibleRole::*;
             let checked = matches!(
                 role,
-                Some(Button | Tab | TextInput | Checkbox | Combobox | Text)
+                Some(Button | Tab | TextInput | Checkbox | Combobox | RadioButton | Text)
             );
             if checked {
                 let (at, size) = (element.absolute_position(), element.size());
                 // These pages scroll.
-                let scrolls = ["game-", "downloads-", "friends-", "chat-", "store-"]
-                    .iter()
-                    .any(|page| name.starts_with(page));
+                let scrolls = [
+                    "game-",
+                    "downloads-",
+                    "friends-",
+                    "chat-",
+                    "store-",
+                    "welcome-",
+                    "settings",
+                    "about",
+                ]
+                .iter()
+                .any(|page| name.starts_with(page));
                 let inside = at.x >= 0.0
                     && at.x + size.width <= bounds.0
                     && (scrolls || (at.y >= 0.0 && at.y + size.height <= bounds.1));
@@ -406,6 +416,9 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
     let covers = test.folder.0.join("covers");
     let shots = std::env::var_os("FASTEAM_SHOTS").map(|dir| Path::new(&dir).join("covers"));
     vec![
+        ("welcome-top", Box::new(updates::welcome)),
+        ("welcome-no-steam", Box::new(updates::welcome_no_steam)),
+        ("welcome-end", Box::new(updates::welcome_end)),
         (
             "starting",
             Box::new(|t| t.event(Event::State(Snapshot::START))),
@@ -614,6 +627,18 @@ fn views(test: &Test) -> Vec<(&'static str, Steps)> {
         ("downloads-signed-out", Box::new(|t| t.control("3"))),
         ("friends-signed-out", Box::new(|t| t.control("2"))),
         ("about", Box::new(|t| t.control("6"))),
+        ("settings", Box::new(updates::settings)),
+        ("settings-found", Box::new(updates::found)),
+        ("settings-ask", Box::new(updates::ask)),
+        ("settings-not-installed", Box::new(updates::not_installed)),
+        ("settings-loading", Box::new(updates::loading)),
+        ("settings-not-closed", Box::new(updates::not_closed)),
+        ("settings-not-signed", Box::new(updates::not_signed)),
+        ("about-look", Box::new(updates::about)),
+        ("about-result", Box::new(updates::about_result)),
+        ("announce", Box::new(updates::announce)),
+        ("announce-later", Box::new(updates::announce_later)),
+        ("tabs-again", Box::new(updates::end)),
         ("lost", Box::new(|t| t.event(Event::Lost))),
     ]
 }
@@ -1029,6 +1054,7 @@ fn shortcuts_and_tabs() {
     let test = Test::new("tabs");
     test.event(Event::State(Snapshot::START));
     for (key, tab) in [
+        ("7", Tab::Settings),
         ("6", Tab::About),
         ("5", Tab::Account),
         ("4", Tab::Store),
@@ -1229,7 +1255,15 @@ fn roles_and_labels() {
     let test = Test::new("roles");
     test.ready(Logon::Out);
     test.stage(Stage::Out);
-    let tabs = ["Games", "Friends", "Downloads", "Store", "Account", "About"];
+    let tabs = [
+        "Games",
+        "Friends",
+        "Downloads",
+        "Store",
+        "Account",
+        "About",
+        "Settings",
+    ];
     assert_eq!(test.labels(AccessibleRole::Tab), tabs);
     let fields = ["Account name", "Password"];
     assert_eq!(test.labels(AccessibleRole::TextInput), fields);
@@ -1251,7 +1285,7 @@ fn roles_and_labels() {
     }
 
     // Nothing that can be used is without a name.
-    for tab in ["1", "2", "3", "4", "5", "6"] {
+    for tab in ["1", "2", "3", "4", "5", "6", "7"] {
         test.control(tab);
         for element in test.all() {
             let named = matches!(
@@ -1262,6 +1296,7 @@ fn roles_and_labels() {
                         | AccessibleRole::Combobox
                         | AccessibleRole::Image
                         | AccessibleRole::List
+                        | AccessibleRole::RadioButton
                         | AccessibleRole::Tab
                         | AccessibleRole::TextInput
                 )

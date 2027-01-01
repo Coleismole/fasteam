@@ -294,6 +294,14 @@ fn greeting() {
 
 /// Without `--link` nothing starts, whatever else is asked for.
 #[test]
+fn the_version_ends_at_once() {
+    let status = Command::new(env!("CARGO_BIN_EXE_fasteam-web"))
+        .arg("--version")
+        .status();
+    assert!(status.unwrap().success());
+}
+
+#[test]
 fn wrong_arguments() {
     for args in [
         &[][..],

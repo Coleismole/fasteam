@@ -945,16 +945,6 @@ fn a_state_changes_only_by_a_choice() {
     });
     assert_eq!(own().accessible_value().as_deref(), Some("Invisible"));
     assert!(test.has_text("Invisible. fasteam shows you as offline."));
-
-    let notices = test.find(AccessibleRole::Combobox, "Notices").unwrap();
-    assert_eq!(
-        notices.accessible_value().as_deref(),
-        Some("Without a name")
-    );
-    test.click(&notices);
-    (0..3).for_each(|_| test.press(Key::DownArrow));
-    test.press(Key::Return);
-    assert!(test.sent() == [UiMsg::Own(Own::Notices(Notify::Name))]);
 }
 
 #[test]
@@ -973,10 +963,7 @@ fn shut_gates_offer_neither_a_choice_nor_a_field() {
     chat.invoke_enter(false, false);
     assert!(test.texts().is_empty());
     test.press(Key::Escape);
-    assert!(
-        test.with_role(AccessibleRole::Combobox).len() == 1,
-        "notices"
-    );
+    assert!(test.with_role(AccessibleRole::Combobox).is_empty());
     for label in ["Online", "Invisible", "Offline"] {
         assert!(test.find(AccessibleRole::Button, label).is_none());
     }
@@ -1297,7 +1284,7 @@ fn send_waits_for_the_end_of_a_word() {
 
 impl Test {
     /// Key by key to a button, and a key on it.
-    fn press_after(&self, step: Key, count: usize, key: Key) {
+    pub fn press_after(&self, step: Key, count: usize, key: Key) {
         (0..count).for_each(|_| self.press(step));
         self.press(key);
     }

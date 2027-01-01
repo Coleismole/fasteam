@@ -111,6 +111,14 @@ impl Drop for Window {
 }
 
 #[test]
+fn the_version_ends_at_once() {
+    let version = Command::new(env!("CARGO_BIN_EXE_fasteam-ui"))
+        .arg("--version")
+        .status();
+    assert!(version.unwrap().success());
+}
+
+#[test]
 fn another_build_ends_the_window() {
     let mut window = Window::start("build", BUILD_ID ^ 1);
     assert_eq!(window.exit_code(), Some(4));
