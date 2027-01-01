@@ -1,21 +1,10 @@
 name: release
 
-# Not in use yet. It can only be started by hand, no push and no tag does it, and it stops at the job
-# "build".
-#
-# To switch it on, once there is a LICENSE and the owner wants releases:
-# 1. Replace workflow_dispatch by
-#      push:
-#        tags: ['v*']
-# 2. The job "build" becomes
-#      needs: tag
-#      uses: ./.github/workflows/ci.yml
-#      with:
-#        release: true
-#    ci.yml is ready for it: with this input it uses no cache and fails without a LICENSE. It also runs
-#    the install test. Its artifact vapour-<commit> holds the files named below and bench-mock.json.
+# A tag v<version> builds and tests everything again, without any cache, and makes a draft of a release.
+# The owner looks at it and publishes it. Nothing here does that.
 on:
-  workflow_dispatch:
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -48,10 +37,9 @@ jobs:
   # check, attended, release and install.
   build:
     needs: tag
-    runs-on: windows-2025
-    timeout-minutes: 5
-    steps:
-      - run: throw 'Not switched on yet. See the top of release.yml.'
+    uses: ./.github/workflows/ci.yml
+    with:
+      release: true
 
   # The only job that may write. So it checks nothing out and runs nothing that was built. It makes a
   # draft and does not publish it. Its token could do that, so what protects installed copies is the
@@ -88,7 +76,21 @@ jobs:
       - name: Draft
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            An unofficial, lightweight desktop client for Steam on Windows. **Early test version.**
+
+            **Read this before you install it**
+            - vapour is not made, checked or approved by Valve. Using it may break the Steam Subscriber Agreement, and Valve can restrict or close accounts for that. **You could lose access to your games.**
+            - Quit vapour before you play. It cannot start games, and cloud saves have not been tested with it.
+            - Windows will warn you, because the setup is not signed with a certificate. Compare its SHA-256 with `SHA256SUMS` first.
+            - This version does not look for updates.
+
+            **What it does:** sign-in by QR code, library, install, update, verify and uninstall of games, friends list, reading chats, and Steam's web pages in a window of their own. Writing to friends and showing them that you are online are switched off.
+
+            You need 64-bit Windows 10 or 11 and an installed Steam. `vapour-<version>-setup.exe` is the usual way. More in the [README](https://github.com/Coleismole/vapour#readme).
         run: |
+          $notes = "$env:RUNNER_TEMP\notes.md"
+          [IO.File]::WriteAllText($notes, $env:NOTES)
           $files = @(Get-ChildItem -LiteralPath $env:FILES -File | ForEach-Object { $_.FullName })
-          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title $env:GITHUB_REF_NAME --notes 'Not signed yet. Do not publish without update.txt.sig.'
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "vapour $env:GITHUB_REF_NAME" --notes-file $notes
           exit $LASTEXITCODE
