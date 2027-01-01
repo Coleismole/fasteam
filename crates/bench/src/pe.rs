@@ -9,15 +9,15 @@ const NX_COMPAT: u16 = 0x100;
 const SYSTEM32_ONLY: u16 = 0x800;
 
 /// Memory tricks, and Valve's methods that no part of fasteam may ever look up. The methods are the
-/// lists "Never resolved" of the specs: section 6.2 (Phase 2), 4.1 (Phase 3) and 5.1 (Phase 4).
-const FORBIDDEN: [&str; 73] = [
+/// lists "Never resolved" of the specs: section 6.2 (Phase 2), 4.1 (Phase 3), 5.1 (Phase 4) and 10
+/// (Phase 5).
+const FORBIDDEN: [&str; 78] = [
     "EmptyWorkingSet",
     "SetProcessWorkingSetSize",
     // Only used by the `attended` build, so this also keeps that one out of the package.
     "BHasCachedCredentials",
     // The same for the window, which writes this to its log.
     "ui.attended",
-    "LaunchApp",
     "GetAppStateInfo",
     "RequestAppInfoUpdate",
     "SetLoginInformation",
@@ -33,8 +33,6 @@ const FORBIDDEN: [&str; 73] = [
     "ForceInstallDirOverride",
     "SetDebugInstallDir",
     "MarkContentCorrupt",
-    "RunInstallScript",
-    "ShutdownApp",
     "BuildBackup",
     "BuildInstaller",
     "RestoreAppFromBackup",
@@ -86,12 +84,20 @@ const FORBIDDEN: [&str; 73] = [
     "RequestWebAuthToken",
     "GetCurrentWebAuthToken",
     "SetClientCommandLine",
+    "SetAchievement",
+    "ClearAchievement",
+    "StoreStats",
+    "ResetAllStats",
+    "IndicateAchievementProgress",
+    "UploadLeaderboardScore",
+    "CheckBetaPassword",
+    "SetAccountNameForCachedCredentialLogin",
 ];
 
-/// Valve's methods for downloads, friends and chat: table 4.1 of the Phase 3 spec and 5.1 of
-/// Phase 4. Only the host has the core. `SendMessage` is missing, because functions of Windows begin
+/// Valve's methods for downloads, friends, chat and games: table 4.1 of the Phase 3 spec, 5.1 of
+/// Phase 4, 4.1 and 10 of Phase 5. Only the host has the core. `SendMessage` is missing, because functions of Windows begin
 /// like that, too. The connection that it needs is here.
-const HOST_ONLY: [&str; 32] = [
+const HOST_ONLY: [&str; 48] = [
     "SetDownloadingEnabled",
     "GetDownloadingAppID",
     "InstallApp",
@@ -124,6 +130,22 @@ const HOST_ONLY: [&str; 32] = [
     "ReleaseMethod",
     "SendNotification",
     "FriendMessages.",
+    "LaunchApp",
+    "ShutdownApp",
+    "RunInstallScript",
+    "IsInstallScriptRunning",
+    "RequestCustomBinaries",
+    "BUpdateAppOwnershipTicket",
+    "BIsOtherSessionPlaying",
+    "GetAvailableLaunchOptions",
+    "SynchronizeApp",
+    "GetRemoteStorageSyncState",
+    "GetLastKnownSyncState",
+    "IsAppSyncInProgress",
+    "GetConflictingFileTimestamps",
+    "GetAchievementDisplayAttribute",
+    "BGetDLCDataByIndex",
+    "IsAppDlcInstalled",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

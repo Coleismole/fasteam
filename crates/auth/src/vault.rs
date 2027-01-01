@@ -42,6 +42,8 @@ pub enum Risk {
     Content = 4,
     /// Friends, chat and the connection for both.
     Social = 5,
+    /// Starting a game, and its saves.
+    Play = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +145,7 @@ impl Vault {
             Ok(data) if data == [Risk::SignOut as u8] => Risk::SignOut,
             Ok(data) if data == [Risk::Content as u8] => Risk::Content,
             Ok(data) if data == [Risk::Social as u8] => Risk::Social,
+            Ok(data) if data == [Risk::Play as u8] => Risk::Play,
             // Also for a file that makes no sense: something was interrupted, and one more click
             // to sign in is better than a crash at every start.
             _ => Risk::SignIn,
@@ -502,6 +505,7 @@ mod tests {
             Risk::SignOut,
             Risk::Content,
             Risk::Social,
+            Risk::Play,
         ] {
             vault.set_risk(risk);
             assert_eq!(vault.take_risk(), Some(risk));
@@ -510,7 +514,7 @@ mod tests {
             vault.clear_risk();
             assert_eq!(vault.take_risk(), None);
         }
-        for odd in [&b""[..], b"\x06", b"\x09", b"\x02\x02", b"\x05\x05"] {
+        for odd in [&b""[..], b"\x07", b"\x09", b"\x02\x02", b"\x05\x05"] {
             write(&vault, RISK_FILE, odd);
             assert_eq!(vault.take_risk(), Some(Risk::SignIn));
         }

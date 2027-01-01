@@ -105,6 +105,13 @@ pub fn play(instance: &str) {
                         _ => WebState::Open,
                     }));
                 }
+                ToWeb::Licence(page) => {
+                    seen.push_str(&format!("licence:{}:{} ", page.app, page.id));
+                    send(&state(WebState::Open));
+                    if !has("no-licence") {
+                        send(&FromWeb::Licence(page.app));
+                    }
+                }
                 ToWeb::Focus => seen.push_str("focus "),
                 ToWeb::Bye => break,
             }

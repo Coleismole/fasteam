@@ -66,7 +66,7 @@ pub use play::{
     Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, PlayFacts, Prepare,
     Ready, Saved,
 };
-pub use play_rules::{Cloud, LaunchOption, PlayReach, PlayWhy, RunStep};
+pub use play_rules::LaunchOption;
 #[cfg(feature = "attended")]
 pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
 #[cfg(feature = "attended")]
@@ -80,6 +80,8 @@ pub use stock::ProcessWatch;
 /// shows nothing of section 10 of docs/phase5/SPEC.md, and every licence counts as not accepted.
 const PROVEN_READ: bool = false;
 
+// There is one of it in a process.
+#[allow(clippy::large_enum_variant)]
 pub enum Mode {
     Real,
     Mock(MockSpec),

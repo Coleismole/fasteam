@@ -39,7 +39,7 @@ $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPa
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
 # What fasteam keeps on the PC of its user, and what the window may never offer.
-$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state'
+$privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state', 'play.bin', 'play.tmp', 'play.bad'
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
 # They tell which games somebody has. The made-up ones for the tests of the core may stay, and the

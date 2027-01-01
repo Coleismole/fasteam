@@ -746,12 +746,15 @@ fn make(folder: &Path, files: &[&str]) {
     }
 }
 
-const DATA: [&str; 16] = [
+const DATA: [&str; 19] = [
     "session.bin",
     "session.tmp",
     "risk.bin",
     "settings.bin",
     "update.bin",
+    "play.bin",
+    "play.tmp",
+    "play.bad",
     r"covers\0123456789abcdef.jpg",
     r"covers\0123456789abcdef.404",
     r"covers.old\0123456789abcdef.part",

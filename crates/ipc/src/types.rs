@@ -1,8 +1,8 @@
 use std::fmt;
 
 use crate::{
-    Act, AppInfo, Downloads, Folder, Line, Link, Look, Own, Page, Pc, SayWhy, Secret, Show, Social,
-    Update, UpdateAct, UpdateChoice, Watch, Why,
+    Act, AppInfo, Downloads, Folder, Line, Link, Look, Own, Page, Pc, PlayMsg, PlayOrder, SayWhy,
+    Secret, Show, Social, Update, UpdateAct, UpdateChoice, Watch, Why,
 };
 
 /// A byte-sized enum with a fixed log code per variant.
@@ -79,6 +79,8 @@ wire_enum!(
         Busy = 2 => "busy",
         // A payment page is open.
         Payment = 3 => "payment",
+        // A save is on its way to the cloud, or a start is being stopped.
+        Saving = 4 => "saving",
     }
 );
 
@@ -325,6 +327,7 @@ pub enum HostMsg {
     /// This and `Pc` are complete pictures.
     Update(Update),
     Pc(Pc),
+    Play(PlayMsg),
 }
 
 /// Window to host.
@@ -397,6 +400,7 @@ pub enum UiMsg {
     /// Looks for Steam again. The answer is a `Pc`.
     FindSteam,
     Open(Link),
+    Play(PlayOrder),
 }
 
 /// The variant name only: messages carry sign-in data, the list of games and private
@@ -428,6 +432,7 @@ impl fmt::Debug for HostMsg {
             HostMsg::Show(_) => "Show",
             HostMsg::Update(_) => "Update",
             HostMsg::Pc(_) => "Pc",
+            HostMsg::Play(msg) => return msg.fmt(f),
         })
     }
 }
@@ -460,6 +465,7 @@ impl fmt::Debug for UiMsg {
             UiMsg::Accept { .. } => "Accept",
             UiMsg::FindSteam => "FindSteam",
             UiMsg::Open(_) => "Open",
+            UiMsg::Play(order) => return order.fmt(f),
         })
     }
 }

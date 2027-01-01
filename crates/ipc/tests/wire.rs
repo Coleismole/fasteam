@@ -162,6 +162,8 @@ fn social_messages() -> Vec<HostMsg> {
         HostMsg::Show(Show::Friends),
         HostMsg::Show(Show::Chat(10)),
         HostMsg::Show(Show::Game(u32::MAX)),
+        HostMsg::Show(Show::Downloads),
+        HostMsg::Show(Show::Games),
     ]
 }
 
@@ -1046,10 +1048,10 @@ fn unknown_kinds_and_the_wrong_direction_are_rejected() {
         for len in [0, 1, 4, 5, 7, 8, 10, 11, 12, 13, 17, 20, 24] {
             let mut frame = vec![len, 0, kind, 0];
             frame.resize(4 + usize::from(len), 0);
-            if !(0x01..=0x16).contains(&kind) && ![0x21, 0x22].contains(&kind) {
+            if !(0x01..=0x22).contains(&kind) {
                 assert!(host_rejects(&frame), "host kind {kind:#x}");
             }
-            if !(0x81..=0x92).contains(&kind) && !(0x99..=0x9E).contains(&kind) {
+            if !(0x81..=0x9E).contains(&kind) {
                 assert!(ui_rejects(&frame), "ui kind {kind:#x}");
             }
         }
@@ -1080,7 +1082,7 @@ fn bad_enum_values_and_bools_are_rejected() {
         (&state, 8, 3),
         (&state, 9, 4),
         (&hello, 14, 2),
-        (&denied, 4, 4),
+        (&denied, 4, 5),
         (&bye, 4, 3),
         (&auth, 8, 9),   // stage
         (&auth, 9, 22),  // note
@@ -1094,11 +1096,11 @@ fn bad_enum_values_and_bools_are_rejected() {
         (&downloads, 6, 2),  // held
         (&downloads, 21, 5), // step
         (&downloads, 22, 4), // part
-        (&downloads, 23, 18),
+        (&downloads, 23, 19),
         (&folders, 7, 2), // usable
         (&app, 9, 16),    // can
-        (&app, 10, 18),   // why
-        (&done, 12, 18),  // why
+        (&app, 10, 19),   // why
+        (&done, 12, 19),  // why
     ];
     for (good, at, valid) in cases {
         for v in 0..=u8::MAX {

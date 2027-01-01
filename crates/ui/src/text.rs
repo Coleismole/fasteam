@@ -112,6 +112,7 @@ pub fn denied(denial: Denial) -> &'static str {
         Denial::NotNow => "That is not possible right now.",
         Denial::Busy => "A game is being uninstalled. Wait until it has finished.",
         Denial::Payment => "A payment page is open. Finish or close it first.",
+        Denial::Saving => "Your save is being copied to the Steam cloud. Try again in a moment.",
     }
 }
 
@@ -377,6 +378,9 @@ pub fn why(why: Why, code: u8) -> String {
             "Other Steam content uses these files, or this game's. Uninstall it in Steam."
         }
         Why::Steam => return format!("{} (code {code})", steam_error(code)),
+        Why::Saving => {
+            "A game runs, or its save is not in the cloud yet. Look after the save first."
+        }
     };
     text.to_owned()
 }
@@ -716,7 +720,7 @@ mod tests {
         let count = texts.len();
         texts.sort();
         texts.dedup();
-        assert_eq!((texts.len(), count), (18, 18));
+        assert_eq!((texts.len(), count), (19, 19));
     }
 
     #[test]

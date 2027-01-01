@@ -11,7 +11,7 @@ use crate::files;
 use crate::journal::Version;
 use crate::place::Place;
 
-const FILES: [&str; 7] = [
+const FILES: [&str; 10] = [
     "session.bin",
     "session.tmp",
     "risk.bin",
@@ -19,6 +19,9 @@ const FILES: [&str; 7] = [
     "settings.tmp",
     "update.bin",
     "update.tmp",
+    "play.bin",
+    "play.tmp",
+    "play.bad",
 ];
 /// The second one is what a sign-out leaves for a moment.
 const COVERS: [&str; 2] = ["covers", "covers.old"];

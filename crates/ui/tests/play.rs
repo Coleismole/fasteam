@@ -1,25 +1,8 @@
 //! Starting a game and the page of a game, drawn into memory. Nothing appears on the screen.
 //!
-//! These parts are not in the window yet, and their messages not in `fasteam-ipc`. So this program
-//! puts them into a window of its own and takes in the files of both. Once they are joined, these
-//! tests belong to `src/tests`.
+//! These parts are not in the window yet. So this program puts them into a window of its own and
+//! takes in their files. Once they are joined, these tests belong to `src/tests`.
 #![allow(dead_code, unused_imports)]
-
-// The messages and what they need.
-#[path = "../../ipc/src/content.rs"]
-mod content;
-#[path = "../../ipc/src/library.rs"]
-mod library;
-#[path = "../../ipc/src/play.rs"]
-mod messages;
-#[path = "../../ipc/src/social.rs"]
-mod social;
-#[path = "../../ipc/src/types.rs"]
-mod types;
-#[path = "../../ipc/src/web.rs"]
-mod web;
-#[path = "../../ipc/src/wire.rs"]
-mod wire;
 
 #[path = "../src/fonts.rs"]
 mod fonts;
@@ -32,28 +15,15 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use content::*;
-use fasteam_ipc::Secret;
+use fasteam_ipc::*;
 use i_slint_backend_testing::{
     get_mocked_time, mock_elapsed_time, AccessibleLiveness, AccessibleRole, ElementHandle,
     ElementQuery,
 };
-use library::*;
-use messages::*;
 use play::{Games, Hooks, Views};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
-use social::*;
-use types::*;
-use web::*;
-use wire::*;
-
-/// library.rs wants these from lib.rs. They name the files of covers, which is no matter here.
-const FNV_OFFSET: u64 = 0;
-fn fnv1a(hash: u64, _: &[u8]) -> u64 {
-    hash
-}
 
 slint::slint! {
     #[edition = "1.19"]

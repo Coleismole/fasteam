@@ -7,6 +7,9 @@ use std::ops::RangeInclusive;
 
 use crate::content::{change_ok, cut_path, ALL_CAN};
 use crate::library::{rows, ROW_FIXED, STATE_FLAGS};
+use crate::play::{
+    decode_order, decode_play, encode_order, encode_play, order_body_len, play_body_len,
+};
 use crate::social::{line_head, next_line, ALL_CHAT, CHAT_FIXED, FRIEND_FIXED, MAX_FRIEND};
 use crate::update::UPDATE;
 use crate::web::read_page;
@@ -43,7 +46,7 @@ const HOST_UNREAD: u8 = 0x13;
 pub(crate) const HOST_CHAT: u8 = 0x14;
 const HOST_SAID: u8 = 0x15;
 const HOST_SHOW: u8 = 0x16;
-// 0x17 to 0x20 belong to Phase 5.
+// 0x17 to 0x20 are in play.rs.
 const HOST_UPDATE: u8 = 0x21;
 const HOST_PC: u8 = 0x22;
 const UI_HELLO: u8 = 0x81;
@@ -64,7 +67,7 @@ const UI_SEEN: u8 = 0x8F;
 const UI_OLDER: u8 = 0x90;
 const UI_WEB: u8 = 0x91;
 const UI_WEB_FRONT: u8 = 0x92;
-// 0x93 to 0x98 belong to Phase 5.
+// 0x93 to 0x98 are in play.rs.
 const UI_UPDATE: u8 = 0x99;
 const UI_SET_UPDATES: u8 = 0x9A;
 const UI_SET_AUTOSTART: u8 = 0x9B;
@@ -156,7 +159,7 @@ fn host_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         HOST_SAID => Some(13..=13),
         HOST_UPDATE => Some(UPDATE..=UPDATE),
         HOST_PC => Some(3..=3),
-        _ => None,
+        _ => play_body_len(kind),
     }
 }
 
@@ -174,7 +177,7 @@ fn ui_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         UI_CHANGE => Some(13..=13),
         UI_UPDATE => Some(7..=7),
         UI_SET_UPDATES | UI_SET_AUTOSTART | UI_ACCEPT | UI_OPEN => Some(1..=1),
-        _ => None,
+        _ => order_body_len(kind),
     }
 }
 
@@ -341,6 +344,7 @@ fn encode_host(f: &mut Frame, m: &HostMsg) -> Option<()> {
             f.kind(HOST_PC);
             f.put(&[pc.steam, pc.installed, pc.autostart].map(u8::from))
         }
+        HostMsg::Play(msg) => encode_play(f, msg),
     }
 }
 
@@ -449,6 +453,7 @@ fn encode_ui(f: &mut Frame, m: &UiMsg) -> Option<()> {
             f.kind(UI_OPEN);
             f.put(&[*link as u8])
         }
+        UiMsg::Play(order) => encode_order(f, order),
     }
 }
 
@@ -577,7 +582,7 @@ fn decode_host(kind: u8, body: &[u8]) -> Option<HostMsg> {
             installed: f.bool()?,
             autostart: f.bool()?,
         }),
-        _ => return None,
+        _ => return decode_play(kind, body).map(HostMsg::Play),
     };
     f.0.is_empty().then_some(msg)
 }
@@ -655,7 +660,7 @@ fn decode_ui(kind: u8, body: &[u8]) -> Option<UiMsg> {
         },
         UI_FIND_STEAM => UiMsg::FindSteam,
         UI_OPEN => UiMsg::Open(Link::from_u8(f.u8()?)?),
-        _ => return None,
+        _ => return decode_order(kind, body).map(UiMsg::Play),
     };
     f.0.is_empty().then_some(msg)
 }

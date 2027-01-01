@@ -1,58 +1,17 @@
 //! The messages about starting games and the page of a game.
-//!
-//! `src/play.rs` does not belong to the library yet, because lib.rs, wire.rs and `PROTO` change only
-//! when the host and the window know these messages. So this program takes in the library once more,
-//! with that file. Once lib.rs has `mod play;`, everything above `to` becomes `use fasteam_ipc::*;`.
-#![allow(dead_code, unused_imports)]
 
-#[path = "../src/content.rs"]
-mod content;
-#[path = "../src/library.rs"]
-mod library;
-#[path = "../src/play.rs"]
-mod play;
-#[path = "../src/secret.rs"]
-mod secret;
-#[path = "../src/social.rs"]
-mod social;
-#[path = "../src/types.rs"]
-mod types;
-#[path = "../src/web.rs"]
-mod web;
-#[path = "../src/wire.rs"]
-mod wire;
-
-use content::*;
-use library::*;
-use play::*;
-use secret::*;
-use social::*;
+use fasteam_ipc::*;
 use std::io::{ErrorKind, Read};
-use types::*;
-use web::*;
-use wire::*;
 
-/// library.rs wants these from lib.rs. They name the files of covers, which is no matter here.
-const FNV_OFFSET: u64 = 0;
-fn fnv1a(hash: u64, _: &[u8]) -> u64 {
-    hash
-}
-
-fn to(m: &PlayMsg) -> Vec<u8> {
+fn to(m: &HostMsg) -> Vec<u8> {
     let mut out = Vec::new();
-    write_play(&mut out, m).unwrap();
+    write_host(&mut out, m).unwrap();
     out
 }
 
-fn from(m: &PlayOrder) -> Vec<u8> {
+fn from(m: &UiMsg) -> Vec<u8> {
     let mut out = Vec::new();
-    write_order(&mut out, m).unwrap();
-    out
-}
-
-fn page(m: &LicencePage) -> Vec<u8> {
-    let mut out = Vec::new();
-    write_licence_page(&mut out, m).unwrap();
+    write_ui(&mut out, m).unwrap();
     out
 }
 
@@ -97,9 +56,9 @@ const APP: u32 = 10;
 const ID: &str = "10_eula_0";
 
 /// The vectors of the spec, and one more of each kind with everything at its limit.
-fn all_to() -> Vec<PlayMsg> {
+fn all_to() -> Vec<HostMsg> {
     let unsaved = |app, why, again| UnsavedApp { app, why, again };
-    vec![
+    let all = vec![
         PlayMsg::Play {
             app: APP,
             can: CAN_PLAY | CAN_IN_STEAM,
@@ -206,10 +165,11 @@ fn all_to() -> Vec<PlayMsg> {
             name: "n".repeat(128),
             apps: vec![u32::MAX; 900],
         },
-    ]
+    ];
+    all.into_iter().map(HostMsg::Play).collect()
 }
 
-fn all_from() -> Vec<PlayOrder> {
+fn all_from() -> Vec<UiMsg> {
     let mut all = vec![
         PlayOrder::Start {
             request: 7,
@@ -261,7 +221,7 @@ fn all_from() -> Vec<PlayOrder> {
         app: 1,
         text: secret(text),
     }));
-    all
+    all.into_iter().map(UiMsg::Play).collect()
 }
 
 fn hex(text: &str) -> Vec<u8> {
@@ -297,26 +257,34 @@ fn golden_vectors() {
     for (m, want) in all_from().iter().zip(want) {
         assert_eq!(from(m), hex(want), "{m:?}");
     }
-    let m = LicencePage {
+    let m = ToWeb::Licence(LicencePage {
         app: APP,
         id: ID.to_owned(),
-    };
+    });
     let want = "0E 00 05 00 0A 00 00 00 09 31 30 5F 65 75 6C 61 5F 30";
-    assert_eq!(page(&m), hex(want));
-    assert_eq!(read_licence_page(&mut &page(&m)[..]).unwrap(), Some(m));
+    let mut page = Vec::new();
+    write_to_web(&mut page, &m).unwrap();
+    assert_eq!(page, hex(want));
+    assert!((1..page.len()).all(|cut| read_to_web(&mut &page[..cut]).is_err()));
+    assert_eq!(read_to_web(&mut &page[..]).unwrap(), Some(m));
+    for id in ["", "a/b"] {
+        let id = id.to_owned();
+        let bad = ToWeb::Licence(LicencePage { app: APP, id });
+        assert!(write_to_web(&mut Vec::new(), &bad).is_err());
+    }
 }
 
 #[test]
 fn round_trip_and_every_cut() {
     for m in all_to() {
         let frame = to(&m);
-        assert_eq!(read_play(&mut &frame[..]).unwrap(), Some(m));
-        assert!((1..frame.len()).all(|cut| read_play(&mut &frame[..cut]).is_err()));
+        assert_eq!(read_host(&mut &frame[..]).unwrap(), Some(m));
+        assert!((1..frame.len()).all(|cut| read_host(&mut &frame[..cut]).is_err()));
     }
     for m in all_from() {
         let frame = from(&m);
-        assert_eq!(read_order(&mut &frame[..]).unwrap(), Some(m));
-        assert!((1..frame.len()).all(|cut| read_order(&mut &frame[..cut]).is_err()));
+        assert_eq!(read_ui(&mut &frame[..]).unwrap(), Some(m));
+        assert!((1..frame.len()).all(|cut| read_ui(&mut &frame[..cut]).is_err()));
     }
 }
 
@@ -324,41 +292,26 @@ fn round_trip_and_every_cut() {
 fn the_flags_of_a_run() {
     for flags in 0..=255 {
         let frame = [8, 0, 0x18, 0, 10, 0, 0, 0, 4, 0, 0, flags];
-        let read = read_play(&mut &frame[..]);
+        let read = read_host(&mut &frame[..]);
         if flags > 3 {
             assert!(read.is_err());
             continue;
         }
         let read = read.unwrap().unwrap();
         assert_eq!(to(&read), frame);
-        let PlayMsg::Run { foreign, stays, .. } = read else {
+        let HostMsg::Play(PlayMsg::Run { foreign, stays, .. }) = read else {
             panic!();
         };
         assert_eq!((foreign, stays), (flags & 1 != 0, flags & 2 != 0));
     }
 }
 
-/// The joining of these messages is only possible while nobody else uses their kinds.
-#[test]
-fn no_kind_is_used_twice() {
-    for m in all_to() {
-        assert!(read_host(&mut &to(&m)[..]).is_err(), "{m:?}");
-    }
-    for m in all_from() {
-        assert!(read_ui(&mut &from(&m)[..]).is_err(), "{m:?}");
-    }
-    let m = LicencePage {
-        app: 1,
-        id: "a".to_owned(),
-    };
-    assert!(read_to_web(&mut &page(&m)[..]).is_err());
-}
-
 #[test]
 fn what_breaks_a_limit_is_not_written() {
     let refused = |m: PlayMsg| {
         let mut out = Vec::new();
-        let error = write_play(&mut out, &m).unwrap_err();
+        let m = HostMsg::Play(m);
+        let error = write_host(&mut out, &m).unwrap_err();
         assert!(
             error.kind() == ErrorKind::InvalidInput && out.is_empty(),
             "{m:?}"
@@ -454,10 +407,8 @@ fn what_breaks_a_limit_is_not_written() {
 
     let refused = |m: PlayOrder| {
         let mut out = Vec::new();
-        assert!(
-            write_order(&mut out, &m).is_err() && out.is_empty(),
-            "{m:?}"
-        );
+        let m = UiMsg::Play(m);
+        assert!(write_ui(&mut out, &m).is_err() && out.is_empty(), "{m:?}");
     };
     refused(PlayOrder::Start {
         request: 1,
@@ -507,11 +458,11 @@ fn long_lists_are_split_into_frames() {
         .collect();
     let parts = split_goals(goals.clone());
     for goals in &parts {
-        to(&PlayMsg::Goals {
+        to(&HostMsg::Play(PlayMsg::Goals {
             app: 1,
             flags: 0,
             goals: goals.clone(),
-        });
+        }));
     }
     assert!(parts.len() < 70, "{}", parts.len());
     assert!(parts.concat() == goals);
@@ -520,11 +471,11 @@ fn long_lists_are_split_into_frames() {
     assert!(short.iter().map(Vec::len).eq([255, 1]));
     let parts = split_dlc(vec![dlc(1, &"n".repeat(128)); 512]);
     for dlc in &parts {
-        to(&PlayMsg::Extras {
+        to(&HostMsg::Play(PlayMsg::Extras {
             app: 1,
             flags: 0,
             dlc: dlc.clone(),
-        });
+        }));
     }
     assert_eq!(parts.concat().len(), 512);
     assert!(split_dlc(Vec::new()).iter().map(Vec::len).eq([0]));
@@ -568,20 +519,20 @@ fn random_buffers_never_panic() {
             }
             frame
         };
-        if let Ok(Some(m)) = read_play(&mut &frame[..]) {
-            assert!(read_play(&mut &to(&m)[..]).unwrap() == Some(m));
+        if let Ok(Some(m @ HostMsg::Play(_))) = read_host(&mut &frame[..]) {
+            assert!(read_host(&mut &to(&m)[..]).unwrap() == Some(m));
             decoded[0] += 1;
         }
-        if let Ok(Some(m)) = read_order(&mut &frame[..]) {
-            assert!(read_order(&mut &from(&m)[..]).unwrap() == Some(m));
+        if let Ok(Some(m @ UiMsg::Play(_))) = read_ui(&mut &frame[..]) {
+            assert!(read_ui(&mut &from(&m)[..]).unwrap() == Some(m));
             decoded[1] += 1;
         }
-        let _ = read_licence_page(&mut &frame[..]);
+        let _ = read_to_web(&mut &frame[..]);
     }
     assert!(decoded.iter().all(|n| *n > 1000), "only {decoded:?}");
     // A body above the limit is refused before it is read.
     let long = [&[8, 0x10, 0x1C, 0][..], &[0; 5000]].concat();
     let mut r = &long[..];
-    assert!(matches!(read_play(&mut r), Err(ReadError::Protocol)));
+    assert!(matches!(read_host(&mut r), Err(ReadError::Protocol)));
     assert_eq!(r.bytes().count(), 5000);
 }

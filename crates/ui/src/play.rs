@@ -12,14 +12,14 @@ use std::time::Duration;
 use slint::{Model, ModelRc, SharedString, Timer, VecModel};
 
 // Once `fasteam-ipc` has them, they come from there.
-use crate::messages::{
-    Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
-    RunAct, RunStep, See, TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY,
-    MAX_LAUNCH_TEXT, PART_FAILED, PART_FIRST, PART_LAST,
-};
 use crate::{
     fonts, text, AskPlace, DlcItem, ExtraView, Fold, GoalItem, LicenceItem, PlayAsk, PlayView,
     RunView, UnsavedItem,
+};
+use fasteam_ipc::{
+    Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
+    RunAct, RunStep, See, TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY,
+    MAX_LAUNCH_TEXT, PART_FAILED, PART_FIRST, PART_LAST,
 };
 use fasteam_ipc::{Secret, Why};
 

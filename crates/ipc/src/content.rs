@@ -82,6 +82,8 @@ wire_enum!(
         Shared = 16 => "shared",
         // The code beside it says why.
         Steam = 17 => "steam",
+        // A game runs, or its save is not in the cloud yet.
+        Saving = 18 => "saving",
     }
 );
 
@@ -197,7 +199,7 @@ mod tests {
         assert_eq!(
             codes(&|v| Why::from_u8(v).map(Why::code)).join(" "),
             "none eula no-size files busy game-runs signed-out unsupported state folder space \
-             blocked queue-full foreign not-started still-there shared steam"
+             blocked queue-full foreign not-started still-there shared steam saving"
         );
     }
 

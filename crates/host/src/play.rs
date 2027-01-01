@@ -7,9 +7,9 @@
 //! unsaved ones.
 
 use fasteam_core::{
-    Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, PlayWhy, Prepare, Ready,
-    RunStep,
+    Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, Prepare, Ready,
 };
+use fasteam_ipc::{PlayWhy, RunStep};
 
 use crate::run_note::{Keep, Note, Stage, Trouble, Unsaved};
 

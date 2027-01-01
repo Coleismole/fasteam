@@ -24,6 +24,8 @@ const FORM: &str = "Content-Type: application/x-www-form-urlencoded";
 
 /// Valve's page with the installer of Steam. Only the browser of the user opens it.
 pub const GET_STEAM: &str = "https://store.steampowered.com/about/";
+/// Where the store shows licences, without the scheme and up to the id.
+pub const LICENCES: &str = "store.steampowered.com/eula/";
 
 /// The hosts of Valve. `updates` has its own way.
 #[derive(Clone, Copy)]

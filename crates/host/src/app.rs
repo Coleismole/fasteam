@@ -1378,6 +1378,7 @@ impl App {
             UiMsg::Accept { text } => self.accept(text),
             UiMsg::FindSteam => self.find_steam(),
             UiMsg::Open(link) => self.open_link(link),
+            UiMsg::Play(_) => self.send_ui(HostMsg::Denied(Denial::NotNow)),
         }
     }
 

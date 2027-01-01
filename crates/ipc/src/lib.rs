@@ -7,6 +7,7 @@ mod content;
 pub mod control;
 mod library;
 pub mod pb;
+mod play;
 mod secret;
 mod social;
 mod types;
@@ -21,6 +22,12 @@ pub use content::{
 pub use library::{
     art_path_ok, cover_key, rows, LibraryLoad, LoadBuilder, Row, INSTALLED, INSTALL_KNOWN,
     MINUTES_KNOWN, PARTLY, PLAYED_KNOWN, UPDATE_NEEDED,
+};
+pub use play::{
+    split_dlc, split_goals, Cloud, DlcRow, GoalRow, GroupKind, LicencePage, LicenceRow,
+    LicenceState, PlayMsg, PlayOption, PlayOrder, PlayReach, PlayWhy, RunAct, RunStep, See,
+    TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY, CAN_STOP, MAX_GROUP_APPS,
+    MAX_LAUNCH_TEXT, PART_FAILED, PART_FIRST, PART_GOES_ON, PART_LAST,
 };
 pub use secret::Secret;
 pub use social::{
@@ -43,8 +50,8 @@ pub use web::{
 };
 pub use wire::{read_host, read_ui, write_host, write_ui, ReadError, MAX_BODY};
 
-/// Version of the wire format. 5 is taken by Phase 5.
-pub const PROTO: u16 = 6;
+/// Version of the wire format.
+pub const PROTO: u16 = 7;
 
 /// Tells two builds apart, so a host never talks to a window from another build.
 pub const BUILD_ID: u64 = {

@@ -268,6 +268,8 @@ fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
         HostMsg::Show(show) => Event::Show(show),
         HostMsg::Update(update) => Event::Update(update),
         HostMsg::Pc(pc) => Event::Pc(pc),
+        // The parts for them are not in the window yet.
+        HostMsg::Play(_) => return Some(Taken::Part),
     }))
 }
 

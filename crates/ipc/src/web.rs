@@ -8,9 +8,10 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::ops::RangeInclusive;
 
+use crate::play::{decode_page, encode_page, PAGE_BODY, TO_WEB_LICENCE};
 use crate::social::silent_enum;
 use crate::wire::{read_message, write_message, Fields, Frame};
-use crate::{ReadError, Show};
+use crate::{LicencePage, ReadError, Show};
 
 silent_enum!(WebState {
     Closed = 0,
@@ -66,6 +67,7 @@ silent_enum!(
         Requests = 9,
         News = 10,
         Support = 11,
+        Inventory = 12,
     }
 );
 
@@ -97,6 +99,7 @@ pub enum ToWeb {
     },
     Focus,
     Bye,
+    Licence(LicencePage),
 }
 
 /// Web program to host.
@@ -111,8 +114,10 @@ pub enum FromWeb {
         state: WebState,
         why: WebWhy,
     },
-    /// The window of fasteam should open this. Never a chat.
+    /// The window of fasteam should open this. Only friends or a game.
     Page(Show),
+    /// The page of the licence that the host has asked for last is open. With its app.
+    Licence(u32),
 }
 
 /// The variant name only, as for the messages of the window.
@@ -123,6 +128,7 @@ impl fmt::Debug for ToWeb {
             ToWeb::Open { .. } => "Open",
             ToWeb::Focus => "Focus",
             ToWeb::Bye => "Bye",
+            ToWeb::Licence(_) => "Licence",
         })
     }
 }
@@ -133,6 +139,7 @@ impl fmt::Debug for FromWeb {
             FromWeb::Hello { .. } => "Hello",
             FromWeb::State { .. } => "State",
             FromWeb::Page(_) => "Page",
+            FromWeb::Licence(_) => "Licence",
         })
     }
 }
@@ -144,6 +151,7 @@ const TO_BYE: u8 = 0x04;
 const FROM_HELLO: u8 = 0x81;
 const FROM_STATE: u8 = 0x82;
 const FROM_PAGE: u8 = 0x83;
+const FROM_LICENCE: u8 = 0x84;
 
 /// `InvalidInput` for a message that breaks a limit of the format. Nothing is written then.
 pub fn write_to_web<W: Write>(w: &mut W, m: &ToWeb) -> io::Result<()> {
@@ -170,6 +178,7 @@ fn to_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         TO_HELLO => Some(12..=12),
         TO_OPEN => Some(5..=5),
         TO_FOCUS | TO_BYE => Some(0..=0),
+        TO_WEB_LICENCE => Some(PAGE_BODY),
         _ => None,
     }
 }
@@ -179,6 +188,7 @@ fn from_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
         FROM_HELLO => Some(10..=10),
         FROM_STATE => Some(2..=2),
         FROM_PAGE => Some(5..=5),
+        FROM_LICENCE => Some(4..=4),
         _ => None,
     }
 }
@@ -202,6 +212,7 @@ fn encode_to(f: &mut Frame, m: &ToWeb) -> Option<()> {
         }
         ToWeb::Focus => f.kind(TO_FOCUS),
         ToWeb::Bye => f.kind(TO_BYE),
+        ToWeb::Licence(page) => encode_page(f, page),
     }
 }
 
@@ -219,6 +230,10 @@ fn encode_from(f: &mut Frame, m: &FromWeb) -> Option<()> {
         FromWeb::Page(show) => {
             f.kind(FROM_PAGE);
             f.put_pair(show.parts())
+        }
+        FromWeb::Licence(app) => {
+            f.kind(FROM_LICENCE);
+            f.put(&app.to_le_bytes())
         }
     }
 }
@@ -238,6 +253,7 @@ fn decode_to(kind: u8, body: &[u8]) -> Option<ToWeb> {
         }
         TO_FOCUS => ToWeb::Focus,
         TO_BYE => ToWeb::Bye,
+        TO_WEB_LICENCE => return decode_page(body).map(ToWeb::Licence),
         _ => return None,
     };
     f.0.is_empty().then_some(msg)
@@ -259,9 +275,10 @@ fn decode_from(kind: u8, body: &[u8]) -> Option<FromWeb> {
             why: WebWhy::from_u8(f.u8()?)?,
         },
         FROM_PAGE => FromWeb::Page(match Show::read(&mut f)? {
-            Show::Chat(_) => return None,
-            show => show,
+            show @ (Show::Friends | Show::Game(_)) => show,
+            _ => return None,
         }),
+        FROM_LICENCE => FromWeb::Licence(f.u32().filter(|app| *app != 0)?),
         _ => return None,
     };
     f.0.is_empty().then_some(msg)

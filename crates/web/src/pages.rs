@@ -22,7 +22,13 @@ pub fn address(page: Page, id: u32) -> String {
         Page::Requests => format!("{COMMUNITY}/my/friends/pending"),
         Page::News => format!("{COMMUNITY}/my/notifications"),
         Page::Support => "https://help.steampowered.com/".to_owned(),
+        Page::Inventory => format!("{COMMUNITY}/my/inventory/"),
     }
+}
+
+/// `id` has only letters, digits and `_`: the reader of the messages has checked it.
+pub fn licence(id: &str) -> String {
+    format!("https://store.steampowered.com/eula/{id}")
 }
 
 #[cfg(test)]
@@ -42,8 +48,11 @@ mod tests {
             }
         }
         seen.dedup();
-        // 11 pages, of which three differ by id.
-        assert_eq!(seen.len(), 8 + 3 * 3);
+        // 12 pages, of which three differ by id.
+        assert_eq!(seen.len(), 9 + 3 * 3);
+        let licence = licence("10_eula_0");
+        assert_eq!(licence, "https://store.steampowered.com/eula/10_eula_0");
+        assert!(Guard::default().page(&licence, false) == Verdict::Allow);
     }
 
     #[test]
@@ -60,6 +69,7 @@ mod tests {
             (Page::Requests, 0, "steamcommunity.com/my/friends/pending"),
             (Page::News, 0, "steamcommunity.com/my/notifications"),
             (Page::Support, 0, "help.steampowered.com/"),
+            (Page::Inventory, 0, "steamcommunity.com/my/inventory/"),
         ] {
             assert_eq!(address(page, id), format!("https://{end}"));
         }

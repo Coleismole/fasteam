@@ -7,8 +7,8 @@ use crate::extras::tests as extra;
 use crate::licence::LicenceState;
 use crate::play::tests as play;
 use crate::play::{Closed, Down, Prepare, Ready};
-use crate::{PlayReach, PlayWhy};
 use fasteam_ipc::Secret;
+use fasteam_ipc::{PlayReach, PlayWhy};
 use std::time::Instant;
 
 /// Slot of the engine, class, and what the getter notes.

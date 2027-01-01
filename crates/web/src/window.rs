@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::mem::size_of;
+use std::sync::{Mutex, PoisonError};
 
 use fasteam_ipc::Page;
 use windows::core::{w, Error, Result, HSTRING, PCWSTR};
@@ -42,6 +43,10 @@ const FROM_HOST: u32 = WM_APP;
 const LATER: u32 = WM_APP + 1;
 const FOCUS: usize = 0;
 const BYE: usize = usize::MAX;
+/// The LPARAM is the app, and `LICENCE_ID` the rest.
+const LICENCE: usize = usize::MAX - 1;
+/// The licence that the host has asked for last.
+static LICENCE_ID: Mutex<String> = Mutex::new(String::new());
 
 /// The buttons, in the order of the Tab key.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,6 +61,7 @@ const BUTTONS: [Button; 3] = [Button::Back, Button::Reload, Button::Browser];
 pub enum Event {
     Click(Button),
     Open(Page, u32),
+    Licence(u32, String),
     Focus,
     /// The host says goodbye or is gone.
     Bye,
@@ -104,6 +110,11 @@ unsafe impl Send for Mailbox {}
 impl Mailbox {
     pub fn open(self, page: Page, id: u32) {
         self.post(page as usize, id);
+    }
+
+    pub fn licence(self, app: u32, id: String) {
+        *LICENCE_ID.lock().unwrap_or_else(PoisonError::into_inner) = id;
+        self.post(LICENCE, app);
     }
 
     pub fn focus(self) {
@@ -504,6 +515,11 @@ unsafe extern "system" fn on_message(
         FROM_HOST => match wparam.0 {
             FOCUS => emit(Event::Focus),
             BYE => emit(Event::Bye),
+            LICENCE => {
+                let id = LICENCE_ID.lock().unwrap_or_else(PoisonError::into_inner);
+                let id = id.clone();
+                emit(Event::Licence(lparam.0 as u32, id));
+            }
             page => {
                 if let Some(page) = u8::try_from(page).ok().and_then(Page::from_u8) {
                     emit(Event::Open(page, lparam.0 as u32));

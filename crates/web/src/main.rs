@@ -139,7 +139,8 @@ fn run(args: Args) -> u8 {
         view: RefCell::default(),
         guard: Rc::default(),
         note: RefCell::default(),
-        wanted: Cell::default(),
+        wanted: RefCell::default(),
+        licence: RefCell::default(),
         next: RefCell::default(),
         reported: Cell::default(),
         closing: Cell::default(),
@@ -197,6 +198,7 @@ fn read_loop(window: Mailbox) {
     loop {
         match read_to_web(&mut stdin) {
             Ok(Some(ToWeb::Open { page, id })) => window.open(page, id),
+            Ok(Some(ToWeb::Licence(page))) => window.licence(page.app, page.id),
             Ok(Some(ToWeb::Focus)) => window.focus(),
             Ok(Some(ToWeb::Bye)) | Ok(None) => break,
             Ok(Some(ToWeb::Hello { .. })) | Err(_) => {
@@ -250,12 +252,20 @@ struct App {
     guard: Rc<RefCell<Guard>>,
     note: RefCell<Note>,
     /// The page that the host asked for last, until it can be opened.
-    wanted: Cell<Option<(Page, u32)>>,
+    wanted: RefCell<Option<Wanted>>,
+    /// The licence that was opened last, until its page is there.
+    licence: RefCell<Option<(u32, Address)>>,
     /// An address that a page asked for and the rules allow.
     next: RefCell<Option<String>>,
     reported: Cell<Option<WebState>>,
     closing: Cell<bool>,
     code: Cell<u8>,
+}
+
+enum Wanted {
+    Page(Page, u32),
+    /// With its app.
+    Licence(u32, String),
 }
 
 /// About the last thing that did not work. It goes with the next page.
@@ -283,14 +293,11 @@ impl App {
     fn on_window(&self, event: window::Event) {
         use window::Event as E;
         match event {
-            E::Open(..) | E::Focus if self.closing.get() => {}
+            E::Open(..) | E::Licence(..) | E::Focus if self.closing.get() => {}
             // The host has the same rule, but it may not have heard yet that a payment has begun.
-            E::Open(..) if self.guard.borrow().payment() => self.window.show(),
-            E::Open(page, id) => {
-                self.window.show();
-                self.wanted.set(Some((page, id)));
-                self.open_wanted();
-            }
+            E::Open(..) | E::Licence(..) if self.guard.borrow().payment() => self.window.show(),
+            E::Open(page, id) => self.want(Wanted::Page(page, id)),
+            E::Licence(app, id) => self.want(Wanted::Licence(app, id)),
             E::Focus => self.window.show(),
             E::Bye | E::Close => self.close(),
             E::TimeUp => {
@@ -378,15 +385,29 @@ impl App {
         }
     }
 
+    fn want(&self, wanted: Wanted) {
+        self.window.show();
+        *self.wanted.borrow_mut() = Some(wanted);
+        self.open_wanted();
+    }
+
     fn open_wanted(&self) {
         if self.look != Look::Nothing && self.view.borrow().is_none() {
             return;
         }
-        let Some((page, id)) = self.wanted.take() else {
+        let Some(wanted) = self.wanted.take() else {
             return;
         };
+        let address = match &wanted {
+            Wanted::Page(page, id) => pages::address(*page, *id),
+            Wanted::Licence(_, id) => pages::licence(id),
+        };
+        *self.licence.borrow_mut() = match &wanted {
+            Wanted::Page(..) => None,
+            Wanted::Licence(app, _) => Address::parse(&address).map(|address| (*app, address)),
+        };
         match self.look {
-            Look::Real => self.with_view(|view| view.go(&pages::address(page, id))),
+            Look::Real => self.with_view(|view| view.go(&address)),
             Look::Selftest => self.with_view(|view| view.go(view::SELFTEST)),
             Look::Nothing => {
                 self.set_note("TEST MODE. There is no page here.".to_owned(), None);
@@ -394,10 +415,11 @@ impl App {
         }
         if self.look != Look::Real {
             // So the rules of the host about a payment can be tested.
-            self.say_state(match page {
-                Page::Cart => WebState::Payment,
+            self.say_state(match wanted {
+                Wanted::Page(Page::Cart, _) => WebState::Payment,
                 _ => WebState::Open,
             });
+            self.say_licence(|_| true);
         } else if self.reported.get().is_none() {
             self.say_state(WebState::Open);
         }
@@ -410,6 +432,16 @@ impl App {
                 true => WebState::Payment,
                 false => WebState::Open,
             });
+            let guard = self.guard.borrow();
+            self.say_licence(|wanted| guard.shown().is_some_and(|page| page.is_page(wanted)));
+        }
+    }
+
+    /// Once, when the page of the licence is there: only then can the user accept it.
+    fn say_licence(&self, is_open: impl FnOnce(&Address) -> bool) {
+        let mut licence = self.licence.borrow_mut();
+        if let Some((app, _)) = licence.take_if(|(_, address)| is_open(address)) {
+            self.to_host.send(&FromWeb::Licence(app));
         }
     }
 
@@ -530,7 +562,8 @@ mod tests {
             view: RefCell::default(),
             guard: Rc::default(),
             note: RefCell::default(),
-            wanted: Cell::default(),
+            wanted: RefCell::default(),
+            licence: RefCell::default(),
             next: RefCell::default(),
             reported: Cell::default(),
             closing: Cell::default(),
@@ -543,7 +576,7 @@ mod tests {
         let checkout = "https://checkout.steampowered.com/checkout/";
         for page in [checkout, "https://pay.example/"] {
             app.guard.borrow_mut().opened(page);
-            assert!(open().is_none() && app.wanted.get().is_none());
+            assert!(open().is_none() && app.wanted.borrow().is_none());
         }
         let store = "https://store.steampowered.com/";
         app.guard.borrow_mut().opened(store);

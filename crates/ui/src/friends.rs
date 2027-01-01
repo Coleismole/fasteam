@@ -638,6 +638,8 @@ impl App {
                 main.set_tab(Tab::Games);
                 self.open_game(app);
             }
+            Show::Downloads => main.set_tab(Tab::Downloads),
+            Show::Games => main.set_tab(Tab::Games),
         }
         self.window.window().set_minimized(false);
         self.refresh();

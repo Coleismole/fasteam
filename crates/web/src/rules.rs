@@ -59,6 +59,12 @@ impl Address {
         &self.host
     }
 
+    /// The same page. What a query adds, such as a language, does not count.
+    pub fn is_page(&self, other: &Self) -> bool {
+        let path = |of: &Self| of.path.trim_end_matches('/').to_owned();
+        self.host == other.host && path(self) == path(other)
+    }
+
     pub fn is_ours(&self) -> bool {
         OUR_HOSTS.contains(&self.host.as_str())
     }
@@ -307,7 +313,7 @@ mod tests {
             Verdict::Go(to) => format!("go {to}"),
             Verdict::Show(Show::Friends) => "friends".into(),
             Verdict::Show(Show::Game(id)) => format!("game {id}"),
-            Verdict::Show(Show::Chat(_)) => "chat".into(),
+            Verdict::Show(_) => "another part of the window".into(),
             Verdict::NeedsSteam => "needs steam".into(),
         }
     }

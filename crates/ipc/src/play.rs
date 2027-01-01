@@ -1,88 +1,87 @@
 //! Starting games and the page of a game (docs/phase5/SPEC.md, section 11).
 //!
-//! These messages are not a part of `HostMsg` and `UiMsg` yet, and their kinds are free there. Until
-//! then `tests/play.rs` is the only one that reads this file.
-//!
 //! Nothing here prints an id or a text: all of it says which games somebody has.
 
 use std::fmt;
-use std::io::{self, Read, Write};
 use std::ops::RangeInclusive;
 
 use crate::social::silent_enum;
-use crate::wire::{read_message, write_message, Fields, Frame, MAX_BODY};
-use crate::{ReadError, Secret};
+use crate::types::wire_enum;
+use crate::wire::{Fields, Frame, MAX_BODY};
+use crate::Secret;
 
-silent_enum!(
+wire_enum!(
     /// What this build of the Steam core allows.
     PlayReach {
-        None = 0,
-        Full = 1,
+        None = 0 => "none",
+        Full = 1 => "full",
     }
 );
 
-silent_enum!(
+wire_enum!(
     /// Where the newest saves are. Only shown, no decision uses it.
     Cloud {
-        Unknown = 0,
-        /// This game has none.
-        None = 1,
-        Off = 2,
-        Same = 3,
-        Here = 4,
-        There = 5,
-        Conflict = 6,
-        Busy = 7,
+        Unknown = 0 => "unknown",
+        // This game has none.
+        None = 1 => "none",
+        Off = 2 => "off",
+        Same = 3 => "same",
+        Here = 4 => "here",
+        There = 5 => "there",
+        Conflict = 6 => "conflict",
+        Busy = 7 => "busy",
     }
 );
 
-silent_enum!(RunStep {
-    Idle = 0,
-    Preparing = 1,
-    Cloud = 2,
-    Starting = 3,
-    Running = 4,
-    Saving = 5,
-    Ended = 6,
-    Unsaved = 7,
-});
+wire_enum!(
+    RunStep {
+        Idle = 0 => "idle",
+        Preparing = 1 => "preparing",
+        Cloud = 2 => "cloud",
+        Starting = 3 => "starting",
+        Running = 4 => "running",
+        Saving = 5 => "saving",
+        Ended = 6 => "ended",
+        Unsaved = 7 => "unsaved",
+    }
+);
 
-silent_enum!(
+wire_enum!(
     /// Why a game was not started, or its save is not in the cloud.
     PlayWhy {
-        None = 0,
-        Gate = 1,
-        SignedOut = 2,
-        GameRuns = 3,
-        Busy = 4,
-        Update = 5,
-        NotInstalled = 6,
-        AntiCheat = 7,
-        Online = 8,
-        Kind = 9,
-        Licence = 10,
-        Option = 11,
-        CloudUnknown = 12,
-        Conflict = 13,
-        OtherDevice = 14,
-        CloudFailed = 15,
-        Folder = 16,
-        Script = 17,
-        Prepare = 18,
-        OtherSession = 19,
-        NotStarted = 20,
-        /// With a number of Valve's error list.
-        Steam = 21,
-        Blocked = 22,
-        Cancelled = 23,
-        Disk = 24,
-        Offline = 25,
-        Foreign = 26,
-        Crashed = 27,
-        Always = 28,
-        Account = 29,
-        Unsupported = 30,
-        Failed = 31,
+        None = 0 => "none",
+        Gate = 1 => "gate",
+        SignedOut = 2 => "signed-out",
+        GameRuns = 3 => "game-runs",
+        Busy = 4 => "busy",
+        Update = 5 => "update",
+        NotInstalled = 6 => "not-installed",
+        AntiCheat = 7 => "anti-cheat",
+        Online = 8 => "online",
+        Kind = 9 => "kind",
+        Licence = 10 => "licence",
+        Option = 11 => "option",
+        CloudUnknown = 12 => "cloud-unknown",
+        Conflict = 13 => "conflict",
+        OtherDevice = 14 => "other-device",
+        CloudFailed = 15 => "cloud-failed",
+        Folder = 16 => "folder",
+        Script = 17 => "script",
+        Prepare = 18 => "prepare",
+        OtherSession = 19 => "other-session",
+        NotStarted = 20 => "not-started",
+        // With a number of Valve's error list.
+        Steam = 21 => "steam",
+        Blocked = 22 => "blocked",
+        Cancelled = 23 => "cancelled",
+        Disk = 24 => "disk",
+        Offline = 25 => "offline",
+        Foreign = 26 => "foreign",
+        Crashed = 27 => "crashed",
+        Always = 28 => "always",
+        Account = 29 => "account",
+        Unsupported = 30 => "unsupported",
+        Failed = 31 => "failed",
     }
 );
 
@@ -363,37 +362,7 @@ const UI_SET_TEXT: u8 = 0x95;
 const UI_ACCEPT: u8 = 0x96;
 const UI_READ_LICENCE: u8 = 0x97;
 const UI_SEE: u8 = 0x98;
-const TO_WEB_LICENCE: u8 = 0x05;
-
-/// `InvalidInput` for a message that breaks a limit of the format. Nothing is written then.
-pub fn write_play<W: Write>(w: &mut W, m: &PlayMsg) -> io::Result<()> {
-    write_message(w, |f| encode_play(f, m), play_body_len, decode_play)
-}
-
-/// As `write_play`.
-pub fn write_order<W: Write>(w: &mut W, m: &PlayOrder) -> io::Result<()> {
-    write_message(w, |f| encode_order(f, m), order_body_len, decode_order)
-}
-
-/// As `write_play`.
-pub fn write_licence_page<W: Write>(w: &mut W, m: &LicencePage) -> io::Result<()> {
-    write_message(w, |f| encode_page(f, m), page_body_len, decode_page)
-}
-
-/// `Ok(None)` only on EOF at a frame boundary.
-pub fn read_play<R: Read>(r: &mut R) -> Result<Option<PlayMsg>, ReadError> {
-    read_message(r, play_body_len, decode_play)
-}
-
-/// As `read_play`.
-pub fn read_order<R: Read>(r: &mut R) -> Result<Option<PlayOrder>, ReadError> {
-    read_message(r, order_body_len, decode_order)
-}
-
-/// As `read_play`.
-pub fn read_licence_page<R: Read>(r: &mut R) -> Result<Option<LicencePage>, ReadError> {
-    read_message(r, page_body_len, decode_page)
-}
+pub(crate) const TO_WEB_LICENCE: u8 = 0x05;
 
 /// Splits rows so that each part fits into one frame. Never empty: an empty list is one frame, too.
 fn split<T>(rows: Vec<T>, size: fn(&T) -> usize) -> Vec<Vec<T>> {
@@ -424,8 +393,6 @@ pub fn split_dlc(dlc: Vec<DlcRow>) -> Vec<Vec<DlcRow>> {
     split(dlc, |dlc| 6 + dlc.name.len())
 }
 
-// The lengths, encoders and decoders are what wire.rs and web.rs will call for these kinds.
-
 pub(crate) fn play_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
     match kind {
         HOST_PLAY => Some(9..=9 + MAX_OPTIONS * (5 + MAX_OPTION_TEXT)),
@@ -453,9 +420,7 @@ pub(crate) fn order_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
     }
 }
 
-pub(crate) fn page_body_len(kind: u8) -> Option<RangeInclusive<usize>> {
-    (kind == TO_WEB_LICENCE).then_some(6..=5 + MAX_ID)
-}
+pub(crate) const PAGE_BODY: RangeInclusive<usize> = 6..=5 + MAX_ID;
 
 fn put_u32(f: &mut Frame, n: u32) -> Option<()> {
     f.put(&n.to_le_bytes())
@@ -827,7 +792,7 @@ pub(crate) fn decode_order(kind: u8, body: &[u8]) -> Option<PlayOrder> {
     f.0.is_empty().then_some(msg)
 }
 
-pub(crate) fn decode_page(_: u8, body: &[u8]) -> Option<LicencePage> {
+pub(crate) fn decode_page(body: &[u8]) -> Option<LicencePage> {
     let mut f = Fields(body);
     let page = LicencePage {
         app: app(&mut f)?,

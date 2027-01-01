@@ -267,6 +267,8 @@ pub enum Show {
     Chat(u32),
     /// The page of an app.
     Game(u32),
+    Downloads,
+    Games,
 }
 
 impl Show {
@@ -275,6 +277,8 @@ impl Show {
             Show::Friends => (1, 0),
             Show::Chat(friend) => (2, friend),
             Show::Game(app) => (3, app),
+            Show::Downloads => (4, 0),
+            Show::Games => (5, 0),
         }
     }
 
@@ -283,6 +287,8 @@ impl Show {
             (1, 0) => Some(Show::Friends),
             (2, friend @ 1..) => Some(Show::Chat(friend)),
             (3, app) => Some(Show::Game(app)),
+            (4, 0) => Some(Show::Downloads),
+            (5, 0) => Some(Show::Games),
             _ => None,
         }
     }

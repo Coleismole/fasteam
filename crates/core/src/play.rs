@@ -17,7 +17,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 pub use crate::cloud::{Down, Kind as CloudKind, Saved};
-pub use crate::play_rules::{Cloud, PlayReach, PlayWhy};
+pub(crate) use fasteam_ipc::{Cloud, PlayReach, PlayWhy};
 
 /// Opens after R-1 and G-1 to G-8 of the live tests, all of them. Until then the real core gets no
 /// order for a save and no order to start a game. The mock does not care.

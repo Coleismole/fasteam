@@ -43,7 +43,8 @@ pub const QUERY_LIBRARY: usize = 2;
 pub const QUERY_DOWNLOADS: usize = 3;
 /// Result: the `SOCIAL_` bits.
 pub const QUERY_SOCIAL: usize = 4;
-// 5 is `QUERY_PLAY` of Phase 5.
+/// Result: the `PLAY_` bits.
+pub const QUERY_PLAY: usize = 5;
 /// Result: `number of MSG_QUIT_FOR_SETUP so far << 1 | 1 if the last one was denied`.
 pub const QUERY_SETUP_QUIT: usize = 6;
 
@@ -58,6 +59,13 @@ pub const SOCIAL_LINK_READY: usize = 8;
 pub const SOCIAL_REQUEST: usize = 16;
 /// A state is announced.
 pub const SOCIAL_ANNOUNCED: usize = 32;
+
+/// A run of a game is open, from the order for its saves to the moment when they are safe.
+pub const PLAY_OPEN: usize = 1;
+/// A sync of ours runs.
+pub const PLAY_SYNC: usize = 2;
+/// There are saves that may be only on this PC.
+pub const PLAY_UNSAVED: usize = 4;
 
 #[cfg(test)]
 mod tests {

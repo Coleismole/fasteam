@@ -4,8 +4,9 @@
 //! a game with those at its start, and deletes in the cloud and on the other PCs what is missing. So
 //! nothing is ordered unless all is known.
 
-use crate::play_rules::{Cloud, PlayWhy, HAS_CLOUD};
+use crate::play_rules::HAS_CLOUD;
 use crate::wide;
+use fasteam_ipc::{Cloud, PlayWhy};
 use std::fs;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;

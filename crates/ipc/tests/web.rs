@@ -35,7 +35,7 @@ fn all_to() -> Vec<ToWeb> {
         ToWeb::Focus,
         ToWeb::Bye,
     ];
-    all.extend((1..=11).map(|v| {
+    all.extend((1..=12).map(|v| {
         let page = Page::from_u8(v).unwrap();
         let id = match page {
             Page::StoreApp | Page::Profile | Page::Workshop => u32::MAX,
@@ -54,6 +54,7 @@ fn all_from() -> Vec<FromWeb> {
         },
         FromWeb::Page(Show::Friends),
         FromWeb::Page(Show::Game(10)),
+        FromWeb::Licence(10),
     ];
     for state in [WebState::Open, WebState::Payment, WebState::Failed] {
         all.extend((0..6).map(|v| FromWeb::State {
@@ -190,6 +191,8 @@ fn window_and_web_program_do_not_understand_each_other() {
 fn what_the_format_does_not_allow_is_neither_written_nor_read() {
     for m in [
         FromWeb::Page(Show::Chat(10)),
+        FromWeb::Page(Show::Games),
+        FromWeb::Licence(0),
         FromWeb::State {
             state: WebState::Closed,
             why: WebWhy::None,
@@ -218,7 +221,7 @@ fn what_the_format_does_not_allow_is_neither_written_nor_read() {
         );
         assert_eq!(from_reads(&[5, 0, 0x83, 0, v, 9, 0, 0, 0]), v == 3);
         let page = [5, 0, 2, 0, v, 0, 0, 0, 0];
-        let plain = (1..=11).contains(&v) && v != 2 && v != 5;
+        let plain = (1..=12).contains(&v) && v != 2 && v != 5;
         assert_eq!(to_reads(&page), plain, "page {v}");
         let page = [5, 0, 2, 0, v, 9, 0, 0, 0];
         assert_eq!(to_reads(&page), [2, 5, 7].contains(&v), "page {v}");

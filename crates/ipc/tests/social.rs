@@ -224,12 +224,12 @@ fn every_byte_with_a_meaning_has_its_limits() {
     assert_eq!(allowed(&said, 12, host_reads), upto(8), "why");
 
     let pair = |kind, id: u8| frame(kind, &[0, id, 0, 0, 0]);
-    assert_eq!(allowed(&pair(0x16, 0), 4, host_reads), [1, 3], "show");
+    assert_eq!(allowed(&pair(0x16, 0), 4, host_reads), [1, 3, 4, 5], "show");
     assert_eq!(allowed(&pair(0x16, 9), 4, host_reads), [2, 3], "show");
     assert_eq!(allowed(&pair(0x8C, 0), 4, ui_reads), [0, 1], "look");
     assert_eq!(allowed(&pair(0x8C, 9), 4, ui_reads), [2], "look");
-    // Store, Cart, Community, Market, Workshop, Chat, Requests, News, Support.
-    let without = [1, 3, 4, 6, 7, 8, 9, 10, 11];
+    // Store, Cart, Community, Market, Workshop, Chat, Requests, News, Support, Inventory.
+    let without = [1, 3, 4, 6, 7, 8, 9, 10, 11, 12];
     assert_eq!(allowed(&pair(0x91, 0), 4, ui_reads), without);
     assert_eq!(allowed(&pair(0x91, 9), 4, ui_reads), [2, 5, 7]);
 
