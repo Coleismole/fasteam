@@ -190,6 +190,8 @@ jobs:
             Write-Output "::warning title=Not measured::$($result.not_measured -join ', '): no WebView2 runtime"
           }
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($lines -join "`n") + "`n")
+          # The summary needs an account, a notice does not.
+          Write-Output "::notice title=Benchmark with the mock core::$(($lines | Where-Object { $_ -match '^\|' }) -join '%0A')"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fasteam-${{ github.sha }}
