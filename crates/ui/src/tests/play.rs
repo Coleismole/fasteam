@@ -155,7 +155,12 @@ fn run(app: u32, step: RunStep, why: PlayWhy, code: u8) -> PlayMsg {
 }
 
 fn unsaved(rows: &[(u32, PlayWhy, bool)]) -> PlayMsg {
-    let row = |&(app, why, again): &_| UnsavedApp { app, why, again };
+    let row = |&(app, why, again): &_| UnsavedApp {
+        app,
+        why,
+        again,
+        in_steam: app != 0,
+    };
     PlayMsg::Unsaved(rows.iter().map(row).collect())
 }
 
@@ -205,9 +210,16 @@ fn every_reason_has_its_text() {
         crate::play::why(PlayWhy::Offline, 0, None),
         crate::play::why_unsaved(PlayWhy::Offline, None)
     );
-    assert_eq!(text::leaving(false, 1), "One save is only on this PC.");
-    assert!(text::leaving(true, 2).starts_with("2 saves are only on this PC. There are"));
-    assert_eq!(text::leaving(false, 0), "");
+    let only_here = |only_here| text::Saves {
+        only_here,
+        ..Default::default()
+    };
+    assert_eq!(
+        text::leaving(false, only_here(1)),
+        "One save is only on this PC."
+    );
+    assert!(text::leaving(true, only_here(2)).starts_with("2 saves are only on this PC. There are"));
+    assert_eq!(text::leaving(false, only_here(0)), "");
 }
 
 #[test]
@@ -276,6 +288,13 @@ fn the_line_about_the_cloud() {
     test.text("Cloud: up to date");
     test.unsaved(&[(APP, PlayWhy::Crashed, false)]);
     assert!(!test.has_text("Cloud:"), "it can be from before the game");
+    test.unsaved(&[]);
+    for step in [RunStep::Starting, RunStep::Running, RunStep::Saving] {
+        test.run(step, PlayWhy::None, 0);
+        assert!(!test.has_text("Cloud:"), "{}", step.code());
+    }
+    test.take(run(OTHER, RunStep::Running, PlayWhy::None, 0));
+    test.text("Cloud: up to date");
 }
 
 #[test]
@@ -341,6 +360,59 @@ fn several_ways_to_start() {
     test.click("Play");
     test.facts(0, PlayWhy::GameRuns, &[]);
     assert_eq!(test.buttons(), [""; 0]);
+}
+
+#[test]
+fn ways_that_look_alike_can_be_told_apart() {
+    let test = Page::new("ways_that_look_alike");
+    let shown = || -> Vec<String> {
+        let ways = test.app.window.global::<PlayAsk>().get_ways();
+        slint::Model::iter(&ways)
+            .map(|way| way.text.into())
+            .collect()
+    };
+    let name = "Sample Program The Complete Edition 2026";
+    let (without, with) = (format!("{name} without mods"), format!("{name} with mods"));
+    test.facts(CAN_PLAY, PlayWhy::None, &[(0, &without), (1, &with)]);
+    test.click("Play");
+    assert_eq!(test.buttons(), [&*without, &with, "Cancel"]);
+    let all = shown();
+    assert!(all[0].ends_with(" without mods") && all[1].ends_with("6 with mods"));
+    assert!(all.iter().all(|text| text.chars().count() <= 43));
+
+    // The difference is in the part that goes.
+    let way = |middle| format!("The start of the text {middle} and the end of the text");
+    let (one, two) = (way("one"), way("two"));
+    test.facts(CAN_PLAY, PlayWhy::None, &[(0, &one), (1, &two), (2, "")]);
+    test.click("Play");
+    let all = shown();
+    assert!(all[0].starts_with("1. The") && all[1].starts_with("2. The"));
+    assert_eq!(
+        test.buttons(),
+        [
+            &*format!("1. {one}"),
+            &format!("2. {two}"),
+            "Way 2",
+            "Cancel"
+        ]
+    );
+}
+
+#[test]
+fn a_message_that_was_read_stays_away() {
+    let test = Page::new("a_message_that_was_read");
+    let failed = || test.run(RunStep::Idle, PlayWhy::NotStarted, 0);
+    failed();
+    test.click("OK");
+    // The host says both whenever the list changes.
+    failed();
+    test.unsaved(&[]);
+    assert_eq!(test.buttons(), [""; 0]);
+    test.run(RunStep::Idle, PlayWhy::Steam, 46);
+    test.click("OK");
+    test.run(RunStep::Preparing, PlayWhy::None, 0);
+    test.run(RunStep::Idle, PlayWhy::Steam, 46);
+    test.click("OK");
 }
 
 #[test]
@@ -516,7 +588,18 @@ fn saves_that_are_not_in_the_cloud() {
     assert!(test.has_text("on another PC or device since then? If so, start it in Steam instead."));
     test.press("\n");
     assert!(test.sent().is_empty());
+    // One wrong click must not take the only trace of a save away.
     test.click("Done in Steam");
+    assert!(test.sent().is_empty());
+    assert!(test.has_text("in Steam, and did Steam show the cloud as up to date?"));
+    test.press("\n");
+    assert!(test.sent().is_empty());
+    test.click("Done in Steam");
+    test.unsaved(&[]);
+    assert!(!test.has_text("Did you start"), "it is off the list");
+    test.unsaved(&[(OTHER, PlayWhy::Offline, true)]);
+    test.click("Done in Steam");
+    test.confirm("Done in Steam");
     assert!(test.sent() == [act(1, OTHER, RunAct::DoneInSteam)]);
     assert_eq!(test.button("Try again").accessible_enabled(), Some(false));
     test.take(PlayMsg::Answer {
@@ -554,7 +637,7 @@ fn saves_that_are_not_in_the_cloud() {
         (OTHER, PlayWhy::Offline, false),
         (APP, PlayWhy::Conflict, false),
     ]);
-    assert_eq!(test.app.play.unsaved(), 2);
+    assert_eq!(test.app.play.saves().only_here, 2);
     test.text("2 saves are not in the cloud");
     test.text("The list of saves that are only on this PC was damaged.");
     let one = [
@@ -582,9 +665,21 @@ fn saves_that_are_not_in_the_cloud() {
     test.open_page(None);
     test.run(RunStep::Idle, PlayWhy::None, 0);
     test.app.window.global::<RunView>().invoke_done(0);
+    test.settle();
+    assert!(test.sent().is_empty() && test.has_text("Have you checked in Steam"));
+    test.confirm("Done in Steam");
     assert!(test.sent() == [act(4, 0, RunAct::DoneInSteam)]);
     test.unsaved(&[]);
     assert!(!test.has_text("cloud") && test.buttons().is_empty());
+
+    // A build that can not hand games over does not offer it.
+    test.take(PlayMsg::Unsaved(vec![UnsavedApp {
+        app: OTHER,
+        why: PlayWhy::Crashed,
+        again: false,
+        in_steam: false,
+    }]));
+    assert_eq!(test.buttons(), ["Done in Steam"]);
 }
 
 #[test]
@@ -1184,6 +1279,29 @@ fn a_strip_that_goes_leaves_the_keys_working() {
     show(&test, run(1, RunStep::Idle, PlayWhy::None, 0));
     test.control("1");
     assert!(test.tab() == Tab::Games);
+
+    // Backwards, the next button has the focus before the last one has lost it.
+    for back in 0..=2 {
+        show(&test, unsaved(&[(1, PlayWhy::Offline, true)]));
+        test.click(&test.button("Done in Steam"));
+        // Cancel. The focus is above the list now.
+        test.press(Key::Return);
+        let go = || {
+            (0..3).for_each(|_| test.press(Key::Tab));
+            (0..back).for_each(|_| test.press(Key::Backtab));
+        };
+        go();
+        test.press(Key::Return);
+        let ask = test.app.window.global::<PlayAsk>().get_confirm();
+        assert_eq!(ask, ["Done in Steam", "Start in Steam", "Try again"][back]);
+        test.press(Key::Return);
+        go();
+        show(&test, unsaved(&[]));
+        test.control("5");
+        assert!(test.tab() == Tab::Account, "{back}");
+        test.control("1");
+        assert!(test.tab() == Tab::Games, "{back}");
+    }
 }
 
 /// Enter and the space key that are held down repeat themselves.
@@ -1418,8 +1536,22 @@ fn quit_and_sign_out_ask_while_a_save_is_only_here() {
     let test = Test::new("play-leave");
     test.library(variety());
     test.control("5");
-    show(&test, unsaved(&[(0, PlayWhy::Disk, false)]));
+    let quit_says = |want: &str| {
+        test.click(&test.button("Quit"));
+        assert!(test.sent().is_empty() && test.has_text(want), "{want}");
+        test.press(Key::Return);
+        assert!(test.sent().is_empty());
+    };
     test.sent();
+    show(&test, unsaved(&[(0, PlayWhy::Disk, false)]));
+    quit_says(text::LIST_DAMAGED);
+    show(&test, unsaved(&[]));
+    show(&test, run(1, RunStep::Saving, PlayWhy::None, 0));
+    quit_says(
+        "A save is still being copied to the Steam cloud. If that is stopped, it may stay only on \
+         this PC.",
+    );
+    show(&test, run(1, RunStep::Ended, PlayWhy::None, 0));
     show(&test, unsaved(&[(1, PlayWhy::Offline, true)]));
     test.click(&test.button("Quit"));
     assert!(test.sent().is_empty() && test.has_text("One save is only on this PC."));

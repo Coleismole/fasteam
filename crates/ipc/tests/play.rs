@@ -57,7 +57,12 @@ const ID: &str = "10_eula_0";
 
 /// The vectors of the spec, and one more of each kind with everything at its limit.
 fn all_to() -> Vec<HostMsg> {
-    let unsaved = |app, why, again| UnsavedApp { app, why, again };
+    let unsaved = |app, why, again| UnsavedApp {
+        app,
+        why,
+        again,
+        in_steam: false,
+    };
     let all = vec![
         PlayMsg::Play {
             app: APP,
@@ -330,9 +335,18 @@ fn what_breaks_a_limit_is_not_written() {
     refused(play(1, 1, vec![option(0, ""); 17]));
     refused(play(1, 1, vec![option(0, &"a".repeat(65))]));
     refused(play(1, 1, vec![option(0, "a\0b")]));
-    let unsaved = |app, why, again| UnsavedApp { app, why, again };
+    let unsaved = |app, why, again| UnsavedApp {
+        app,
+        why,
+        again,
+        in_steam: false,
+    };
     refused(PlayMsg::Unsaved(vec![unsaved(0, PlayWhy::Offline, false)]));
     refused(PlayMsg::Unsaved(vec![unsaved(0, PlayWhy::Disk, true)]));
+    refused(PlayMsg::Unsaved(vec![UnsavedApp {
+        in_steam: true,
+        ..unsaved(0, PlayWhy::Disk, false)
+    }]));
     refused(PlayMsg::Unsaved(vec![unsaved(1, PlayWhy::Disk, true); 34]));
     for (state, text) in [
         (TextState::Known, "a".repeat(1025)),

@@ -5,6 +5,12 @@ import { AimedButton, Body, Hint, QuestionBox, TickBox } from "parts.slint";
 
 export enum AskPlace { nowhere, page, strip }
 
+export struct WayItem {
+    text: string,
+    // The whole text. On the button its middle can be missing.
+    label: string,
+}
+
 // Which questions there are is decided by the program.
 export global PlayAsk {
     in property <AskPlace> place;
@@ -12,7 +18,7 @@ export global PlayAsk {
     in property <string> font;
     // Empty if one of the ways below has to be chosen.
     in property <string> confirm;
-    in property <[string]> ways;
+    in property <[WayItem]> ways;
 
     callback yes();
     callback way(index: int);
@@ -104,7 +110,8 @@ component Question inherits VerticalLayout {
         for way[index] in PlayAsk.ways: HorizontalLayout {
             alignment: start;
             AimedButton {
-                text: way;
+                text: way.text;
+                accessible-label: way.label;
                 accessible-description: PlayAsk.text;
                 chosen => { PlayAsk.way(index); }
             }
@@ -212,12 +219,21 @@ export component RunStrips inherits Rectangle {
     property <bool> asking: PlayAsk.place == AskPlace.strip;
     property <bool> shown: RunView.text != "" || RunView.refused != "" || RunView.unsaved-title != "" || asking;
     property <int> changes: RunView.changes;
-    // One of the buttons has the focus. When it goes, the keys would go nowhere.
-    property <bool> inside;
+    // Which of the buttons has the focus, 0 for none. When it goes, the keys would go nowhere.
+    property <int> inside;
+
+    // With Shift+Tab the next one has the focus before this one has lost it.
+    function focused(part: int, gained: bool) {
+        if gained {
+            inside = part;
+        } else if inside == part {
+            inside = 0;
+        }
+    }
 
     function leave() {
-        if inside {
-            inside = false;
+        if inside != 0 {
+            inside = 0;
             anchor.focus();
         }
     }
@@ -238,7 +254,8 @@ export component RunStrips inherits Rectangle {
     // The page below keeps most of the smallest window. The rest scrolls.
     height: shown ? min(200px, strips.preferred-height) + 1px : 0px;
     background: shown ? Palette.alternate-background : transparent;
-    clip: true;
+    // Nothing inside of an empty clip can take the focus, and `leave` needs that.
+    clip: shown;
 
     if shown: Rectangle {
         y: parent.height - self.height;
@@ -277,7 +294,7 @@ export component RunStrips inherits Rectangle {
                     enabled: !RunView.busy;
                     accessible-description: RunView.text;
                     chosen => { RunView.press(); }
-                    focused(has) => { inside = has; }
+                    focused(has) => { root.focused(1, has); }
                 }
             }
             if RunView.refused != "": Body {
@@ -286,15 +303,15 @@ export component RunStrips inherits Rectangle {
             }
             // It takes the place of the list, which can be long.
             if asking: Question {
-                init => { inside = true; }
-                focused(has) => { inside = has; }
+                init => { inside = 2; }
+                focused(has) => { root.focused(2, has); }
             }
             if RunView.unsaved-title != "": Body {
                 text: RunView.unsaved-title;
                 font-weight: 600;
                 accessible-live-region: assertive;
             }
-            for item in asking ? [] : RunView.unsaved: VerticalLayout {
+            for item[row] in asking ? [] : RunView.unsaved: VerticalLayout {
                 spacing: 4px;
                 Body {
                     text: item.text;
@@ -309,21 +326,21 @@ export component RunStrips inherits Rectangle {
                         enabled: !item.busy;
                         accessible-description: item.text;
                         chosen => { RunView.again(item.app); }
-                        focused(has) => { inside = has; }
+                        focused(has) => { root.focused(3 * row + 3, has); }
                     }
                     if item.can-in-steam: StripButton {
                         text: "Start in Steam";
                         enabled: !item.busy;
                         accessible-description: item.text;
                         chosen => { RunView.in-steam(item.app); }
-                        focused(has) => { inside = has; }
+                        focused(has) => { root.focused(3 * row + 4, has); }
                     }
                     StripButton {
                         text: "Done in Steam";
                         enabled: !item.busy;
                         accessible-description: item.text;
                         chosen => { RunView.done(item.app); }
-                        focused(has) => { inside = has; }
+                        focused(has) => { root.focused(3 * row + 5, has); }
                     }
                 }
             }

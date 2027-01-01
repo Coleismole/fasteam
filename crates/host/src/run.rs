@@ -147,6 +147,7 @@ impl Games {
             app: 0,
             why: PlayWhy::Disk,
             again: false,
+            in_steam: false,
         };
         let bad = (self.machine.trouble() == Trouble::Bad).then_some(bad);
         let games = self
@@ -158,6 +159,7 @@ impl Games {
                 app: entry.app,
                 why: entry.why,
                 again: self.machine.can_try(entry.app),
+                in_steam: self.in_steam,
             });
         // The game that runs is in the note, but nobody knows yet how it ends.
         let open = self.is_open().then(|| self.machine.view().app);

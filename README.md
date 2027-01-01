@@ -116,9 +116,10 @@ This describes what is built. As said above, all of it is switched off with the 
   anti-cheat software, games that can be played with others, and games of which it cannot tell are left to Steam. So are
   those that need a launcher, a setup step or a part of Steam that fasteam does not have. The page of a game says why.
 - There is no Steam overlay, no Steam controller layout and no pop-up for achievements.
-- It loads the cloud saves before a start and sends them after the game has ended. It never chooses between two saves: if
-  they differ, it starts nothing and sends you to Steam.
-- **A save that is not in the cloud stands in a line on every tab until it is.** Quit and Sign out ask first.
+- For a game with Steam Cloud switched on, it loads the cloud saves before a start and sends them after the game has ended.
+  It never chooses between two saves: if they differ, it starts nothing and sends you to Steam.
+- **If such a save could not be sent, or fasteam cannot tell, a line on every tab says so** until it is sent or you say that
+  Steam has it. Quit and Sign out ask first. Saves of games without Steam Cloud, or with it switched off, stay on this PC.
 - "Start in Steam" closes fasteam's connection, starts Steam and lets it start the game. Downloads here stop.
 - Launch options are those of Steam. A change counts there, too.
 

@@ -138,6 +138,10 @@ const ALL_CAN_PLAY: u8 = 31;
 const RUN_FOREIGN: u8 = 1;
 const RUN_STAYS: u8 = 2;
 
+// Flags of each row of `Unsaved`.
+const UNSAVED_AGAIN: u8 = 1;
+const UNSAVED_IN_STEAM: u8 = 2;
+
 // Flags of `Goals`, `Extras` and `Groups`.
 pub const PART_FIRST: u8 = 1;
 pub const PART_LAST: u8 = 2;
@@ -173,6 +177,8 @@ pub struct UnsavedApp {
     pub why: PlayWhy,
     /// fasteam can try it again.
     pub again: bool,
+    /// This build can hand the game over to Steam.
+    pub in_steam: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -478,7 +484,9 @@ pub(crate) fn encode_play(f: &mut Frame, m: &PlayMsg) -> Option<()> {
             put_count(f, apps.len())?;
             apps.iter().try_for_each(|unsaved| {
                 put_u32(f, unsaved.app)?;
-                f.put(&[unsaved.why as u8, unsaved.again as u8])
+                let flags = (unsaved.again as u8 * UNSAVED_AGAIN)
+                    | (unsaved.in_steam as u8 * UNSAVED_IN_STEAM);
+                f.put(&[unsaved.why as u8, flags])
             })
         }
         PlayMsg::LaunchText { app, state, text } => {
@@ -674,9 +682,14 @@ pub(crate) fn decode_play(kind: u8, body: &[u8]) -> Option<PlayMsg> {
         }
         HOST_UNSAVED => PlayMsg::Unsaved(list(f, MAX_UNSAVED, |f| {
             let (app, why) = (f.u32()?, PlayWhy::from_u8(f.u8()?)?);
-            let again = f.bool()?;
-            let good = app != 0 || why == PlayWhy::Disk && !again;
-            good.then_some(UnsavedApp { app, why, again })
+            let flags = f.bits(UNSAVED_AGAIN | UNSAVED_IN_STEAM)?;
+            let good = app != 0 || why == PlayWhy::Disk && flags == 0;
+            good.then_some(UnsavedApp {
+                app,
+                why,
+                again: flags & UNSAVED_AGAIN != 0,
+                in_steam: flags & UNSAVED_IN_STEAM != 0,
+            })
         })?),
         HOST_LAUNCH_TEXT => {
             let (app, state) = (app(f)?, TextState::from_u8(f.u8()?)?);

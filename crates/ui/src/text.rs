@@ -113,20 +113,38 @@ pub const STILL_SAVING: &str =
 /// For a game whose cloud is off.
 pub const STILL_BUSY: &str = "fasteam is looking after the save of a game. Try again in a moment.";
 
+pub const LIST_DAMAGED: &str = "The list of saves that are only on this PC was damaged.";
+
+/// What could be lost sight of at a Quit.
+#[derive(Default)]
+pub struct Saves {
+    pub only_here: usize,
+    /// Nobody knows what was on the list.
+    pub damaged: bool,
+    /// One is being sent. After a minute the host lets a Quit stop that.
+    pub on_its_way: bool,
+}
+
 /// What is asked before a Quit or a Sign out. Empty if there is nothing to ask.
-pub fn leaving(downloads: bool, saves: usize) -> String {
+pub fn leaving(downloads: bool, saves: Saves) -> String {
     const DOWNLOADS: &str = "There are unfinished downloads. They stop now, and Steam or fasteam \
                              can continue them later.";
-    let saves = match saves {
+    const SENDING: &str =
+        "A save is still being copied to the Steam cloud. If that is stopped, it \
+                           may stay only on this PC.";
+    let only_here = match saves.only_here {
         0 => String::new(),
         1 => "One save is only on this PC.".to_owned(),
-        _ => format!("{saves} saves are only on this PC."),
+        n => format!("{n} saves are only on this PC."),
     };
-    match (saves.is_empty(), downloads) {
-        (false, true) => format!("{saves} {DOWNLOADS}"),
-        (true, true) => DOWNLOADS.to_owned(),
-        _ => saves,
-    }
+    let all = [
+        (saves.on_its_way, SENDING),
+        (saves.only_here > 0, &only_here),
+        (saves.damaged, LIST_DAMAGED),
+        (downloads, DOWNLOADS),
+    ];
+    let all: Vec<_> = all.iter().filter(|one| one.0).map(|one| one.1).collect();
+    all.join(" ")
 }
 
 pub fn denied(denial: Denial) -> &'static str {

@@ -8,11 +8,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use slint::{Model, ModelRc, SharedString, Timer, VecModel};
+use slint::{Model, ModelRc, Timer, VecModel};
 
 use crate::{
     fonts, library, text, App, AskPlace, DlcItem, ExtraView, Fold, GoalItem, LicenceItem, Main,
-    PlayAsk, PlayView, RunView, UnsavedItem,
+    PlayAsk, PlayView, RunView, UnsavedItem, WayItem,
 };
 use fasteam_ipc::{
     Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
@@ -27,7 +27,10 @@ const NO_REACTION: &str = "The game does not react. Close it in its own window."
 const PATIENCE: Duration = Duration::from_secs(30);
 /// Characters on a button.
 const MAX_WAY: usize = 40;
-const LIST_DAMAGED: &str = "The list of saves that are only on this PC was damaged.";
+/// The question before the last trace of it goes.
+const CHECKED_IN_STEAM: &str =
+    "Have you checked in Steam that the saves of your last games are in the \
+                                cloud? fasteam cannot tell which ones were on the list.";
 const CHECK_IN_STEAM: &str = "Check your last games in Steam.";
 const NOT_YET_SAVED: &str = "Steam does not say yet that this save is in the cloud.";
 const NO_GOALS: &str = "Steam has no achievements for this game, or did not answer.";
@@ -209,6 +212,8 @@ enum Question {
         strip: bool,
     },
     Again(u32),
+    /// Before a save leaves the list. 0 for the list itself.
+    Done(u32),
 }
 
 /// An order without an answer.
@@ -438,6 +443,7 @@ impl State {
             }
             Question::InSteam { app, strip } => self.act(app, RunAct::InSteam, strip),
             Question::Again(app) => self.act(app, RunAct::SaveAgain, true),
+            Question::Done(app) => self.act(app, RunAct::DoneInSteam, true),
         }
     }
 
@@ -478,7 +484,10 @@ impl State {
                 let run = self.run.as_ref().filter(|run| run.app == app);
                 run.is_some_and(|run| run.step == RunStep::Running)
             }
-            Some(Question::InSteam { app, strip: true }) => unsaved(app).is_some(),
+            Some(Question::InSteam { app, strip: true }) => {
+                unsaved(app).is_some_and(|one| one.in_steam)
+            }
+            Some(Question::Done(app)) => unsaved(app).is_some(),
             Some(Question::InSteam { app, strip: false }) => on_page(app, CAN_IN_STEAM),
             Some(Question::Again(app)) => unsaved(app).is_some_and(|one| one.again),
         };
@@ -530,7 +539,11 @@ impl State {
                 self.clashes.remove(&app);
                 let old = self.run.take();
                 let old = old.filter(|old| (old.app, old.step) == (app, step));
-                let (asked, deaf) = old.map_or((false, false), |old| (old.asked, old.deaf));
+                let (asked, deaf) = old
+                    .as_ref()
+                    .map_or((false, false), |old| (old.asked, old.deaf));
+                // The host says it again whenever the list changes.
+                let read = old.is_some_and(|old| old.read && (old.why, old.code) == (why, code));
                 self.run = Some(Run {
                     app,
                     step,
@@ -540,7 +553,7 @@ impl State {
                     stays,
                     asked,
                     deaf,
-                    read: false,
+                    read,
                 });
                 self.strip_refused.clear();
             }
@@ -637,7 +650,7 @@ impl State {
 /// The lists that the window shows. They stay, so that a list keeps its place.
 #[derive(Default)]
 struct Models {
-    ways: Rc<VecModel<SharedString>>,
+    ways: Rc<VecModel<WayItem>>,
     unsaved: Rc<VecModel<UnsavedItem>>,
     goals: Rc<VecModel<GoalItem>>,
     dlc: Rc<VecModel<DlcItem>>,
@@ -774,7 +787,8 @@ impl Games {
             None
         }));
         run.on_done(on!(|state, app| {
-            state.act(app as u32, RunAct::DoneInSteam, true)
+            state.question = Some(Question::Done(app as u32));
+            None
         }));
         extra.on_toggle(on!(|state, fold| state.toggle(fold)));
         extra.on_launch_edited(on!(|state, text| {
@@ -914,10 +928,17 @@ impl Games {
         state.check_question();
     }
 
-    /// How many saves are only on this PC, for the question before a Quit.
-    pub fn unsaved(&self) -> usize {
+    /// For the question before a Quit.
+    pub fn saves(&self) -> text::Saves {
         let state = self.state.borrow();
-        state.unsaved.iter().filter(|one| one.app != 0).count()
+        text::Saves {
+            only_here: state.unsaved.iter().filter(|one| one.app != 0).count(),
+            damaged: state.unsaved.iter().any(|one| one.app == 0),
+            on_its_way: state
+                .run
+                .as_ref()
+                .is_some_and(|run| run.step == RunStep::Saving && !run.stays),
+        }
     }
 
     fn clash(&self, app: u32, state: &State) -> Option<[String; 2]> {
@@ -953,7 +974,7 @@ impl Games {
             Some(Question::Way(app)) => {
                 let facts = state.page.as_ref().and_then(|page| page.facts.as_ref());
                 let options = facts.map_or(&[][..], |facts| &facts.options);
-                ways = options.iter().map(way).collect();
+                ways = way_items(options);
                 let name = self.name(app);
                 (app, format!("How do you want to start {name}?"))
             }
@@ -980,8 +1001,24 @@ impl Games {
                 );
                 (app, text)
             }
+            Some(Question::Done(0)) => {
+                confirm = "Done in Steam";
+                (0, CHECKED_IN_STEAM.to_owned())
+            }
+            Some(Question::Done(app)) => {
+                confirm = "Done in Steam";
+                let name = self.name(app);
+                let text = format!(
+                    "Did you start and close {name} in Steam, and did Steam show the cloud as up \
+                     to date?"
+                );
+                (app, text)
+            }
         };
-        (&text, &ways).hash(shape);
+        text.hash(shape);
+        for way in &ways {
+            way.text.as_str().hash(shape);
+        }
         view.set_font(fonts::family(&self.name(app)).into());
         view.set_text(text.into());
         view.set_confirm(confirm.into());
@@ -1008,8 +1045,13 @@ impl Games {
         // With the gate shut nobody has asked the core, so "unknown" would be wrong. Of a save that
         // is only here, the strip says more: what the core remembers can be from before the game.
         let only_here = page.is_some_and(|page| state.unsaved.iter().any(|o| o.app == page.app));
+        let plays = page.is_some_and(|page| {
+            use RunStep::{Running, Saving, Starting};
+            let run = state.run.as_ref().filter(|run| run.app == page.app);
+            run.is_some_and(|run| matches!(run.step, Starting | Running | Saving))
+        });
         let cloud = match facts {
-            _ if only_here => "",
+            _ if only_here || plays => "",
             Some(facts) if facts.why != PlayWhy::Gate || facts.cloud != Cloud::Unknown => {
                 cloud(facts.cloud)
             }
@@ -1060,7 +1102,7 @@ impl Games {
         let item = |one: &UnsavedApp| {
             let list = one.app == 0;
             let (text, why) = match list {
-                true => (LIST_DAMAGED.to_owned(), CHECK_IN_STEAM.to_owned()),
+                true => (text::LIST_DAMAGED.to_owned(), CHECK_IN_STEAM.to_owned()),
                 false => (
                     upper(self.name(one.app)),
                     why_unsaved(one.why, self.clash(one.app, state)),
@@ -1072,7 +1114,7 @@ impl Games {
                 text: text.into(),
                 why: why.into(),
                 can_again: one.again && !list,
-                can_in_steam: !list,
+                can_in_steam: one.in_steam && !list,
                 busy: state.busy(one.app),
             }
         };
@@ -1085,7 +1127,8 @@ impl Games {
         };
         (&text, button, &state.strip_refused, &title).hash(&mut strips);
         for item in &items {
-            (item.text.as_str(), item.why.as_str(), item.can_again).hash(&mut strips);
+            let can = (item.can_again, item.can_in_steam);
+            (item.text.as_str(), item.why.as_str(), can).hash(&mut strips);
         }
         let strips = strips.finish();
         strips.hash(shape);
@@ -1182,16 +1225,41 @@ impl Games {
     }
 }
 
-fn way(option: &PlayOption) -> SharedString {
-    match option.text.as_str() {
-        "" => format!("Way {}", option.number).into(),
-        // A button cannot break its text, and the window can be narrow.
-        text if text.chars().count() > MAX_WAY => {
-            let start: String = text.chars().take(MAX_WAY).collect();
-            format!("{start}...").into()
+/// Ways that look the same get a number in front.
+fn way_items(options: &[PlayOption]) -> Vec<WayItem> {
+    let full = |option: &PlayOption| match option.text.as_str() {
+        "" => format!("Way {}", option.number),
+        text => text.to_owned(),
+    };
+    let shown: Vec<_> = options
+        .iter()
+        .map(|option| shorten(&full(option)))
+        .collect();
+    let item = |(at, option): (usize, &PlayOption)| {
+        let twins = shown.iter().filter(|other| **other == shown[at]).count();
+        let number = match twins {
+            1 => String::new(),
+            _ => format!("{}. ", at + 1),
+        };
+        WayItem {
+            text: format!("{number}{}", shown[at]).into(),
+            label: format!("{number}{}", full(option)).into(),
         }
-        text => text.into(),
+    };
+    options.iter().enumerate().map(item).collect()
+}
+
+/// A button cannot break its text, and the window can be narrow. Ways often differ only at the end,
+/// so the middle goes.
+fn shorten(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX_WAY {
+        return text.to_owned();
     }
+    let half = MAX_WAY / 2;
+    let start: String = chars[..half].iter().collect();
+    let end: String = chars[chars.len() - half..].iter().collect();
+    format!("{start}...{end}")
 }
 
 fn dlc_item(dlc: &DlcRow) -> DlcItem {
@@ -1304,7 +1372,7 @@ impl App {
         if self.play.page() != page {
             self.play.open_page(page);
         }
-        let leaving = text::leaving(downloads, self.play.unsaved());
+        let leaving = text::leaving(downloads, self.play.saves());
         self.window.global::<Main>().set_leaving(leaving.into());
         self.play.show(&self.play_views());
     }
