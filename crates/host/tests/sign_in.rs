@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
 use common::window::{self, *};
-use common::{fake_steam_with_registry, holds, wait_for, Mock, LONG, MENU_QUIT, MENU_RESUME};
+use common::{fake_steam_with_registry, holds, wait_for, Mock, LONG, MENU_QUIT};
 use fasteam_auth::MockService;
 use fasteam_ipc::{
     rows, AuthView, ByeReason, CodeKind, CoreState, Denial, HostMsg, LibGap, Logon, Note,
@@ -856,8 +856,7 @@ fn takeover_at_every_stage() {
         if stored {
             // With Steam gone, one click brings everything back.
             drop(steam);
-            mock.menu(MENU_RESUME);
-            mock.wait_state("ready", |s| s.state == CoreState::Ready);
+            mock.resume_after_steam();
             assert_eq!(mock.host().map(|host| host.pid), Some(parked.pid));
             wait_for("sign-in", LONG, || {
                 (count(&mock, "core.log_on") == 2).then_some(())
