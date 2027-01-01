@@ -270,28 +270,34 @@ mod tests {
     #[test]
     fn golden_messages() {
         let steam_id = 0x0110_0001_0000_0007;
-        for (name, message, want) in [
-            (
-                "qr",
-                qr_begin(),
-                "0A 07 66 61 73 74 65 61 6D 10 01 1A 0D 0A 07 66 61 73 74 65 61 6D 10 01 18 14",
-            ),
-            ("key", password_key(b"ab"), "0A 02 61 62"),
+        // Our name with its length, and the details of the device that begin with it.
+        let text: String = DEVICE_NAME.iter().map(|b| format!(" {b:02X}")).collect();
+        let name = format!("0A {:02X}{text}", DEVICE_NAME.len());
+        let device = format!("{:02X} {name} 10 01 18 14", DEVICE_NAME.len() + 6);
+        for (what, message, want) in [
+            ("qr", qr_begin(), format!("{name} 10 01 1A {device}")),
+            ("key", password_key(b"ab"), "0A 02 61 62".into()),
             (
                 "password",
                 password_begin(b"ab", b"QUI=", 300),
-                "0A 07 66 61 73 74 65 61 6D 12 02 61 62 1A 04 51 55 49 3D 20 AC 02 30 01 38 01 \
-                 42 06 43 6C 69 65 6E 74 4A 0D 0A 07 66 61 73 74 65 61 6D 10 01 18 14",
+                format!(
+                    "{name} 12 02 61 62 1A 04 51 55 49 3D 20 AC 02 30 01 38 01 \
+                     42 06 43 6C 69 65 6E 74 4A {device}"
+                ),
             ),
             (
                 "code",
                 code(1, steam_id, b"AB12C", 3),
-                "08 01 11 07 00 00 00 01 00 10 01 1A 05 41 42 31 32 43 20 03",
+                "08 01 11 07 00 00 00 01 00 10 01 1A 05 41 42 31 32 43 20 03".into(),
             ),
-            ("poll", poll(1, &[1, 2, 3]), "08 01 12 03 01 02 03"),
-            ("revoke", revoke(b"a.b.c"), "0A 05 61 2E 62 2E 63 10 01"),
+            ("poll", poll(1, &[1, 2, 3]), "08 01 12 03 01 02 03".into()),
+            (
+                "revoke",
+                revoke(b"a.b.c"),
+                "0A 05 61 2E 62 2E 63 10 01".into(),
+            ),
         ] {
-            assert_eq!(message.as_bytes(), hex(want), "{name}");
+            assert_eq!(message.as_bytes(), hex(&want), "{what}");
         }
     }
 
