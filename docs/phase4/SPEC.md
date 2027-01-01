@@ -456,6 +456,7 @@ The texts say what fasteam announces, not what others see: that we do not know.
 
 - A ComboBox changes it. Below, once and for good: "fasteam announces this each time it signs in, until you change it. Online turns to away after 5 minutes without keyboard or mouse. A phone or browser that is signed in can show another state."
 - **List**, virtualised, rows 48 px: picture 32 x 32, nickname or name, state or "Playing <name>", number of unread messages. Order: received requests, unread, playing, online, away and busy, offline; by name inside. A search field as in Games. A name that is missing is "Unknown". Without rows: "No friends yet."; with the flag 4: "Steam has not loaded your friends list yet."
+- **While nothing is announced, or Offline, a friend without a state is "State not known", not "Offline":** in S-1 no friend had another state then.
 - Game name: from the window's own library, else `game`, else "Playing a game".
 - A received or sent request has one button, **Open in web view** (`Page::Requests`), and the text "Accept or decline it on Steam's page."
 - Enter, double-click or **Chat** opens the chat; the menu of a row has **Chat** and **Profile page**. No button for a game, for joining or for inviting.

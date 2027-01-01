@@ -34,7 +34,7 @@ const TAB_CHECK: Duration = Duration::from_secs(5);
 const TAB_MESSAGES: u32 = 3;
 
 /// The gate `PROVEN_LINK` of the core. Once it is open, a signed-in run without a link is not valid.
-const LINK_PROVEN: bool = false;
+const LINK_PROVEN: bool = true;
 /// Until the program has ended and the host has cleaned up behind it, with some time to spare.
 const WEB_END: Duration = Duration::from_secs(7);
 /// After the key, until the host has heard of the chat.

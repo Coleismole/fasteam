@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use fasteam_ipc::{
-    FriendRow, Look, Mood, Notify, Own, Page as WebPage, Presence, Relation, Show, Social,
+    FriendRow, Look, Mood, Notify, Own, Page as WebPage, Presence, Relation, Show, Shown, Social,
     SocialReach, UiMsg, WebState, MAY_ANNOUNCE,
 };
 use slint::{ComponentHandle, Model, ModelNotify, ModelTracker};
@@ -149,6 +149,8 @@ pub struct People {
     friends: RefCell<Option<Vec<Friend>>>,
     /// The core has no list.
     missing: Cell<bool>,
+    /// We announce nothing, so Steam does not tell the states of friends.
+    blind: Cell<bool>,
     places: RefCell<Vec<Place>>,
     /// `None` until the host has said it.
     unread: RefCell<Option<Vec<(u32, u16)>>>,
@@ -166,6 +168,7 @@ impl People {
         People {
             friends: RefCell::default(),
             missing: Cell::default(),
+            blind: Cell::new(true),
             places: RefCell::default(),
             unread: RefCell::default(),
             lost_texts: RefCell::default(),
@@ -338,6 +341,10 @@ impl People {
         Some(self.build(friend))
     }
 
+    fn mood(&self, mood: Mood) -> &'static str {
+        text::mood(mood, self.blind.get())
+    }
+
     fn build(&self, friend: &Friend) -> FriendItem {
         let name = friend.shown_name();
         let lost = self.lost_texts.borrow();
@@ -347,7 +354,7 @@ impl People {
                 let known = self.games.name(friend.app).filter(|_| friend.app != 0);
                 text::playing(&known.unwrap_or_else(|| friend.game.clone()))
             }
-            Relation::Friend => text::mood(friend.mood).to_owned(),
+            Relation::Friend => self.mood(friend.mood).to_owned(),
             relation => text::request(relation).to_owned(),
         };
         let unread = self.unread(friend.id).unwrap_or(0);
@@ -355,9 +362,9 @@ impl People {
             // Somebody can be busy or away in a game.
             (Relation::Friend, mood) if friend.plays() => {
                 let playing = state.replacen("Playing", "playing", 1);
-                format!("{name}, {}, {playing}", text::mood(mood).to_lowercase())
+                format!("{name}, {}, {playing}", self.mood(mood).to_lowercase())
             }
-            (Relation::Friend, mood) => format!("{name}, {}", text::mood(mood).to_lowercase()),
+            (Relation::Friend, mood) => format!("{name}, {}", self.mood(mood).to_lowercase()),
             _ => format!("{name}. {state}"),
         };
         if unread > 0 {
@@ -569,6 +576,11 @@ impl App {
         self.doors.borrow_mut().social = Some(social);
         // Only here: until the host answers, the switch shows what was clicked.
         self.window.global::<Web>().set_keep(social.keep);
+        let blind = matches!(social.shown, Shown::Nothing | Shown::Offline);
+        if self.people.blind.replace(blind) != blind {
+            self.people.redraw(|friend| friend.mood == Mood::Offline);
+            self.show_chat_head();
+        }
         self.show_friends();
         let unset = social.can & MAY_ANNOUNCE != 0 && social.own == Presence::Unset;
         let asks = self.state.borrow_mut().set_unset(unset);

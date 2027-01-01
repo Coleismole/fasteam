@@ -53,8 +53,8 @@ jobs:
           cmd /c "cargo test --locked --no-fail-fast --workspace 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 30 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 120) -join '%0A')"
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
           }
           exit $code
       - run: ./tools/check-repo.ps1
@@ -85,8 +85,8 @@ jobs:
           cmd /c "cargo test --locked --no-fail-fast -p fasteam-core -p fasteam --features fasteam/attended 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 30 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 120) -join '%0A')"
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
           }
           exit $code
 
@@ -219,6 +219,8 @@ jobs:
             Write-Output "::warning title=Not measured::$($result.not_measured -join ', '): no WebView2 runtime"
           }
           [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, ($lines -join "`n") + "`n")
+          # The summary needs an account, a notice does not.
+          Write-Output "::notice title=Benchmark with the mock core::$(($lines | Where-Object { $_ -match '^\|' }) -join '%0A')"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fasteam-${{ github.sha }}

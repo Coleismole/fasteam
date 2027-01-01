@@ -2532,15 +2532,16 @@ mod tests {
 
     #[test]
     fn social_reach_needs_every_method_in_the_known_form() {
-        // Also with the gate for the link open, which only a live test can do.
+        // With the gate for the link shut, and then open.
         let check = |setup: Setup, want: SocialReach, what: &str| {
             let (_test, mut core) = running(setup);
             let shut = match want {
                 SocialReach::Full => SocialReach::Read,
                 want => want,
             };
-            assert_eq!(core.social_reach().code(), shut.code(), "{what}");
             assert_eq!(core.social_can(), 0);
+            core.social.open_gates(false, false, false);
+            assert_eq!(core.social_reach().code(), shut.code(), "{what}");
             core.social.open_gates(true, false, false);
             assert_eq!(core.social_reach().code(), want.code(), "{what}");
             assert_eq!(core.social_can(), 0);
