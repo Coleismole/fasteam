@@ -44,11 +44,11 @@ jobs:
       # Job logs need a GitHub account, annotations do not. So show there what failed.
       - name: Test
         run: |
-          cmd /c "cargo test --locked --workspace 2>&1" | Tee-Object -Variable output
+          cmd /c "cargo test --locked --no-fail-fast --workspace 2>&1" | Tee-Object -Variable output
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $lines = @($output | Select-String -Pattern 'panicked at|FAILED|error: test failed' -Context 0, 4 | ForEach-Object { $_.Line; $_.Context.PostContext })
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 40) -join '%0A')"
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
           }
           exit $code
       - run: ./tools/check-repo.ps1
@@ -72,7 +72,15 @@ jobs:
         run: rustup toolchain install
       - run: cargo clippy --locked -p fasteam-core -p fasteam --features fasteam/attended --all-targets -- -D warnings
       - run: cargo build --locked -p fasteam-ui -p fasteam-web
-      - run: cargo test --locked -p fasteam-core -p fasteam --features fasteam/attended
+      - name: Test
+        run: |
+          cmd /c "cargo test --locked --no-fail-fast -p fasteam-core -p fasteam --features fasteam/attended 2>&1" | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
+            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
+          }
+          exit $code
 
   # One job, so the bytes that were tested are the bytes in the zip.
   release:
@@ -121,8 +129,13 @@ jobs:
       # The CPU limit of an open window. A share of time, because the cost of a tick depends on the PC.
       - name: Must fail, 1% of a core busy with a library open
         run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --signed-in --mock-extra spin_pct=1 --expect-fail cpu
-      - name: Must fail, 2,000 friends per second change their state
-        run: ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --friends --mock-extra friend_churn=2000 --expect-fail cpu
+      # The same with the list of friends and a chat open.
+      - name: Must fail, 1% of a core busy with friends open
+        run: |
+          ./target/release/fasteam-bench.exe run --dir $env:APP --core mock --friends --mock-extra spin_pct=1 --expect-fail cpu | Tee-Object -Variable output
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { Write-Output "::error title=Must fail with friends::$(($output | Select-Object -Last 40) -join '%0A')" }
+          exit $code
       - name: Rehearse signing on copies
         run: |
           $copies = Join-Path $env:RUNNER_TEMP 'signing-rehearsal'

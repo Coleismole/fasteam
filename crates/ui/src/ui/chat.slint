@@ -96,8 +96,7 @@ component Lines inherits ListView {
     callback touched();
     // A row that had the focus is out of sight.
     callback left();
-    // The row that has the focus, or -1.
-    property <int> inside: -1;
+    property <int> inside <=> Chat.inside;
     out property <bool> has-row: inside >= 0;
     property <bool> on-button;
     // Where that row is in the list.
@@ -111,6 +110,7 @@ component Lines inherits ListView {
     mouse-drag-pan-enabled: false;
 
     property <int> jump: Chat.jump;
+    property <int> lost: Chat.lost;
 
     function look() {
         Chat.at-end = self.content-y <= self.visible-height - self.content-height + 8px;
@@ -177,8 +177,14 @@ component Lines inherits ListView {
         leave-unseen();
     }
 
-    init => { to-end(); }
+    init => {
+        // It may be from the page of another chat.
+        inside = -1;
+        to-end();
+    }
     changed jump => { to-end(); }
+    // A row that is destroyed does not say that it has lost the focus.
+    changed lost => { leave(); }
     changed has-older => { leave-older(); }
     changed content-y => { leave-older(); }
     // Rows have come or have become higher.
@@ -409,6 +415,8 @@ export component ChatPage inherits FocusScope {
     // Which button "Try again" is there: none, the one in the list or the one of the notice.
     property <int> retry: !Chat.can-retry ? 0 : Chat.empty-text != "" ? 1 : 2;
     property <bool> on-retry;
+    // The field or Send has the focus, or had it when both went away.
+    property <bool> on-field;
 
     // What had the focus is gone. The page itself takes it, or Escape would stop working. Never the
     // field: the next Enter may be meant for the button that was there, and would send the text.
@@ -419,15 +427,28 @@ export component ChatPage inherits FocusScope {
         }
     }
 
+    function field-focused(gained: bool) {
+        if gained || Chat.has-field {
+            on-field = gained;
+        }
+    }
+
     init => {
         if Chat.has-field {
             field.focus();
+            // It has the focus from the start, which is no change.
+            on-field = true;
         } else {
             back.focus();
         }
     }
-    // Slint takes the focus from a field that goes away.
-    changed has-field => { hold(); }
+    // Slint takes the focus from a field that goes away, but perhaps only at the next key.
+    changed has-field => {
+        if on-field && !has-field {
+            on-field = false;
+            self.focus();
+        }
+    }
     changed retry => {
         if on-retry {
             on-retry = false;
@@ -581,6 +602,7 @@ export component ChatPage inherits FocusScope {
                 field := Composer {
                     label: "Message to \{Chat.head.name}";
                     page(pages) => { list.scroll(pages * list.visible-height); }
+                    changed has-focus => { field-focused(self.has-focus || send.has-focus); }
                 }
                 VerticalLayout {
                     alignment: end;
@@ -591,6 +613,7 @@ export component ChatPage inherits FocusScope {
                             Chat.send();
                             field.focus();
                         }
+                        changed has-focus => { field-focused(self.has-focus || field.has-focus); }
                     }
                 }
             }

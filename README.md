@@ -13,8 +13,9 @@ are no releases, and the builds are not meant for users.
 **Installing, updating, verifying and uninstalling work, but are new.** With the real core they were tested with one small
 test app of Valve, not with a large game. They work only with Steam versions that fasteam knows.
 
-**Chat and showing your state to friends are built, but switched off with the real core** until live tests have shown that
-they are safe. Until then they work only with the mock core described below. fasteam cannot start games.
+**With the real core, chats can be read, but not answered. Writing, and showing your state to friends, are built but
+switched off** until live tests have shown that they are safe. Until then they work only with the mock core described below.
+fasteam cannot start games.
 
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md),
 [Phase 3](docs/phase3/SPEC.md) and [Phase 4](docs/phase4/SPEC.md).
@@ -55,7 +56,8 @@ be installed in Steam once), DLC and beta versions, rules for automatic updates,
 
 ## Friends and chat
 
-This describes what is built. As said above, announcing a state and chat are switched off with the real core.
+This describes what is built. As said above, announcing a state and writing are switched off with the real core. While fasteam
+announces nothing, Steam does not tell it the state of your friends, and the list says "State not known".
 
 - **fasteam shows nothing about you until you choose a state in the tab Friends**: Online, Invisible or Offline. From then
   on it announces that state each time it signs in, until you change it. Online turns to away after 5 minutes without

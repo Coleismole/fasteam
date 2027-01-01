@@ -27,9 +27,9 @@ fasteam VERSION - development build
 ===================================
 
 A lightweight desktop client for Steam on Windows. This is a test version: it can sign in, show your
-library, install, update, verify and uninstall games, and open Steam's web pages. Chat and showing you
-to your friends are switched off until tests have proven them. It cannot start games. It is meant for
-developers only.
+library, install, update, verify and uninstall games, and open Steam's web pages. Writing to
+friends and showing them your state are switched off until tests have proven them. It cannot start
+games. It is meant for developers only.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve

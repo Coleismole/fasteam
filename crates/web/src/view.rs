@@ -30,8 +30,8 @@ const LOCAL: [&str; 5] = [
 
 pub enum Event {
     Ready(View),
-    /// It could not be made, or not with all settings.
-    Failed,
+    /// It could not be made, or not with all settings. With the number of Windows.
+    Failed(u32),
     /// Another page is open. The guard already knows it.
     Opened,
     /// A navigation was stopped.
@@ -109,8 +109,8 @@ pub fn start(
             let made = result
                 .and_then(|()| env.ok_or_else(|| E_POINTER.into()))
                 .and_then(|env| make_controller(window, &env, keep, ears));
-            if made.is_err() {
-                on(Event::Failed);
+            if let Err(e) = made {
+                on(failed(&e));
             }
             Ok(())
         }));
@@ -123,9 +123,13 @@ pub fn start(
             &made,
         )
     };
-    if started.is_err() {
-        on(Event::Failed);
+    if let Err(e) = started {
+        on(failed(&e));
     }
+}
+
+fn failed(error: &windows::core::Error) -> Event {
+    Event::Failed(error.code().0 as u32)
 }
 
 fn make_controller(
@@ -155,7 +159,7 @@ fn make_controller(
                     .and_then(|controller| make_view(&env, controller, keep, &ears));
                 on(match made {
                     Ok(view) => Event::Ready(view),
-                    Err(_) => Event::Failed,
+                    Err(e) => failed(&e),
                 });
                 Ok(())
             })

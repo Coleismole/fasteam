@@ -300,8 +300,8 @@ impl SocialDesk {
         first
     }
 
-    /// `reset`: the window drops its lines anyway. False if too many wait: then the chat has to
-    /// be sent again as a whole.
+    /// `reset`: the window gets all lines again and drops those that it has. False if too many
+    /// wait: then the chat has to be sent again as a whole.
     pub fn post_lines(
         &mut self,
         window: u32,
@@ -555,7 +555,7 @@ pub struct Chat {
     /// Came before that.
     early: Vec<Line>,
     /// The newest lines could not be loaded, so nothing waits for them.
-    failed: bool,
+    pub failed: bool,
     /// Time and ordinal of what the window has.
     shown: HashSet<(u32, u32)>,
     /// Of the oldest and the newest line.
