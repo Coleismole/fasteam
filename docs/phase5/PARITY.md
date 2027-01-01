@@ -21,12 +21,11 @@ built. P2 to P6 name the phase. R and G are the live tests of section 16 of the 
 **Proposal:** *now* = the next step for it. *later* = possible, after that. *web* = leave it to Steam's page. *never* = the evidence
 says no; the user opens stock Steam for it. Everything that changes something needs its own live test before its gate opens.
 
-**Counts:** 177 rows. *Done* 31, *Off* 17, *Part* 13, *Web* 21, *Left out* 4, *Missing* 91. A row can hold several small functions, so these are no percentages of Steam.
+**Counts:** 177 rows. *Done* 34, *Off* 13, *Part* 14, *Web* 21, *Left out* 4, *Missing* 91. A row can hold several small functions, so these are no percentages of Steam.
 
-**What is switched off, and why:** hushwisp starts no game yet, and **Start in Steam** is off too. No test with the real core has
-shown that a cloud save survives a start by hushwisp, and a lost save cannot be brought back. Achievements, DLC, the cloud line and
-the launch options only read, but their calls have never run against the real core. Accepting a licence and saving the launch
-options change what stock Steam uses, too. All gates are listed in section 15 of the [Phase 5 spec](SPEC.md).
+**What is switched off, and why:** hushwisp starts no game by itself yet. No test with the real core has shown that a cloud save
+survives a start by hushwisp, and a lost save cannot be brought back. Accepting a licence and saving the launch options change what
+stock Steam uses, too. **Start in Steam**, achievements, DLC, the cloud line and reading the launch options are on since R-1 and R-3. All gates are listed in section 15 of the [Phase 5 spec](SPEC.md).
 
 ## 1. Account and start
 
@@ -81,11 +80,11 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | Right-click menu of a game | Play, Add to, Manage, Properties | own | done, P5: Details, Open folder, Store page, Workshop, Achievements, Verify files, Uninstall. Proven with the mock | - |
 | **Browse local files** | Opens the folder | own, path from the core | done, P5, as **Open folder**. Proven with the mock | - |
 | **Add desktop shortcut** | Icon on the desktop | own. Steam writes `steam://rungameid/<id>` [B], which would start stock Steam; ours must point to hushwisp | missing: useless while hushwisp starts no game | after **Play** |
-| **Achievements** | List with progress | core `GetNumAchievements`, `GetAchievement`, `GetAchievementDisplayAttribute` [B] | off, P5: gate `PROVEN_READ`, needs R-1 | now: R-1 |
+| **Achievements** | List with progress | core `GetNumAchievements`, `GetAchievement`, `GetAchievementDisplayAttribute` [B] | done, P5: on since R-1 | - |
 | **Global Achievements**, compare with friends | Percentages | core `RequestGlobalAchievementPercentages`, `RequestUserStats` [B] | missing | later |
-| **Cloud Status** | Up to date, conflict, failed | core `GetRemoteStorageSyncState` [B] | off, P5: gate `PROVEN_READ`, needs R-1 | now: R-1 |
+| **Cloud Status** | Up to date, conflict, failed | core `GetRemoteStorageSyncState` [B] | done, P5: on since R-1 | - |
 | **Friends who play** | Friends and the game | core `GetCountFriendsWhoPlayGame` [B] | missing | later |
-| **DLC** list on the page | Shows DLC | core `GetDLCCount`, `BGetDLCDataByIndex` [B] | off, P5: gate `PROVEN_READ`, needs R-1 | now: R-1 |
+| **DLC** list on the page | Shows DLC | core `GetDLCCount`, `BGetDLCDataByIndex` [B] | done, P5: on since R-1 | - |
 | **Activity**, **Updates**, news | Feed | web | web | web |
 | **Community Content**, **Guides**, **Discussions**, **Support**, **Market**, **Points Shop** | Links | web | web | web |
 | **Store Page**, **Workshop** | Links | web | done, P4: in the web window | - |
@@ -140,7 +139,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | **Cloud saves** | Sync before and after | core `RunAutoCloudOnAppLaunch`, `RunAutoCloudOnAppExit`, `SynchronizeApp` [B]. Never tested | off, P5: gate `PROVEN_PLAY`, needs R-1 and G-1 to G-8. Never tested with a real save | the same. Risk of lost saves |
 | **Cloud Conflict**, **Unable to Sync**, **Cloud Out of Date** | Asks which save wins | own dialog; core `GetConflictingFileTimestamps`, `ResolveSyncConflict`, `GetPendingRemoteOperationInfo` [B] | off, P5: says it with both times and changes nothing. The choice is left to Steam, because a wrong one loses a save | later: a choice of our own |
 | **Enable Steam Cloud**, per game | Switch | core `SetCloudEnabledForApp`, `SetCloudEnabledForAccount` [B] | missing. A game with its cloud off is respected (off, P5) | later |
-| **Launch Options** (text) | Arguments of the user | own field; stored in Steam's config, so that existing ones work | off, P5: reading `PROVEN_READ`, saving `PROVEN_TEXT` (R-1, G-10) | now: R-1, then G-10 |
+| **Launch Options** (text) | Arguments of the user | own field; stored in Steam's config, so that existing ones work | part, P5: reading on since R-1, saving off, gate `PROVEN_TEXT` (G-10) | now: G-10 |
 | Choice of launch option (DX11, launcher, ...) | Several ways to start | core `GetAvailableLaunchOptions` [B] | off, P5: gate `PROVEN_PLAY`, needs R-1 and G-1 to G-8 | the same as **Play** |
 | **Stop**, **Force Exit game** | Ends a game | core `ShutdownApp` [B] | off, P5: **Stop** asks the game to close. No forced end, because a save could be cut off | the same as **Play** |
 | Other games run: close and launch, launch anyway | Question | own | off, P5: says "Close the running game first". Never two at once | - |
@@ -252,7 +251,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | **Manage your Steam Family**, invitations, purchase requests | Family | web | web | web |
 | **Family View** (PIN), blocked games | Child lock | core `BIsParentalLockLocked`, `BIsAppBlocked`, `UnlockParentalLock` [B] | missing: nothing looks at it before a start; the core may refuse one, which is shown as text | before `PROVEN_PLAY` opens: respect it. PIN entry later |
 | **Allow for** / **Deny for** a child | Per game | a server message [G] | web | web |
-| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of hushwisp | part, P5: **Start in Steam** uses it to hand a game over. Off, gate `PROVEN_HANDOVER`, needs R-3. No argument of hushwisp | now: R-3. Own shortcuts after **Play** |
+| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of hushwisp | part, P5: **Start in Steam** uses it to hand a game over. On since R-3. No argument of hushwisp | Own shortcuts after **Play** |
 | `steam://install`, `store`, `openurl`, `open/friends`, ... | Doors | own | part, P4: inside the web window | later: also as an argument |
 | Being the program for `steam:` in Windows | All links to hushwisp | own, but the entry belongs to Steam (`RegisterSteamProtocolHandler` [B]) | missing | never. Evidence: rule of this repo, no change to Steam's registry keys |
 | Settings page of hushwisp | One place | own | done, P6: updates, notices, start with Windows | - |

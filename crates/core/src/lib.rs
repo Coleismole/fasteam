@@ -82,9 +82,10 @@ pub use social::{SocialProbe, SocialTest};
 pub use starter::{is_only_account, Starter};
 pub use stock::ProcessWatch;
 
-/// Opens after R-1 of the live tests. Until then the page of a game says nothing about its cloud and
-/// shows nothing of section 10 of docs/phase5/SPEC.md, and every licence counts as not accepted.
-const PROVEN_READ: bool = false;
+/// Open since R-1 of the live tests, 2027-01-01. Without it the page of a game says nothing about its
+/// cloud and shows nothing of section 10 of docs/phase5/SPEC.md, and every licence counts as not
+/// accepted.
+const PROVEN_READ: bool = true;
 
 // There is one of it in a process.
 #[allow(clippy::large_enum_variant)]

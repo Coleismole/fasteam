@@ -2807,15 +2807,14 @@ mod tests {
             }
             .start();
             let calls = calls();
+            // Before the image goes, also if something below is not as it should be.
+            let started = core.is_ok();
+            drop(core);
+            assert!(started);
             let (friends, play) = calls[5..].split_at(want.len());
             assert_eq!(friends, want);
             let ifaces = ["get utils", "get storage", "get config", "get stats"];
-            // The last two only for the live test of their gate.
-            let asked = if cfg!(feature = "attended") { 4 } else { 2 };
-            assert_eq!(play, if tested { &ifaces[..asked] } else { &[] });
-            // Before the image goes.
-            assert!(core.is_ok());
-            drop(core);
+            assert_eq!(play, if tested { &ifaces[..] } else { &[] });
         }
     }
 

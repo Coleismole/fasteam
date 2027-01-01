@@ -12,8 +12,8 @@ use hushwisp_log::{log, Count, Ms};
 use crate::core_thread::SiteResult;
 use crate::spawn::{self, Environment};
 
-/// Opens after R-3 of the live tests. The mock does not care: it starts nothing.
-const PROVEN_HANDOVER: bool = false;
+/// Open since R-3 of the live tests, 2027-01-01. The mock does not care: it starts nothing.
+const PROVEN_HANDOVER: bool = true;
 
 /// For R-3 of the live tests.
 #[cfg(feature = "attended")]
@@ -78,8 +78,8 @@ mod tests {
     use hushwisp_core::{CoreError, MockSpec, Site};
 
     #[test]
-    fn the_gate_is_shut_for_the_real_core() {
-        assert!(!is_open(&Mode::Real));
+    fn the_gate_is_open_since_its_live_test() {
+        assert!(is_open(&Mode::Real));
     }
 
     #[test]

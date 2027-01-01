@@ -8,7 +8,7 @@ of Windows, and nothing of it stays in memory when that window closes.
 list of your games and of the others that are installed on the PC, friends with chat, downloads, and doors to Steam's web
 pages. Sign-in by QR code, the library and the hand-over to stock Steam are tested with a real account. Not tested with
 one: signing in by password, which is therefore hidden, signing out and in again, and a lost internet connection.
-Installer and updates are tested on throwaway machines only.
+The installer was tried on throwaway machines and on one normal PC. Updating was tested on throwaway machines only.
 
 **Installing, updating, verifying and uninstalling games work, but are new.** With the real core they were tested with one small
 test app of Valve, not with a large game. They work only with Steam versions that hushwisp knows.
@@ -17,15 +17,17 @@ test app of Valve, not with a large game. They work only with Steam versions tha
 switched off** until live tests have shown that they are safe. Until then they work only with the mock core described below.
 
 **hushwisp does not start games yet.** Starting them, with the cloud saves before and after, is built and works with the mock
-core. It stays switched off, and no window shows a Play button, until live tests have shown that no save is lost. The same
-goes for "Start in Steam", achievements, the list of DLC, the launch options and accepting a licence.
+core. It stays switched off, and no window shows a Play button, until live tests have shown that no save is lost. Accepting a
+licence and changing launch options are switched off as well. **"Start in Steam" works**: hushwisp gives way, and Steam starts
+the game. The page of a game shows its achievements, DLC, launch options and what is known about its cloud.
 
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md),
 [Phase 3](docs/phase3/SPEC.md), [Phase 4](docs/phase4/SPEC.md), [Phase 5](docs/phase5/SPEC.md) and
 [Phase 6](docs/phase6/SPEC.md). What Steam's own client can do and hushwisp cannot is in the
 [parity checklist](docs/phase5/PARITY.md).
 Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md),
-[Phase 2](docs/phase2/REPORT.md), [Phase 3](docs/phase3/REPORT.md) and [Phase 4](docs/phase4/REPORT.md).
+[Phase 2](docs/phase2/REPORT.md), [Phase 3](docs/phase3/REPORT.md), [Phase 4](docs/phase4/REPORT.md), [Phase 5](docs/phase5/REPORT.md) and
+[Phase 6](docs/phase6/REPORT.md).
 
 ## Read this first
 
@@ -105,12 +107,13 @@ If you use the zip: sign out, quit, and delete its folder and `%LOCALAPPDATA%\hu
 - If you paused a game in Steam and click Update here, that pause is gone in Steam too.
 - When Steam starts, hushwisp stops its download and gives way, as with everything else.
 
-Left to Steam: starting games (see below), moving them, adding and removing library folders, licence agreements (a game that has one must
-be installed in Steam once), DLC and beta versions, rules for automatic updates, and removing a half-finished install.
+Left to Steam: starting games (see below), moving them, adding and removing library folders, licence agreements (one that is open must
+be accepted in Steam), DLC and beta versions, rules for automatic updates, and removing a half-finished install.
 
 ## Starting games
 
-This describes what is built. As said above, all of it is switched off with the real core.
+This describes what is built. As said above, hushwisp's own start of games is switched off with the real core, and "Start in
+Steam" is not.
 
 - **hushwisp starts only games that are known to be played alone and that need nothing of Steam's own windows.** Games with
   anti-cheat software, games that can be played with others, and games of which it cannot tell are left to Steam. So are
@@ -121,7 +124,7 @@ This describes what is built. As said above, all of it is switched off with the 
 - **If such a save could not be sent, or hushwisp cannot tell, a line on every tab says so** until it is sent or you say that
   Steam has it. Quit and Sign out ask first. Saves of games without Steam Cloud, or with it switched off, stay on this PC.
 - "Start in Steam" closes hushwisp's connection, starts Steam and lets it start the game. Downloads here stop.
-- Launch options are those of Steam. A change counts there, too.
+- Launch options are those of Steam. Once they can be changed here, a change counts there, too.
 
 A right click on a game in the list, the menu key or Shift+F10 opens its menu. "Open folder" is there.
 
@@ -253,7 +256,7 @@ A setup to try out needs the files of a zip:
 ```powershell
 cargo build --release --locked -p hushwisp -p hushwisp-ui -p hushwisp-web -p hushwisp-setup
 powershell -ExecutionPolicy Bypass -File tools\package.ps1 -BinDir target\release -OutDir target\dist
-Expand-Archive -Force target\dist\hushwisp-0.1.0-x64.zip target\payload
+Expand-Archive -Force target\dist\hushwisp-0.2.0-x64.zip target\payload
 $env:HUSHWISP_PAYLOAD = "$PWD\target\payload"; cargo build --release --locked -p hushwisp-setup
 Remove-Item Env:HUSHWISP_PAYLOAD   # the setup inside the zip must have no payload
 target\release\hushwisp-setup.exe --mock=dev   # into the folder of a mock, not for real

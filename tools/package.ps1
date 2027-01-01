@@ -34,9 +34,9 @@ hushwisp VERSION - early test version
 
 A lightweight desktop client for Steam on Windows. It can sign in, show your library, install,
 update, verify and uninstall games, and open Steam's web pages. Writing to friends and showing
-them your state are switched off until tests have proven them. So is everything about starting
-games: hushwisp does not start any yet, also not through Steam, and it does not show achievements,
-DLC or launch options. This is an early test version: use it only if you accept the risks below.
+them your state are switched off until tests have proven them. So is starting games by itself. "Start
+in Steam" gives way to Steam, which then starts the game. This is an early test version: use it only
+if you accept the risks below.
 
 READ THIS FIRST
 - Unofficial. Not affiliated with, endorsed by or supported by Valve. Steam is a trademark of Valve

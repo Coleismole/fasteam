@@ -788,14 +788,18 @@ fn an_unclear_install_script_is_only_good_if_the_game_has_run_since() {
     assert_eq!(scripts, 2);
 }
 
-/// This is what the shipped program does until the live tests have passed.
+/// The shipped program reads since R-1 of the live tests, and starts nothing until the G tests have
+/// passed.
 #[test]
 fn shut_gates_stop_everything_before_the_core_is_asked() {
-    const { assert!(!PROVEN_PLAY && !PROVEN_READ) };
+    const { assert!(!PROVEN_PLAY && PROVEN_READ) };
     let (_image, calls) = calls();
     world(|w| (w.count, w.answer) = (1, 1));
     let steam = steam(&calls);
-    let mut play = Play::new();
+    let mut play = Play::with(Gates {
+        play: false,
+        read: false,
+    });
     let facts = play.facts(steam, APP).unwrap();
     assert!(!facts.can && facts.why == PlayWhy::Gate && facts.cloud == Cloud::Unknown);
     for step in [
@@ -833,11 +837,8 @@ fn shut_gates_stop_everything_before_the_core_is_asked() {
     assert!(ready == Ready::No(PlayWhy::Gate) && !play.watches_saves());
     assert_eq!(seen(), []);
 
-    // With the other gate open it only reads.
-    let mut play = Play::with(Gates {
-        play: false,
-        read: true,
-    });
+    // With the other gate open, as it is shipped, it only reads.
+    let mut play = Play::new();
     let facts = play.facts(steam, APP).unwrap();
     assert!(!facts.can && facts.why == PlayWhy::Gate && facts.cloud == Cloud::Same);
     assert!(play.watches_saves() && play.settled(steam, APP).unwrap());

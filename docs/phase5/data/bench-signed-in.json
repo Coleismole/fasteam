@@ -1,0 +1,37 @@
+{
+  "tool_version": "0.1.0",
+  "commit": "local",
+  "windows_build": "10.0.26300",
+  "core": "real",
+  "trust": "tested",
+  "not_measured": [],
+  "scenarios": {
+    "in-tray": {
+      "private_mb": 47.133, "commit_mb": 103.879, "cpu_pct_cycles": 0.2280, "cpu_pct_times": 0.2083, "wakes_threads": 6.423, "switches_all": 97.256, "wakes_loop": 0.907,
+      "logon": "in", "ms_to_library": null, "loading_mb": null,
+      "windows": [
+        { "seconds": 300.00, "private_mb": 47.133, "commit_mb": 103.879, "cpu_pct_cycles": 0.2280, "cpu_pct_times": 0.2083, "wakes_threads": 6.423, "switches_all": 97.256, "wakes_loop": 0.907, "threads": { "(no name)": 5.037, "CFileWriterThread": 0.000, "CHTTPCacheFileThreadPool:#": 3.997, "CHTTPClientThreadPool:#": 4.060, "CJobMgr::m_WorkThreadPool:#": 16.050, "CNet Encrypt:#": 3.997, "CRemoteClientSoftAP::m_pWorkThr": 4.003, "CSteamController::CHIDIO Thread": 20.213, "CSystemManager::m_pWorkThreadPo": 4.253, "Controller Work Item Thread": 0.000, "IOCP Thread # port #": 2.030, "IPC:CSteamEngine": 26.776, "SocketThread": 0.200, "SteamEngineWatchdogThread": 0.200, "fs-core": 6.423, "fs-main": 0.000, "libusb": 0.017 } }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": 0.5, "wakes_threads": null, "switches_all": null, "wakes_loop": 1 },
+      "failed": []
+    },
+    "lib-open": {
+      "private_mb": 53.379, "commit_mb": 110.875, "cpu_pct_cycles": 0.2368, "cpu_pct_times": 0.3125, "wakes_threads": 6.300, "switches_all": 97.230, "wakes_loop": 0.900,
+      "logon": "in", "ms_to_library": 502, "loading_mb": null,
+      "windows": [
+        { "seconds": 60.00, "private_mb": 53.379, "commit_mb": 110.875, "cpu_pct_cycles": 0.2368, "cpu_pct_times": 0.3125, "wakes_threads": 6.300, "switches_all": 97.230, "wakes_loop": 0.900, "threads": { "(no name)": 5.133, "CFileWriterThread": 0.000, "CHTTPCacheFileThreadPool:#": 3.983, "CHTTPClientThreadPool:#": 4.100, "CJobMgr::m_WorkThreadPool:#": 16.049, "CNet Encrypt:#": 4.033, "CRemoteClientSoftAP::m_pWorkThr": 4.000, "CSteamController::CHIDIO Thread": 20.083, "CSystemManager::m_pWorkThreadPo": 4.217, "Controller Work Item Thread": 0.000, "IOCP Thread # port #": 2.050, "IPC:CSteamEngine": 26.666, "SocketThread": 0.200, "SteamEngineWatchdogThread": 0.200, "fs-core": 6.300, "fs-cover": 0.000, "fs-main": 0.000, "fs-ui-rx": 0.000, "fs-ui-tx": 0.000, "fs-win-rx": 0.000, "libusb": 0.017, "main": 0.200, "softbuffer_#.#.#_dc_allocator": 0.000 } }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": null, "wakes_threads": null, "switches_all": null, "wakes_loop": null },
+      "failed": []
+    },
+    "lib-closed": {
+      "private_mb": 47.324, "commit_mb": 103.488, "cpu_pct_cycles": 0.2255, "cpu_pct_times": 0.2083, "wakes_threads": 6.333, "switches_all": 97.113, "wakes_loop": 0.900,
+      "logon": "in", "ms_to_library": null, "loading_mb": null,
+      "windows": [
+        { "seconds": 60.00, "private_mb": 47.324, "commit_mb": 103.488, "cpu_pct_cycles": 0.2255, "cpu_pct_times": 0.2083, "wakes_threads": 6.333, "switches_all": 97.113, "wakes_loop": 0.900, "threads": { "(no name)": 5.016, "CFileWriterThread": 0.000, "CHTTPCacheFileThreadPool:#": 4.017, "CHTTPClientThreadPool:#": 4.083, "CJobMgr::m_WorkThreadPool:#": 16.066, "CNet Encrypt:#": 4.000, "CRemoteClientSoftAP::m_pWorkThr": 3.983, "CSteamController::CHIDIO Thread": 20.166, "CSystemManager::m_pWorkThreadPo": 4.233, "Controller Work Item Thread": 0.000, "IOCP Thread # port #": 2.033, "IPC:CSteamEngine": 26.766, "SocketThread": 0.200, "SteamEngineWatchdogThread": 0.200, "fs-core": 6.333, "fs-main": 0.000, "libusb": 0.017 } }
+      ],
+      "limits": { "private_mb": 100, "commit_mb": 150, "cpu_pct": null, "wakes_threads": null, "switches_all": null, "wakes_loop": null },
+      "failed": []
+    }
+  }
+}

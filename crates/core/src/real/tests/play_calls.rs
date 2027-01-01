@@ -246,17 +246,14 @@ fn press_everything(core: &mut SteamCore) {
 fn the_shipped_core_starts_no_game_moves_no_save_and_changes_no_setting() {
     let (test, mut core) = ready();
     press_everything(&mut core);
-    // Not one of the methods, also none of those that only read.
-    assert_eq!(play::seen(), []);
-    assert_eq!(extra::written(), []);
+    assert_eq!(changes(), Vec::<&str>::new());
     let game = core.play().unwrap();
-    assert!(game.play_reach() == PlayReach::Full && !game.watches_saves());
+    assert!(game.play_reach() == PlayReach::Full && game.watches_saves());
     let facts = game.play_facts(APP).unwrap();
     assert!(!facts.can && facts.why == PlayWhy::Gate);
     assert_eq!(game.run_open(APP, 0).unwrap().err(), Some(PlayWhy::Gate));
-    let page = core.extras().unwrap();
-    assert!(page.launch_text(APP) == LaunchText::Unknown);
-    let licences = page.licences(APP).unwrap();
+    assert_eq!(changes(), Vec::<&str>::new());
+    let licences = core.extras().unwrap().licences(APP).unwrap();
     assert!(licences.len() == 1 && licences[0].state == LicenceState::InSteam);
 
     // With open gates the same steps do reach them, so the lines above say something.
@@ -390,7 +387,7 @@ fn notices_that_nobody_takes_do_not_pile_up() {
 
 #[test]
 fn an_install_needs_an_accepted_licence() {
-    let (test, mut core) = ready();
+    let (_test, mut core) = ready();
     world(|w| {
         for (key, text) in [
             ("common/eulas/0/id", "70_eula_0"),
@@ -401,10 +398,9 @@ fn an_install_needs_an_accepted_licence() {
     });
     let order = |core: &mut SteamCore| core.order(&INSTALL).unwrap();
     let key = "70_eula_0";
-    extra::store_of(20, key, 1);
-    // Accepted, but this build may not look.
+    // The shipped gates: reading is open since R-1, accepting is not.
     assert_eq!(order(&mut core), Answer::No(Why::Eula, 0));
-    open_gates(&test, &mut core);
+    extra::store_of(20, key, 1);
     assert_eq!(order(&mut core), Answer::Sent);
     extra::store_of(20, key, 0);
     assert_eq!(order(&mut core), Answer::No(Why::Eula, 0));

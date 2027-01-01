@@ -413,13 +413,13 @@ fn items(extras: &Extras) -> [bool; 6] {
 }
 
 #[test]
-fn all_gates_are_shut() {
-    // Each is opened in a commit of its own, after its live test.
+fn the_shipped_page_reads_and_changes_nothing() {
+    // Each gate is opened in a commit of its own, after its live test.
     let gates = Gates::PROVEN;
-    assert_eq!([gates.read, gates.accept, gates.text], [false; 3]);
+    assert_eq!([gates.read, gates.accept, gates.text], [true, false, false]);
     let (_image, extras) = extras(gates);
-    assert_eq!(items(&extras), [false; 6]);
-    world(|w| assert!(w.written.is_empty() && w.requests.is_empty()));
+    assert_eq!(items(&extras), [true, false, true, false, true, true]);
+    world(|w| assert!(w.written.is_empty()));
 }
 
 #[test]
