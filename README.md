@@ -20,7 +20,7 @@ fasteam cannot start games.
 What it should do is in the specifications of [Phase 1](docs/phase1/SPEC.md), [Phase 2](docs/phase2/SPEC.md),
 [Phase 3](docs/phase3/SPEC.md) and [Phase 4](docs/phase4/SPEC.md).
 Results are in the reports of [Phase 0](docs/phase0/REPORT.md), [Phase 1](docs/phase1/REPORT.md),
-[Phase 2](docs/phase2/REPORT.md) and [Phase 3](docs/phase3/REPORT.md).
+[Phase 2](docs/phase2/REPORT.md), [Phase 3](docs/phase3/REPORT.md) and [Phase 4](docs/phase4/REPORT.md).
 
 ## Read this first
 
