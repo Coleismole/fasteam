@@ -80,6 +80,10 @@ pub use social::{Ask, Push, Reply, Session, Ticket};
 pub use social::{SocialProbe, SocialTest};
 pub use stock::ProcessWatch;
 
+/// Opens after R-1 of the live tests. Until then the page of a game says nothing about its cloud and
+/// shows nothing of section 10 of docs/phase5/SPEC.md, and every licence counts as not accepted.
+const PROVEN_READ: bool = false;
+
 pub enum Mode {
     Real,
     Mock(MockSpec),

@@ -73,6 +73,17 @@ pub struct Goals {
     next: i32,
 }
 
+impl Goals {
+    fn wait(&self, now: Instant) -> Look {
+        let late = now.saturating_duration_since(self.since) >= PATIENCE;
+        if late {
+            Look::Nothing
+        } else {
+            Look::Wait
+        }
+    }
+}
+
 pub(crate) struct Stats {
     this: Obj,
     request: Request,
@@ -122,8 +133,7 @@ impl Stats {
                 // SAFETY: as above.
                 let number = unsafe { (self.number)(self.this, goals.app) };
                 if number <= 0 {
-                    let late = now.saturating_duration_since(goals.since) >= PATIENCE;
-                    return Ok(if late { Look::Nothing } else { Look::Wait });
+                    return Ok(goals.wait(now));
                 }
                 *goals.number.insert(number.min(MAX_GOALS))
             }
@@ -133,6 +143,10 @@ impl Stats {
         for index in goals.next..end {
             found.extend(self.goal(goals.app, index)?);
         }
+        // The number can be there before the core knows the rest.
+        if goals.next == 0 && found.is_empty() {
+            return Ok(goals.wait(now));
+        }
         goals.next = end;
         Ok(Look::Some {
             goals: found,
@@ -140,6 +154,8 @@ impl Stats {
         })
     }
 
+    /// `None` also if the core does not say whether it is achieved: then it must not look as if it
+    /// were not.
     fn goal(&self, app: u32, index: i32) -> Result<Option<Goal>, CoreError> {
         // SAFETY: as above. Every text is copied before the next call.
         let id = unsafe { copied((self.name)(self.this, app, index), MAX_ID) };
@@ -160,7 +176,10 @@ impl Stats {
             )
         } != 0;
         let (achieved, time) = (achieved.checked()?[0], time.checked()?[0]);
-        let achieved = known && achieved != 0;
+        if !known {
+            return Ok(None);
+        }
+        let achieved = achieved != 0;
         let attribute = |key: &CStr, max: usize| {
             // SAFETY: as above. A text may be four times as long before it is cut.
             let text = unsafe {

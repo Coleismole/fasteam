@@ -59,13 +59,15 @@ pub struct Licence {
     pub state: LicenceState,
 }
 
-/// All licences of an app, also those that Steam shows only in some countries.
+/// All licences of an app, also those that Steam shows only in some countries. While nobody is
+/// signed in, none counts as accepted.
 pub(crate) fn licences(
     config: &Config,
     pages: &str,
     known: &dyn Known,
     app: u32,
 ) -> Result<Vec<Licence>, CoreError> {
+    let signed_in = known.signed_in();
     let mut all = Vec::new();
     // One more than fits, so that a longer list is noticed.
     for n in 0..=MAX_LICENCES {
@@ -89,7 +91,8 @@ pub(crate) fn licences(
         };
         let shown_before =
             || all.is_empty() && version == 0 && config.accepted(app, None) > Some(0);
-        let state = match config.accepted(app, Some(&id)) {
+        let accepted = signed_in.then(|| config.accepted(app, Some(&id))).flatten();
+        let state = match accepted {
             Some(accepted) if accepted >= version || shown_before() => LicenceState::Accepted,
             Some(_) if id.has_page(&url, pages) && config.can_accept() => LicenceState::Open,
             _ => LicenceState::InSteam,
@@ -194,6 +197,8 @@ mod tests {
             "DisableUpdatesUntil",
             "BadgeData",
             "cloud",
+            // What `config.rs` asks for to see whether the core answers.
+            "fasteam-never-set",
             "autocloud",
         ] {
             assert!(LicenceId::new(bad).is_none(), "{bad}");

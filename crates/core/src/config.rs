@@ -23,16 +23,20 @@ pub(crate) const CONFIG_CLASS: &str = "IClientConfigStoreMap";
 
 // Nothing else of this interface is ever looked up. The forms of the two setters were read twice,
 // with two disassemblers.
-pub(crate) const GET_INT: Method = of("GetInt", 0xFED4_66A8, 0x0244_078C);
-pub(crate) const SET_INT: Method = of("SetInt", 0x9DA5_8962, 0xA11D_4967);
-pub(crate) const GET_STRING: Method = of("GetString", 0x51D8_6408, 0x5548_C1EF);
-pub(crate) const SET_STRING: Method = of("SetString", 0xB94B_F8CA, 0xBCC4_75D2);
+pub(crate) const METHODS: [Method; 4] = [
+    of("GetInt", 0xFED4_66A8, 0x0244_078C),
+    of("SetInt", 0x9DA5_8962, 0xA11D_4967),
+    of("GetString", 0x51D8_6408, 0x5548_C1EF),
+    of("SetString", 0xB94B_F8CA, 0xBCC4_75D2),
+];
 
 type GetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> i32;
 type SetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> u8;
 type GetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> *const c_char;
 type SetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> u8;
 
+/// Never written, by nobody. No `LicenceId` has this form.
+const NEVER_SET: &str = "fasteam-never-set";
 /// What belongs to this user on this PC.
 const STORE: i32 = 3;
 pub(crate) const MAX_TEXT: usize = 1024;
@@ -60,16 +64,16 @@ impl Config {
     /// As for `Extras::new`.
     pub unsafe fn new(image: &Image, this: Obj, gates: Gates) -> Self {
         let methods = image.methods_of(this, CONFIG_CLASS);
-        let find = |method: Method, open: bool| {
+        let find = |n: usize, open: bool| {
             let open = open && gates.read;
-            open.then(|| method.find(image, &methods)).flatten()
+            open.then(|| METHODS[n].find(image, &methods)).flatten()
         };
         Self {
             this,
-            get_int: find(GET_INT, true).map(|a| function(a)),
-            set_int: find(SET_INT, gates.accept).map(|a| function(a)),
-            get_string: find(GET_STRING, true).map(|a| function(a)),
-            set_string: find(SET_STRING, gates.text).map(|a| function(a)),
+            get_int: find(0, true).map(|a| function(a)),
+            set_int: find(1, gates.accept).map(|a| function(a)),
+            get_string: find(2, true).map(|a| function(a)),
+            set_string: find(3, gates.text).map(|a| function(a)),
         }
     }
 
@@ -79,9 +83,18 @@ impl Config {
     }
 
     /// The accepted version, -1 if there is none. Without an id: whether the licence of the older
-    /// kind was shown, which is a number above 0.
+    /// kind was shown, which is a number above 0. `None` if the core did not answer.
     pub fn accepted(&self, app: u32, id: Option<&LicenceId>) -> Option<i32> {
-        let key = key(app, id.map_or("ViewedLaunchEULA", LicenceId::as_str))?;
+        let name = id.map_or("ViewedLaunchEULA", LicenceId::as_str);
+        let number = self.number(app, name)?;
+        // The core also says 0 if the call fails. So a 0 counts only if the core can say -1, and
+        // then says 0 again.
+        let sure = || self.number(app, NEVER_SET) == Some(-1) && self.number(app, name) == Some(0);
+        (number != 0 || sure()).then_some(number)
+    }
+
+    fn number(&self, app: u32, name: &str) -> Option<i32> {
+        let key = key(app, name)?;
         // SAFETY: see `Extras::new`. The same holds for all calls below.
         Some(unsafe { self.get_int?(self.this, STORE, key.as_ptr(), -1) })
     }

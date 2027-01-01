@@ -9,7 +9,7 @@ use crate::library::Buffer;
 use crate::pe::Image;
 use crate::play_rules::{judge, offered, Entry, Found, LaunchOption, Scan, Scanned, MAX_OPTIONS};
 use crate::real::{function, Obj};
-use crate::CoreError;
+use crate::{CoreError, PROVEN_READ};
 use fasteam_ipc::Trust;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
@@ -22,8 +22,6 @@ pub use crate::play_rules::{Cloud, PlayReach, PlayWhy};
 /// Opens after R-1 and G-1 to G-8 of the live tests, all of them. Until then the real core gets no
 /// order for a save and no order to start a game. The mock does not care.
 const PROVEN_PLAY: bool = false;
-/// R-1. Until then the page of a game says nothing about its cloud.
-const PROVEN_READ: bool = false;
 
 // Slots of the engine. Read out of the DLL of the tested build: the getter returns the field of
 // the user, or of the pipe, into which its constructor puts an object of the class below.

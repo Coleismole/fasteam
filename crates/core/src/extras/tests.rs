@@ -25,6 +25,8 @@ const PAGE: &str = "https://store.example/eula/70_eula_0";
 struct FakeGoal {
     id: &'static str,
     achieved: Option<u32>,
+    /// The core does not say whether it is achieved.
+    unknown: bool,
     hidden: Option<&'static str>,
     name: &'static str,
     text: &'static str,
@@ -39,6 +41,10 @@ struct World {
     written: Vec<(i32, String, String)>,
     /// The setters say yes and do nothing.
     forgets: bool,
+    /// So many of the next calls of `GetInt` fail. The wrapper then returns 0, not the default.
+    failing: usize,
+    /// From the next call of `SetInt` on, every call fails.
+    breaks: bool,
     null: bool,
     requests: Vec<(u32, u32)>,
     goals: Vec<FakeGoal>,
@@ -83,11 +89,21 @@ fn shared(text: &[u8]) -> *const c_char {
 
 extern "system" fn get_int(_: Obj, store: i32, key: *const c_char, or: i32) -> i32 {
     assert_eq!((store, or), (3, -1));
-    world(|w| *w.numbers.get(&string(key)).unwrap_or(&or))
+    world(|w| {
+        if w.failing > 0 {
+            w.failing -= 1;
+            return 0;
+        }
+        *w.numbers.get(&string(key)).unwrap_or(&or)
+    })
 }
 extern "system" fn set_int(_: Obj, store: i32, key: *const c_char, value: i32) -> u8 {
     world(|w| {
         w.written.push((store, string(key), value.to_string()));
+        if w.breaks {
+            w.failing = usize::MAX;
+            return;
+        }
         if !w.forgets {
             w.numbers.insert(string(key), value);
         }
@@ -134,11 +150,13 @@ fn goal(id: *const c_char) -> FakeGoal {
     world(|w| w.goals.iter().find(|goal| goal.id == id).cloned()).unwrap()
 }
 extern "system" fn got(_: Obj, _: u32, id: *const c_char, yes: *mut u8, time: *mut u32) -> u8 {
-    let achieved = goal(id).achieved;
+    let FakeGoal {
+        achieved, unknown, ..
+    } = goal(id);
     fill("achieved", yes, achieved.is_some().into());
     // The core may leave a time behind also if there is none.
     fill("time", time, achieved.unwrap_or(5));
-    1
+    (!unknown).into()
 }
 extern "system" fn attribute(
     _: Obj,
@@ -186,6 +204,7 @@ extern "system" fn dlc_installed(_: Obj, app: u32, dlc: u32) -> u8 {
 
 fn tables() -> [(&'static str, Vec<(Method, usize)>); 4] {
     let [request_, number_, name_, got_, attribute_] = goals::METHODS;
+    let [get_int_, set_int_, get_string_, set_string_] = config::METHODS;
     let [count_, data_] = APPS;
     let [installed_] = MANAGER;
     [
@@ -203,10 +222,10 @@ fn tables() -> [(&'static str, Vec<(Method, usize)>); 4] {
         (
             CONFIG_CLASS,
             vec![
-                (config::GET_INT, get_int as *const () as usize),
-                (config::SET_INT, set_int as *const () as usize),
-                (config::GET_STRING, get_string as *const () as usize),
-                (config::SET_STRING, set_string as *const () as usize),
+                (get_int_, get_int as *const () as usize),
+                (set_int_, set_int as *const () as usize),
+                (get_string_, get_string as *const () as usize),
+                (set_string_, set_string as *const () as usize),
             ],
         ),
         (
@@ -461,11 +480,53 @@ fn nothing_dangerous_is_ever_looked_up() {
         "GetAchievement",
         "GetAchievementDisplayAttribute",
     ];
+    // Section 10.
+    const NEVER: [&str; 12] = [
+        "SetAchievement",
+        "ClearAchievement",
+        "StoreStats",
+        "ResetAllStats",
+        "IndicateAchievementProgress",
+        "UploadLeaderboardScore",
+        "SetDlcEnabled",
+        "SetActiveBeta",
+        "CheckBetaPassword",
+        "BHasCachedCredentials",
+        "SetAccountNameForCachedCredentialLogin",
+        "DestroyCachedCredentials",
+    ];
     let names: Vec<&str> = tables()
         .iter()
         .flat_map(|(_, methods)| methods.iter().map(|(method, _)| method.name))
         .collect();
     assert_eq!(names, ALL);
+
+    // The table above is ours. This is what the code can look up.
+    const SOURCES: [&str; 5] = [
+        include_str!("../extras.rs"),
+        include_str!("../config.rs"),
+        include_str!("../goals.rs"),
+        include_str!("../licence.rs"),
+        include_str!("../json.rs"),
+    ];
+    let mut made = Vec::new();
+    for source in SOURCES {
+        for (at, _) in source.match_indices("of(") {
+            let word = source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            if !word {
+                let name = source[at + 3..].trim_start().strip_prefix('"');
+                made.push(name.and_then(|name| name.split('"').next()).unwrap());
+            }
+        }
+        // The other ways to make one.
+        for other in ["Method {", "filling("] {
+            assert!(!source.contains(other), "{other}");
+        }
+        for never in NEVER {
+            assert!(!source.contains(never), "{never}");
+        }
+    }
+    assert_eq!(made, ALL);
     assert_eq!((GET_CONFIG_IFACE, GET_STATS_IFACE), (44, 21));
 }
 
@@ -501,6 +562,40 @@ fn state_of_a_licence() {
     store("LaunchOptions", 9);
     assert_eq!(state((0, "LaunchOptions", PAGE, "1")), InSteam);
     assert!(written().is_empty());
+}
+
+#[test]
+fn a_failed_call_is_not_version_0() {
+    let (_image, extras) = extras(OPEN);
+    let id = "70_eula_0";
+    for version in ["", "0"] {
+        let mut around = Around::new(&[(0, id, PAGE, version)]);
+        let state = |around: &Around| extras.licences(around, APP).unwrap()[0].state;
+        // All calls fail, or only the first.
+        for failing in [usize::MAX, 1] {
+            world(|w| w.failing = failing);
+            assert_eq!(state(&around), LicenceState::InSteam);
+            world(|w| w.failing = failing);
+            let accepted = extras.accept(&around, APP, id, 0).unwrap();
+            assert_eq!(accepted, Err(PlayWhy::Licence));
+        }
+        assert!(written().is_empty());
+
+        // It breaks while it is accepted.
+        world(|w| (w.failing, w.breaks) = (0, true));
+        let accepted = extras.accept(&around, APP, id, 0).unwrap();
+        assert_eq!(accepted, Err(PlayWhy::Failed));
+        assert_eq!(written().len(), 1);
+
+        // A real 0 counts, but not for somebody who is signed out.
+        world(|w| (w.failing, w.breaks) = (0, false));
+        assert_eq!(extras.accept(&around, APP, id, 0).unwrap(), Ok(()));
+        assert_eq!(state(&around), LicenceState::Accepted);
+        around.signed_in = false;
+        assert_eq!(state(&around), LicenceState::InSteam);
+        world(|w| w.numbers.clear());
+        written();
+    }
 }
 
 #[test]
@@ -669,6 +764,7 @@ fn achievements() {
         hidden,
         name: "A\u{202E}\nb",
         text: "Do it",
+        ..FakeGoal::default()
     };
     world(|w| {
         w.goals = vec![
@@ -752,6 +848,32 @@ fn achievements_that_come_late_or_never() {
         assert!(extras.look(&mut goals, start).is_err(), "{overrun}");
     }
     assert!(extras.goals(0, start).is_none());
+}
+
+#[test]
+fn an_achievement_that_the_core_does_not_know_is_left_out() {
+    let (_image, extras) = extras(OPEN);
+    let start = Instant::now();
+    let after = |ms| start + Duration::from_millis(ms);
+    let goal = |id, unknown| FakeGoal {
+        id,
+        unknown,
+        hidden: Some("0"),
+        name: id,
+        ..FakeGoal::default()
+    };
+    world(|w| w.goals = vec![goal("a", true), goal("b", true)]);
+    let mut goals = extras.goals(APP, start).unwrap();
+    let mut look = |ms| extras.look(&mut goals, after(ms)).unwrap();
+    assert!(matches!(look(0), Look::Wait));
+    assert!(matches!(look(9_999), Look::Wait));
+    assert!(matches!(look(10_000), Look::Nothing));
+    // It starts with the first one again once there is an answer.
+    world(|w| w.goals[0].unknown = false);
+    let Look::Some { goals, last } = look(9_999) else {
+        panic!("nothing there")
+    };
+    assert!(last && goals.len() == 1 && goals[0].name == "a");
 }
 
 #[test]

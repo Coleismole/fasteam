@@ -10,13 +10,9 @@ use crate::pe::Image;
 use crate::play::{Known, Object, PlayWhy};
 use crate::real::{function, Obj};
 use crate::social::clean;
-use crate::CoreError;
+use crate::{CoreError, PROVEN_READ};
 use fasteam_ipc::{Secret, Trust};
 use std::time::Instant;
-
-/// R-1. Until then nothing of this is read, and every licence counts as not accepted. `play.rs`
-/// has the same gate for its own part: they open together.
-const PROVEN_READ: bool = false;
 
 pub(crate) const APPS: [Method; 2] = [
     of("GetDLCCount", 0x6EFF_B35C, 0x7117_00D3),
