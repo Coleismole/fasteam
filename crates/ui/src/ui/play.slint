@@ -1,0 +1,209 @@
+// Starting a game: a part of its page, and the strips that stand on every tab.
+// Nothing of this is in the window yet.
+
+import { Button, CheckBox } from "std-widgets.slint";
+import { AimedButton, Body, Hint, QuestionBox } from "parts.slint";
+
+export enum AskPlace { nowhere, page, strip }
+
+// Which questions there are is decided by the program.
+export global PlayAsk {
+    in property <AskPlace> place;
+    in property <string> text;
+    in property <string> font;
+    // Empty if one of the ways below has to be chosen.
+    in property <string> confirm;
+    in property <[string]> ways;
+
+    callback yes();
+    callback way(index: int);
+    callback no();
+}
+
+export global PlayView {
+    in property <bool> can-start;
+    in property <bool> can-in-steam;
+    // Empty as long as nothing may be started here.
+    in property <string> start-text;
+    // Why it cannot be started here.
+    in property <string> why;
+    in property <string> cloud;
+    // The tick box. What counts is the answer of the host, which sets it again.
+    in-out property <bool> always;
+    // The host has not answered the last click yet.
+    in property <bool> busy;
+    // The answer to the last click, if it was no.
+    in property <string> refused;
+
+    callback start();
+    callback in-steam();
+    callback set-always(on: bool);
+}
+
+export struct UnsavedItem {
+    // 0 for the list itself.
+    app: int,
+    text: string,
+    font: string,
+    why: string,
+    can-again: bool,
+    can-in-steam: bool,
+    busy: bool,
+}
+
+export global RunView {
+    // "<name> is running". Empty if there is nothing to say.
+    in property <string> text;
+    in property <string> font;
+    // "Cancel", "Stop" or "OK". Empty if nothing can be done.
+    in property <string> button;
+    in property <bool> busy;
+    // The answer to a click in one of the strips, if it was no.
+    in property <string> refused;
+    in property <string> unsaved-title;
+    in property <[UnsavedItem]> unsaved;
+
+    callback press();
+    callback again(app: int);
+    callback in-steam(app: int);
+    callback done(app: int);
+}
+
+component Question inherits VerticalLayout {
+    if PlayAsk.confirm != "": QuestionBox {
+        text: PlayAsk.text;
+        font: PlayAsk.font;
+        confirm: PlayAsk.confirm;
+        yes => { PlayAsk.yes(); }
+        no => { PlayAsk.no(); }
+    }
+    if PlayAsk.confirm == "": VerticalLayout {
+        spacing: 8px;
+        Body {
+            text: PlayAsk.text;
+            font-family: PlayAsk.font;
+            font-weight: 600;
+        }
+        // None of them stands out, so that nobody takes the first one without reading.
+        for way[index] in PlayAsk.ways: HorizontalLayout {
+            alignment: start;
+            AimedButton {
+                text: way;
+                accessible-description: PlayAsk.text;
+                chosen => { PlayAsk.way(index); }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Button {
+                text: "Cancel";
+                accessible-description: PlayAsk.text;
+                clicked => { PlayAsk.no(); }
+                init => { self.focus(); }
+            }
+        }
+    }
+}
+
+export component PlayPart inherits VerticalLayout {
+    spacing: 8px;
+    property <bool> asking: PlayAsk.place == AskPlace.page;
+
+    if asking: Question { }
+    if !asking && (PlayView.can-start || PlayView.can-in-steam): HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        if PlayView.can-start: AimedButton {
+            text: PlayView.start-text;
+            primary: true;
+            enabled: !PlayView.busy;
+            chosen => { PlayView.start(); }
+        }
+        if PlayView.can-in-steam: AimedButton {
+            text: "Start in Steam";
+            enabled: !PlayView.busy;
+            chosen => { PlayView.in-steam(); }
+        }
+    }
+    if PlayView.why != "": Body { text: PlayView.why; }
+    if PlayView.refused != "": Body {
+        text: PlayView.refused;
+        font-weight: 600;
+        accessible-live-region: polite;
+    }
+    if PlayView.can-start: Hint {
+        text: "No Steam overlay, no Steam controller layouts, no pop-up for achievements. Use Start in Steam if you need them.";
+    }
+    if PlayView.cloud != "": Body { text: PlayView.cloud; }
+    CheckBox {
+        text: "Always start in Steam";
+        enabled: !PlayView.busy;
+        checked <=> PlayView.always;
+        toggled => { PlayView.set-always(self.checked); }
+    }
+}
+
+export component RunStrips inherits VerticalLayout {
+    property <bool> asking: PlayAsk.place == AskPlace.strip;
+
+    padding-left: 24px;
+    padding-right: 24px;
+    spacing: 8px;
+
+    if RunView.text != "": HorizontalLayout {
+        spacing: 12px;
+        Body {
+            text: RunView.text;
+            font-family: RunView.font;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            accessible-live-region: polite;
+        }
+        if RunView.button != "": AimedButton {
+            text: RunView.button;
+            enabled: !RunView.busy;
+            accessible-description: RunView.text;
+            chosen => { RunView.press(); }
+        }
+    }
+    if RunView.refused != "": Body {
+        text: RunView.refused;
+        accessible-live-region: polite;
+    }
+    if RunView.unsaved-title != "": Body {
+        text: RunView.unsaved-title;
+        font-weight: 600;
+        accessible-live-region: assertive;
+    }
+    for item in RunView.unsaved: VerticalLayout {
+        spacing: 4px;
+        Body {
+            text: item.text;
+            font-family: item.font;
+        }
+        Hint { text: item.why; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            if item.can-again: AimedButton {
+                text: "Try again";
+                enabled: !item.busy;
+                accessible-description: item.text;
+                chosen => { RunView.again(item.app); }
+            }
+            if item.can-in-steam: AimedButton {
+                text: "Start in Steam";
+                enabled: !item.busy;
+                accessible-description: item.text;
+                chosen => { RunView.in-steam(item.app); }
+            }
+            AimedButton {
+                text: "Done in Steam";
+                enabled: !item.busy;
+                accessible-description: item.text;
+                chosen => { RunView.done(item.app); }
+            }
+        }
+    }
+    if asking: Question { }
+}

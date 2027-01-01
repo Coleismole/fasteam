@@ -1,0 +1,223 @@
+// What the page of a game shows below its buttons, each part folded until somebody opens it.
+// Nothing of this is in the window yet.
+
+import { Button, LineEdit, ListView } from "std-widgets.slint";
+import { AimedButton, Body, Hint } from "parts.slint";
+
+export enum Fold { launch-options, achievements, dlc, licence }
+
+export struct GoalItem {
+    name: string,
+    font: string,
+    text: string,
+    // "Achieved on ..." or "Not achieved".
+    state: string,
+    label: string,
+}
+
+export struct DlcItem {
+    name: string,
+    font: string,
+    state: string,
+    label: string,
+}
+
+export struct LicenceItem {
+    text: string,
+    // What has to be known before "I accept". Empty if it cannot be accepted here.
+    accept-text: string,
+    can-read: bool,
+    can-accept: bool,
+}
+
+export global ExtraView {
+    in property <bool> launch-open;
+    in property <bool> goals-open;
+    in property <bool> dlc-open;
+    in property <bool> licence-open;
+    // The game has a licence.
+    in property <bool> has-licence;
+
+    // The text that stands in the field.
+    in-out property <string> launch-text;
+    in property <bool> launch-editable;
+    in property <bool> launch-changed;
+    // Why it cannot be saved, or how it went.
+    in property <string> launch-note;
+    in property <string> goals-note;
+    in property <[GoalItem]> goals;
+    in property <string> dlc-note;
+    in property <[DlcItem]> dlc;
+    in property <[LicenceItem]> licences;
+    // The host has not answered the last click yet.
+    in property <bool> busy;
+
+    callback toggle(fold: Fold);
+    callback launch-edited(text: string);
+    callback save-launch();
+    callback read-licence(index: int);
+    callback accept-licence(index: int);
+}
+
+component FoldButton inherits HorizontalLayout {
+    in property <string> title;
+    in property <bool> open;
+    in property <Fold> fold;
+    alignment: start;
+    AimedButton {
+        text: "\{root.open ? "Hide" : "Show"} \{root.title}";
+        accessible-expandable: true;
+        accessible-expanded: root.open;
+        chosen => { ExtraView.toggle(root.fold); }
+    }
+}
+
+component Row inherits VerticalLayout {
+    in property <string> name;
+    in property <string> font;
+    in property <string> text;
+    in property <string> state;
+    in property <string> label;
+    in property <int> index;
+
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-index: root.index;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    padding-right: 12px;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: root.name;
+            font-family: root.font;
+            min-width: 0;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            accessible-role: none;
+        }
+        Text {
+            text: root.state;
+            accessible-role: none;
+        }
+    }
+    if root.text != "": Hint {
+        text: root.text;
+        font-family: root.font;
+        accessible-role: none;
+    }
+}
+
+export component ExtraPart inherits VerticalLayout {
+    spacing: 8px;
+
+    FoldButton {
+        title: "launch options";
+        open: ExtraView.launch-open;
+        fold: Fold.launch-options;
+    }
+    if ExtraView.launch-open: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                accessible-label: "Launch options";
+                horizontal-stretch: 1;
+                min-width: 0;
+                read-only: !ExtraView.launch-editable;
+                text <=> ExtraView.launch-text;
+                edited(text) => { ExtraView.launch-edited(text); }
+            }
+            AimedButton {
+                text: "Save for Steam too";
+                enabled: ExtraView.launch-changed && !ExtraView.busy;
+                chosen => { ExtraView.save-launch(); }
+            }
+        }
+        if ExtraView.launch-note != "": Body {
+            text: ExtraView.launch-note;
+            accessible-live-region: polite;
+        }
+        Hint {
+            text: "Steam uses the same text. It can start other programs; enter only what you understand.";
+        }
+    }
+
+    FoldButton {
+        title: "achievements";
+        open: ExtraView.goals-open;
+        fold: Fold.achievements;
+    }
+    if ExtraView.goals-open && ExtraView.goals-note != "": Body {
+        text: ExtraView.goals-note;
+        accessible-live-region: polite;
+    }
+    // There can be a thousand, so only those in sight exist.
+    if ExtraView.goals-open && ExtraView.goals.length > 0: ListView {
+        height: 240px;
+        accessible-role: list;
+        accessible-label: "Achievements";
+        for goal[index] in ExtraView.goals: Row {
+            name: goal.name;
+            font: goal.font;
+            text: goal.text;
+            state: goal.state;
+            label: goal.label;
+            index: index;
+        }
+    }
+
+    FoldButton {
+        title: "DLC";
+        open: ExtraView.dlc-open;
+        fold: Fold.dlc;
+    }
+    if ExtraView.dlc-open && ExtraView.dlc-note != "": Body {
+        text: ExtraView.dlc-note;
+        accessible-live-region: polite;
+    }
+    if ExtraView.dlc-open && ExtraView.dlc.length > 0: ListView {
+        height: 160px;
+        accessible-role: list;
+        accessible-label: "DLC";
+        for dlc[index] in ExtraView.dlc: Row {
+            name: dlc.name;
+            font: dlc.font;
+            state: dlc.state;
+            label: dlc.label;
+            index: index;
+        }
+    }
+    if ExtraView.dlc-open: Hint { text: "Switch DLC on or off in Steam."; }
+
+    if ExtraView.has-licence: FoldButton {
+        title: "licence";
+        open: ExtraView.licence-open;
+        fold: Fold.licence;
+    }
+    if ExtraView.licence-open: VerticalLayout {
+        spacing: 8px;
+        for licence[index] in ExtraView.licences: VerticalLayout {
+            spacing: 4px;
+            Body { text: licence.text; }
+            if licence.accept-text != "": Hint { text: licence.accept-text; }
+            if licence.can-read: HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                AimedButton {
+                    text: "Read the licence";
+                    accessible-description: licence.text;
+                    chosen => { ExtraView.read-licence(index); }
+                }
+                AimedButton {
+                    text: "I accept";
+                    enabled: licence.can-accept && !ExtraView.busy;
+                    accessible-description: licence.accept-text;
+                    chosen => { ExtraView.accept-licence(index); }
+                }
+            }
+        }
+    }
+}
