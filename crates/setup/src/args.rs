@@ -1,8 +1,8 @@
-//! Command line of `fasteam-setup.exe`.
+//! Command line of `hushwisp-setup.exe`.
 
 use std::ffi::OsString;
 
-/// How fasteam is started at the end.
+/// How hushwisp is started at the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Then {
     Window,

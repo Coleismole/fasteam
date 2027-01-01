@@ -1,4 +1,4 @@
-//! Updates of fasteam itself, the first page, and what the window has to know about this PC.
+//! Updates of hushwisp itself, the first page, and what the window has to know about this PC.
 
 use crate::types::wire_enum;
 use crate::wire::Fields;
@@ -44,7 +44,7 @@ wire_enum!(
         WentBack = 11 => "went-back",
         // This copy cannot replace itself, for example one from the zip.
         NotInstalled = 12 => "not-installed",
-        // fasteam runs with admin rights.
+        // hushwisp runs with admin rights.
         Rights = 13 => "rights",
         // Signed by a key that this version does not know.
         Key = 14 => "key",
@@ -191,7 +191,7 @@ pub struct Pc {
     pub steam: bool,
     /// This copy was installed by our setup. Only such a one can start with Windows.
     pub installed: bool,
-    /// fasteam starts with Windows.
+    /// hushwisp starts with Windows.
     pub autostart: bool,
 }
 

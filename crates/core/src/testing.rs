@@ -1,4 +1,4 @@
-//! Helpers for the tests of this crate. Everything lives below `Software\fasteam-mock` and the
+//! Helpers for the tests of this crate. Everything lives below `Software\hushwisp-mock` and the
 //! temp folder, and only processes started here are ever stopped.
 
 use crate::wide;
@@ -19,7 +19,7 @@ pub struct KeyCleanup(pub String);
 
 impl Drop for KeyCleanup {
     fn drop(&mut self) {
-        let path = format!("Software\\fasteam-mock\\{}", self.0);
+        let path = format!("Software\\hushwisp-mock\\{}", self.0);
         // The parent key stays: deleting it could hit another test that is just creating its own.
         // SAFETY: zero-terminated path.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&path).as_ptr()) };
@@ -31,7 +31,7 @@ pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("fasteam-core-{}", unique_id()));
+        let dir = std::env::temp_dir().join(format!("hushwisp-core-{}", unique_id()));
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -56,11 +56,11 @@ pub struct FakeProcess {
     dir: PathBuf,
 }
 
-const CHILD: &str = "FASTEAM_CORE_TEST_CHILD";
+const CHILD: &str = "HUSHWISP_CORE_TEST_CHILD";
 
 impl FakeProcess {
     pub fn start(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("fasteam-core-{}", unique_id()));
+        let dir = std::env::temp_dir().join(format!("hushwisp-core-{}", unique_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join(name);
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();

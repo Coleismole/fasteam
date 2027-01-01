@@ -1,6 +1,6 @@
 [package]
-name = "fasteam-log"
-description = "Privacy-safe file log for fasteam"
+name = "hushwisp-log"
+description = "Privacy-safe file log for hushwisp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

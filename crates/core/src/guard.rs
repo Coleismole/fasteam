@@ -9,7 +9,7 @@ use crate::content::{
     STATE_UNINSTALLING,
 };
 use crate::CoreError;
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, Folder, Reach, Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM,
 };
 use std::collections::HashSet;

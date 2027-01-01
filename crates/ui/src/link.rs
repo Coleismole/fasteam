@@ -5,12 +5,12 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::os::windows::io::AsHandle;
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     friend_rows, read_host, rows, write_ui, AppInfo, AuthView, Denial, Downloads, Folder, HostMsg,
     LibGap, Line, Pc, PlayMsg, ReadError, SayWhy, Show, Snapshot, Social, UiMsg, Update, Why,
     BUILD_ID, PROTO, ROWS_FIRST, ROWS_LAST, ROWS_NO_LIST,
 };
-use fasteam_log::{log, Code};
+use hushwisp_log::{log, Code};
 
 use crate::friends::{sorted, Friend};
 use crate::library::{Table, TableBuilder};
@@ -277,7 +277,7 @@ fn take(msg: HostMsg, loads: &mut Loads) -> Option<Taken> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_ipc::{
+    use hushwisp_ipc::{
         pack_friend, write_host, ByeReason, FriendList, FriendRow, Kind, LoadBuilder, Mood,
         Relation, Row,
     };

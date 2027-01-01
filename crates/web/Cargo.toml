@@ -1,6 +1,6 @@
 [package]
-name = "fasteam-web"
-description = "fasteam web view process"
+name = "hushwisp-web"
+description = "hushwisp web view process"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fasteam-ipc.workspace = true
-fasteam-log.workspace = true
-fasteam-net.workspace = true # only to keep the heap out of crash reports
+hushwisp-ipc.workspace = true
+hushwisp-log.workspace = true
+hushwisp-net.workspace = true # only to keep the heap out of crash reports
 webview2-com = "=0.39.1"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",

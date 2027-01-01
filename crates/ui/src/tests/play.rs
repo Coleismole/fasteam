@@ -1,12 +1,12 @@
 //! Starting a game, the page of a game and the strips. The host is made up here.
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
     RunAct, RunStep, Secret, See, TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM,
     CAN_PLAY, CAN_STOP, PART_FAILED, PART_FIRST, PART_LAST,
 };
 
-use fasteam_ipc::{Act, AppInfo, Page as WebPage, Watch, Why, CAN_UNINSTALL, CAN_VERIFY};
+use hushwisp_ipc::{Act, AppInfo, Page as WebPage, Watch, Why, CAN_UNINSTALL, CAN_VERIFY};
 use slint::LogicalPosition;
 
 use super::*;
@@ -549,8 +549,8 @@ fn a_question_ends_with_the_game() {
 }
 
 #[test]
-fn a_game_that_fasteam_did_not_start() {
-    let test = Page::new("a_game_that_fasteam_did_not_start");
+fn a_game_that_hushwisp_did_not_start() {
+    let test = Page::new("a_game_that_hushwisp_did_not_start");
     let run = |step, why| {
         test.take(PlayMsg::Run {
             app: 5,
@@ -565,7 +565,7 @@ fn a_game_that_fasteam_did_not_start() {
     test.text("A game is running");
     assert_eq!(test.buttons(), [""; 0]);
     run(RunStep::Idle, PlayWhy::Foreign);
-    assert!(test.has_text("A game: This game was not started by fasteam"));
+    assert!(test.has_text("A game: This game was not started by hushwisp"));
     test.click("OK");
     assert!(!test.has_text("A game"));
 }
@@ -692,7 +692,7 @@ fn a_later_try_and_a_start_in_steam_after_their_questions() {
     test.answer(1, PlayWhy::None);
     test.click("Start in Steam");
     test.text(&format!(
-        "fasteam closes its connection, and Steam starts {NAME}. Downloads here stop."
+        "hushwisp closes its connection, and Steam starts {NAME}. Downloads here stop."
     ));
     test.confirm("Start in Steam");
     assert!(test.sent() == [act(2, APP, RunAct::InSteam)]);
@@ -1221,7 +1221,7 @@ fn no_window_shows_play_while_the_gates_are_shut() {
         open(&test, id);
         describe(&test, id);
         show(&test, gate(id));
-        assert!(test.has_text("fasteam does not start games yet. Steam does it."));
+        assert!(test.has_text("hushwisp does not start games yet. Steam does it."));
         for fold in ["launch options", "achievements", "DLC"] {
             test.click(&test.button(&format!("Show {fold}")));
         }
@@ -1615,7 +1615,7 @@ fn a_page_question_gives_way_to_another_one() {
     test.click("Uninstall");
     assert_eq!(test.buttons(), ["Uninstall", "Cancel"]);
     test.press(Key::Return);
-    assert!(!test.has_text("fasteam closes its connection"));
+    assert!(!test.has_text("hushwisp closes its connection"));
     assert!(test.sent().is_empty());
 }
 

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Read-only resource measurement for a set of processes. Same method for stock Steam and for fasteam.
+  Read-only resource measurement for a set of processes. Same method for stock Steam and for hushwisp.
 
 .DESCRIPTION
   RAM  : private working set (the "Memory" column in Task Manager), summed over all matched processes.

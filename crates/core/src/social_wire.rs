@@ -4,8 +4,8 @@
 //! back and compared before anybody gets it, because the core does not check it.
 
 use crate::social::{clean, Push, Session};
-use fasteam_ipc::pb::{put_bytes, put_fixed64, put_int, read, Value, LIST_FIELDS};
-use fasteam_ipc::{Line, LineKind, Secret, Shown};
+use hushwisp_ipc::pb::{put_bytes, put_fixed64, put_int, read, Value, LIST_FIELDS};
+use hushwisp_ipc::{Line, LineKind, Secret, Shown};
 use std::ffi::CStr;
 
 /// A method of Valve's servers, with the numbers of the only fields that we write and read.

@@ -6,10 +6,10 @@
 //! save may be lost. If something is not clear, no order goes out, and the game is on the list of
 //! unsaved ones.
 
-use fasteam_core::{
+use hushwisp_core::{
     Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, Prepare, Ready,
 };
-use fasteam_ipc::{PlayWhy, RunStep};
+use hushwisp_ipc::{PlayWhy, RunStep};
 
 use crate::run_note::{Keep, Note, Stage, Trouble, Unsaved};
 
@@ -646,7 +646,7 @@ impl Machine {
         PlayWhy::None
     }
 
-    /// A Quit, or a sign-out. `setup`: for an update of fasteam, which never costs a save.
+    /// A Quit, or a sign-out. `setup`: for an update of hushwisp, which never costs a save.
     pub fn quit(&mut self, now: u64, setup: bool) -> Result<(), Deny> {
         if !self.foreign.is_empty() || self.others {
             return Err(Deny::GamesRunning);

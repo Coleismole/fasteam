@@ -11,7 +11,7 @@ use crate::mock_play::Journal;
 use crate::play::{Known, PlayWhy};
 use crate::real::Obj;
 use crate::CoreError;
-use fasteam_ipc::Secret;
+use hushwisp_ipc::Secret;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};

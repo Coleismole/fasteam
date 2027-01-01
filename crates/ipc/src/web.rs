@@ -114,7 +114,7 @@ pub enum FromWeb {
         state: WebState,
         why: WebWhy,
     },
-    /// The window of fasteam should open this. Only friends or a game.
+    /// The window of hushwisp should open this. Only friends or a game.
     Page(Show),
     /// The page of the licence that the host has asked for last is open. With its app.
     Licence(u32),

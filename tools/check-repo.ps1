@@ -38,7 +38,7 @@ $listed = (Invoke-Tool 'git' @('ls-files', '-z', '--cached', '--others', '--excl
 $files = @($listed.Split([char]0) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Sort-Object -Unique)
 if ($files.Count -eq 0) { throw 'git listed no files.' }
 
-# What fasteam keeps on the PC of its user, and what the window may never offer.
+# What hushwisp keeps on the PC of its user, and what the window may never offer.
 $privateNames = 'session.bin', 'session.tmp', 'risk.bin', 'settings.bin', 'settings.tmp', 'update.bin', 'update.state', 'play.bin', 'play.tmp', 'play.bad'
 $browserFolder = '(?i)(^|/)EBWebView(/|$)' # cookies and pages of a web view
 $labelPattern = '(?i)"\s*(Play|Launch|Start game|Join game|Invite)\s*"'
@@ -57,7 +57,7 @@ $mayNameHosts = '^crates/(net|web)/src/|^spike/'
 $brand = 'crates/ipc/src/brand.rs', 'crates/net/src/updates.rs' # the second one in a test of addresses
 # Only Start in Steam makes such a link, and only from a number.
 $mayLink = '^crates/(host/(src/hand_over|tests/play)|web/src/rules)\.rs$'
-$brandNames = 'https://github\.com/|Coleismole\.Fasteam'
+$brandNames = 'https://github\.com/|Coleismole\.Hushwisp'
 foreach ($file in $files) {
     $name = ($file -split '/')[-1]
     if ($name -match '\.(dll|exe|dmp)$') { $problems.Add("${file}: binary file type") }
@@ -145,7 +145,7 @@ if ($packages.Count -lt 10) { throw 'cargo listed too few packages.' }
 foreach ($line in $packages) {
     $package, $licence = $line -split '\|', 2
     # Our own crates show their folder. They have no licence until the owner picks one.
-    if ($package -match '^fasteam[a-z-]* v[^ ]+ \(') { continue }
+    if ($package -match '^hushwisp[a-z-]* v[^ ]+ \(') { continue }
     if (-not (Test-Licence $licence)) { $problems.Add("dependency ${package}: licence '$licence' is not allowed") }
 }
 
@@ -155,11 +155,11 @@ foreach ($line in $packages) {
 # never touches the network, the host draws nothing, only the web view has a browser, and the setup
 # knows nothing but names. With all features, so that the builds for attended tests keep to it as well.
 $borders = @(
-    @('fasteam-ui', '^(fasteam-(core|auth|update)|webview2-com[a-z-]*) '),
-    @('fasteam-core', '^(fasteam-(net|auth)|webview2-com[a-z-]*) '),
-    @('fasteam', '^((i-)?slint|webview2-com)[a-z-]* '),
-    @('fasteam-web', '^(fasteam-(core|auth|update) |(i-)?slint[a-z-]* )'),
-    @('fasteam-setup', '^(fasteam-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
+    @('hushwisp-ui', '^(hushwisp-(core|auth|update)|webview2-com[a-z-]*) '),
+    @('hushwisp-core', '^(hushwisp-(net|auth)|webview2-com[a-z-]*) '),
+    @('hushwisp', '^((i-)?slint|webview2-com)[a-z-]* '),
+    @('hushwisp-web', '^(hushwisp-(core|auth|update) |(i-)?slint[a-z-]* )'),
+    @('hushwisp-setup', '^(hushwisp-(core|auth|net|update)|(i-)?slint[a-z-]*|webview2-com[a-z-]*) ')
 )
 foreach ($border in $borders) {
     $tree = Invoke-Tool 'cargo' @('tree', '--locked', '-p', $border[0], '--all-features', '--target', $target, '-e', 'normal,build', '--prefix', 'none')

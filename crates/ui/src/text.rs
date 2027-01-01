@@ -1,6 +1,6 @@
 //! All text that this program picks at run time. Fixed labels stand in the `.slint` files.
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, Denial, Entry, Mood, Note, Part, Presence, Relation, SayWhy, Shown, Social, SocialReach,
     Step, Trust, UpdateWhy, WebState, WebWhy, Why, MAY_ANNOUNCE, WAY_APP_CODE, WAY_EMAIL_CODE,
     WAY_EMAIL_LINK, WAY_PHONE,
@@ -18,7 +18,7 @@ pub const READY: &str = "Steam core running";
 pub const WAITING_FOR_GAME: &str = "Waiting for a running game to close";
 pub const STOPPING: &str = "Closing Steam core";
 pub const STOCK_STEAM: &str =
-    "Steam is open. fasteam and Steam cannot run at the same time. Close Steam, then choose Resume.";
+    "Steam is open. hushwisp and Steam cannot run at the same time. Close Steam, then choose Resume.";
 pub const STEAM_NOT_STARTED: &str = "Steam could not be started";
 pub const NO_INSTALL: &str = "Steam is not installed for this user";
 pub const REFUSED: &str = "This Steam version is not supported";
@@ -27,7 +27,7 @@ pub const NOT_VERIFIED: &str = "Steam's files could not be verified. Start Steam
 pub const BUSY: &str = "Another user or program is using this Steam install";
 pub const FAILED: &str = "The core could not start";
 pub const LOST: &str = "The core has stopped";
-pub const RESTART_FAILED: &str = "fasteam could not be started.";
+pub const RESTART_FAILED: &str = "hushwisp could not be started.";
 
 pub const SIGNING_IN: &str = "Signing in...";
 pub const SIGNING_OUT: &str = "Signing out...";
@@ -35,9 +35,9 @@ pub const READING: &str = "Reading your games...";
 pub const UNAVAILABLE: &str = "The library cannot be read with this Steam version.";
 pub const CONNECTION_LOST: &str = "Connection lost. Steam is trying again.";
 pub const WAITING: &str = "Not connected to Steam.";
-pub const TRIES_AGAIN: &str = "fasteam tries again from time to time.";
+pub const TRIES_AGAIN: &str = "hushwisp tries again from time to time.";
 pub const SIGNED_OUT_HERE: &str = "You are signed out here. Steam on this PC may still use \
-     the same sign-in. If you remove the device 'fasteam' in Steam Guard, Steam may ask you to \
+     the same sign-in. If you remove the device 'hushwisp' in Steam Guard, Steam may ask you to \
      sign in again.";
 
 pub const NOT_SIGNED_IN: &str = "Not signed in";
@@ -62,7 +62,7 @@ pub const NO_DOWNLOAD: &str = "Nothing is downloading";
 pub const PAUSE_ALL: &str = "Pause all";
 pub const RESUME: &str = "Resume";
 pub const LIMIT_OF_STEAM: &str = "As set in Steam";
-pub const HELD: &str = "Steam wanted to update something by itself. fasteam stopped it.";
+pub const HELD: &str = "Steam wanted to update something by itself. hushwisp stopped it.";
 pub const NO_CHANGE: &str = "Installing does not work with this Steam version yet.";
 pub const NO_BRAKE: &str = "Steam's core may update games by itself.";
 pub const UNFINISHED: &str = "Updates and unfinished installs";
@@ -81,9 +81,9 @@ pub const NO_FRIENDS_LIST: &str = "Steam has not loaded your friends list yet.";
 pub const NO_FRIEND_MATCH: &str = "No friend matches your search.";
 pub const READING_FRIENDS: &str = "Reading your friends...";
 pub const SENDING_OFF: &str =
-    "Sending is still switched off in fasteam, or does not work with this Steam version.";
+    "Sending is still switched off in hushwisp, or does not work with this Steam version.";
 pub const CHOOSE_TO_CHAT: &str = "Choose Online or Invisible to chat.";
-pub const INVITED: &str = "Invited you to a game. fasteam cannot start games.";
+pub const INVITED: &str = "Invited you to a game. hushwisp cannot start games.";
 pub const INVITED_BY_ME: &str = "You sent an invitation to a game.";
 pub const SENDING: &str = "Sending...";
 pub const LOAD_EARLIER: &str = "Load earlier messages";
@@ -102,8 +102,8 @@ pub const SEEN: &str = "Your phone has opened the request. Approve it there.";
 pub fn trust(trust: Trust) -> &'static str {
     match trust {
         Trust::Unknown => "",
-        Trust::Tested => "This Steam version was tested with fasteam.",
-        Trust::Compatible => "This Steam version is new to fasteam but passed all checks.",
+        Trust::Tested => "This Steam version was tested with hushwisp.",
+        Trust::Compatible => "This Steam version is new to hushwisp but passed all checks.",
     }
 }
 
@@ -111,7 +111,7 @@ pub const STILL_STARTING: &str = "The start is being stopped. Quit again in a mo
 pub const STILL_SAVING: &str =
     "Your save is being copied to the Steam cloud. Try again in a moment.";
 /// For a game whose cloud is off.
-pub const STILL_BUSY: &str = "fasteam is looking after the save of a game. Try again in a moment.";
+pub const STILL_BUSY: &str = "hushwisp is looking after the save of a game. Try again in a moment.";
 
 pub const LIST_DAMAGED: &str = "The list of saves that are only on this PC was damaged.";
 
@@ -127,7 +127,7 @@ pub struct Saves {
 
 /// What is asked before a Quit or a Sign out. Empty if there is nothing to ask.
 pub fn leaving(downloads: bool, saves: Saves) -> String {
-    const DOWNLOADS: &str = "There are unfinished downloads. They stop now, and Steam or fasteam \
+    const DOWNLOADS: &str = "There are unfinished downloads. They stop now, and Steam or hushwisp \
                              can continue them later.";
     const SENDING: &str =
         "A save is still being copied to the Steam cloud. If that is stopped, it \
@@ -160,7 +160,7 @@ pub fn denied(denial: Denial) -> &'static str {
 
 /// What this program was made from. Only the builds of the project name both.
 pub fn build() -> String {
-    match (option_env!("FASTEAM_DATE"), option_env!("FASTEAM_BUILD")) {
+    match (option_env!("HUSHWISP_DATE"), option_env!("HUSHWISP_BUILD")) {
         (Some(date), Some(commit)) => built(date, commit),
         _ => "Built on a PC of a developer".to_owned(),
     }
@@ -211,11 +211,11 @@ pub fn found(version: &str, date: &[u8; 10]) -> String {
 }
 
 pub fn loading(version: &str) -> String {
-    format!("Loading version {version} of fasteam from GitHub.")
+    format!("Loading version {version} of hushwisp from GitHub.")
 }
 
 pub fn restarting(version: &str) -> String {
-    format!("fasteam closes now and starts again as version {version}.")
+    format!("hushwisp closes now and starts again as version {version}.")
 }
 
 pub fn not_updated(version: &str) -> String {
@@ -229,7 +229,7 @@ pub fn ask_update(version: &str, size: u32, web_open: bool) -> String {
         ""
     };
     format!(
-        "Update to version {version}? fasteam loads {} MB from GitHub, closes, and starts again. A \
+        "Update to version {version}? hushwisp loads {} MB from GitHub, closes, and starts again. A \
          running download stops, and the list of downloads is lost.{web}",
         size.div_ceil(1_000_000)
     )
@@ -244,7 +244,7 @@ pub fn update_why(why: UpdateWhy, version: &str) -> String {
              connection, then try again."
         }
         UpdateWhy::NoText => {
-            "GitHub has no news about versions that this version of fasteam understands. The page \
+            "GitHub has no news about versions that this version of hushwisp understands. The page \
              of the project shows whether there is a new one."
         }
         UpdateWhy::Signature => {
@@ -265,7 +265,7 @@ pub fn update_why(why: UpdateWhy, version: &str) -> String {
              company can be the reason."
         }
         UpdateWhy::NotClosed => {
-            "fasteam could not be closed for it. A game, a payment or a removal may still be \
+            "hushwisp could not be closed for it. A game, a payment or a removal may still be \
              running."
         }
         UpdateWhy::GameRuns => "A game is running. Close it first, then try again.",
@@ -283,10 +283,10 @@ pub fn update_why(why: UpdateWhy, version: &str) -> String {
             "This copy was not installed by the setup, so it cannot replace itself."
         }
         UpdateWhy::Rights => {
-            "fasteam runs as administrator. Start it normally to update it."
+            "hushwisp runs as administrator. Start it normally to update it."
         }
         UpdateWhy::CoreStuck => {
-            "The Steam core does not answer. Quit fasteam and start it again, then try once more."
+            "The Steam core does not answer. Quit hushwisp and start it again, then try once more."
         }
     }
     .to_owned()
@@ -296,7 +296,7 @@ pub fn update_why(why: UpdateWhy, version: &str) -> String {
 pub fn last_look(last: u64, now: u64) -> String {
     let hours = now.saturating_sub(last) / 3600;
     match (last, hours) {
-        (0, _) => "fasteam has never looked for a new version.".to_owned(),
+        (0, _) => "hushwisp has never looked for a new version.".to_owned(),
         (_, 0) => "Last look: less than an hour ago".to_owned(),
         (_, 1) => "Last look: 1 hour ago".to_owned(),
         (_, 2..48) => format!("Last look: {hours} hours ago"),
@@ -330,9 +330,9 @@ pub fn note(note: Note) -> &'static str {
              then come back."
         }
         Note::UnsupportedGuard => {
-            "This account needs a sign-in method that fasteam does not support. Use the QR code."
+            "This account needs a sign-in method that hushwisp does not support. Use the QR code."
         }
-        Note::BadAnswer => "Steam sent an answer that fasteam does not understand.",
+        Note::BadAnswer => "Steam sent an answer that hushwisp does not understand.",
         Note::Disabled => "Steam has disabled this account. Contact Steam Support.",
         Note::SavedInvalid => "Your saved sign-in is no longer valid. Sign in again.",
         Note::NotStored => {
@@ -401,7 +401,7 @@ pub fn why(why: Why, code: u8) -> String {
         }
         Why::NoSize => "Steam has not told the size yet. Try again in a moment.",
         Why::Files => {
-            "fasteam cannot tell which files belong to this game. Verify it, or uninstall it in \
+            "hushwisp cannot tell which files belong to this game. Verify it, or uninstall it in \
              Steam."
         }
         Why::Busy => "This game is already in the list, or something else has to finish first.",
@@ -411,7 +411,7 @@ pub fn why(why: Why, code: u8) -> String {
         Why::State => "Steam does not allow this at the moment.",
         Why::Folder => "The folder of this game or library cannot be used.",
         Why::Space => "Not enough free space on this drive.",
-        Why::Blocked => "Something went wrong with a download. Quit fasteam and start it again.",
+        Why::Blocked => "Something went wrong with a download. Quit hushwisp and start it again.",
         Why::QueueFull => "The list is full.",
         Why::Foreign => "Steam keeps starting another update. Open Steam to finish it.",
         Why::NotStarted => "Steam did not start this download.",
@@ -480,43 +480,43 @@ pub fn row_state(job: &Entry) -> Option<&'static str> {
     }
 }
 
-/// What fasteam announces about its user. What others see, it does not know.
+/// What hushwisp announces about its user. What others see, it does not know.
 pub fn own_state(social: &Social) -> &'static str {
     if social.can & MAY_ANNOUNCE == 0 {
         // After an error he stays announced until the sign-in ends.
         return match social.shown {
             Shown::Online => {
-                "fasteam shows you as online. Friends and chat have stopped. Sign out or quit \
-                 fasteam to be shown as offline."
+                "hushwisp shows you as online. Friends and chat have stopped. Sign out or quit \
+                 hushwisp to be shown as offline."
             }
             Shown::Away => {
-                "fasteam shows you as away. Friends and chat have stopped. Sign out or quit \
-                 fasteam to be shown as offline."
+                "hushwisp shows you as away. Friends and chat have stopped. Sign out or quit \
+                 hushwisp to be shown as offline."
             }
             Shown::Snooze => {
-                "fasteam shows you as away for a long time. Friends and chat have stopped. Sign \
-                 out or quit fasteam to be shown as offline."
+                "hushwisp shows you as away for a long time. Friends and chat have stopped. Sign \
+                 out or quit hushwisp to be shown as offline."
             }
             Shown::Invisible => {
-                "Invisible. fasteam shows you as offline. Friends and chat have stopped. Sign out \
-                 or quit fasteam to be shown as offline."
+                "Invisible. hushwisp shows you as offline. Friends and chat have stopped. Sign out \
+                 or quit hushwisp to be shown as offline."
             }
             Shown::Nothing | Shown::Offline => {
-                "fasteam shows nothing about you. Choosing a state is still switched off, or does \
+                "hushwisp shows nothing about you. Choosing a state is still switched off, or does \
                  not work with this Steam version."
             }
         };
     }
     match (social.shown, social.own) {
-        (Shown::Online, _) => "fasteam shows you as online.",
-        (Shown::Away, _) => "fasteam shows you as away.",
-        (Shown::Snooze, _) => "fasteam shows you as away for a long time.",
-        (Shown::Invisible, _) => "Invisible. fasteam shows you as offline.",
+        (Shown::Online, _) => "hushwisp shows you as online.",
+        (Shown::Away, _) => "hushwisp shows you as away.",
+        (Shown::Snooze, _) => "hushwisp shows you as away for a long time.",
+        (Shown::Invisible, _) => "Invisible. hushwisp shows you as offline.",
         (Shown::Nothing | Shown::Offline, Presence::Offline) => {
-            "Offline in fasteam. Messages do not arrive here."
+            "Offline in hushwisp. Messages do not arrive here."
         }
         (Shown::Nothing | Shown::Offline, Presence::Unset) => {
-            "fasteam shows nothing about you. Choose how your friends see you."
+            "hushwisp shows nothing about you. Choose how your friends see you."
         }
         (Shown::Nothing | Shown::Offline, _) => "Not announced yet.",
     }
@@ -527,7 +527,7 @@ pub fn social_reach(reach: SocialReach) -> &'static str {
     match reach {
         SocialReach::Full => "",
         SocialReach::Read => {
-            "Chat is still switched off in fasteam, or does not work with this Steam version. Use \
+            "Chat is still switched off in hushwisp, or does not work with this Steam version. Use \
              Steam's web chat."
         }
         SocialReach::None => "The friends list cannot be read with this Steam version.",
@@ -735,7 +735,7 @@ mod tests {
         );
         assert_eq!(built("", commit), "Commit 0123456789ab");
         assert!(ask_update("0.6.0", 12_000_001, false)
-            .starts_with("Update to version 0.6.0? fasteam loads 13 MB from GitHub"));
+            .starts_with("Update to version 0.6.0? hushwisp loads 13 MB from GitHub"));
         assert!(ask_update("0.6.0", 1, true).ends_with("The web window closes."));
     }
 
@@ -743,7 +743,7 @@ mod tests {
     fn the_last_look() {
         const HOUR: u64 = 3600;
         for (last, want) in [
-            (0, "fasteam has never looked for a new version."),
+            (0, "hushwisp has never looked for a new version."),
             (100 * HOUR, "Last look: less than an hour ago"),
             (101 * HOUR, "Last look: less than an hour ago"),
             (99 * HOUR, "Last look: 1 hour ago"),
@@ -789,12 +789,12 @@ mod tests {
 
     #[test]
     fn own_states() {
-        const UNSET: &str = "fasteam shows nothing about you. Choose how your friends see you.";
-        const OFFLINE: &str = "Offline in fasteam. Messages do not arrive here.";
+        const UNSET: &str = "hushwisp shows nothing about you. Choose how your friends see you.";
+        const OFFLINE: &str = "Offline in hushwisp. Messages do not arrive here.";
         const LATER: &str = "Not announced yet.";
-        const NOTHING: &str = "fasteam shows nothing about you. Choosing a state is still \
+        const NOTHING: &str = "hushwisp shows nothing about you. Choosing a state is still \
                                switched off, or does not work with this Steam version.";
-        const STOPPED: &str = "Friends and chat have stopped. Sign out or quit fasteam to be \
+        const STOPPED: &str = "Friends and chat have stopped. Sign out or quit hushwisp to be \
                                shown as offline.";
         let text = |can, own, shown| {
             own_state(&Social {
@@ -815,18 +815,18 @@ mod tests {
             (
                 Presence::Invisible,
                 Shown::Online,
-                "fasteam shows you as online.",
+                "hushwisp shows you as online.",
             ),
-            (Presence::Online, Shown::Away, "fasteam shows you as away."),
+            (Presence::Online, Shown::Away, "hushwisp shows you as away."),
             (
                 Presence::Online,
                 Shown::Snooze,
-                "fasteam shows you as away for a long time.",
+                "hushwisp shows you as away for a long time.",
             ),
             (
                 Presence::Invisible,
                 Shown::Invisible,
-                "Invisible. fasteam shows you as offline.",
+                "Invisible. hushwisp shows you as offline.",
             ),
         ] {
             assert_eq!(text(MAY_ANNOUNCE, own, shown), want);

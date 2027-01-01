@@ -1,6 +1,6 @@
 //! The messages about starting games and the page of a game.
 
-use fasteam_ipc::*;
+use hushwisp_ipc::*;
 use std::io::{ErrorKind, Read};
 
 fn to(m: &HostMsg) -> Vec<u8> {

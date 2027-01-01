@@ -1,4 +1,4 @@
-//! `fasteam-ui.exe`: shows the state of the host, the sign-in, the library, friends and chats.
+//! `hushwisp-ui.exe`: shows the state of the host, the sign-in, the library, friends and chats.
 //!
 //! The host starts this process with a pipe on stdin and stdout. Nothing else may print.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -26,8 +26,8 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 use std::thread;
 
-use fasteam_ipc::{brand, Secret, Stage, UiMsg};
-use fasteam_log::{log, Os, Proc};
+use hushwisp_ipc::{brand, Secret, Stage, UiMsg};
+use hushwisp_log::{log, Os, Proc};
 use qrcode::{Color, EcLevel, QrCode};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, ModelRc, PlatformError, Rgb8Pixel, Rgba8Pixel,
@@ -94,7 +94,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
-    fasteam_net::keep_heap_out_of_crash_reports();
+    hushwisp_net::keep_heap_out_of_crash_reports();
     let args: Option<Vec<String>> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok())
@@ -112,7 +112,7 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    fasteam_log::init(Proc::Ui, args.instance.as_deref());
+    hushwisp_log::init(Proc::Ui, args.instance.as_deref());
     // The benchmark tool looks for this name to keep the attended build out of the package.
     #[cfg(feature = "attended")]
     log!(Warn, "ui.attended");
@@ -153,12 +153,12 @@ fn fetch_avatars_for(instance: Option<&str>) -> covers::Fetch {
 
 fn run(instance: Option<String>) -> Result<(), PlatformError> {
     // A test window must not end up behind the button of a real one.
-    if instance.is_none() && !fasteam_log::set_app_id(brand::APP_ID) {
+    if instance.is_none() && !hushwisp_log::set_app_id(brand::APP_ID) {
         log!(Warn, "ui.no_app_id");
     }
     let failed = |e: io::Error| PlatformError::from(e.to_string());
     let fetch = fetch_for(instance.as_deref());
-    let folder = fasteam_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
+    let folder = hushwisp_log::data_dir(instance.as_deref()).map(|dir| dir.join("covers"));
     let covers = Covers::new(&covers::COVERS, folder, fetch, |done| {
         to_window(move |app| {
             let id = done.id;
@@ -655,7 +655,7 @@ fn app_icon() -> Image {
 /// other ends are gone, and it passes only listed handles on.
 fn start_host(instance: Option<&str>) -> io::Result<()> {
     let mut exe: PathBuf = std::env::current_exe()?;
-    exe.set_file_name("fasteam.exe");
+    exe.set_file_name("hushwisp.exe");
     let mut command = Command::new(&exe);
     if let Some(id) = instance {
         let id = id.strip_prefix("mock-").unwrap_or(id);

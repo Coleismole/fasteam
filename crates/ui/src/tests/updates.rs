@@ -1,7 +1,7 @@
 //! The first page, the question after a sign-in, the tabs Settings and About, and the line about a
 //! new version.
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Link as To, Notify, Own, Pc, Presence, Show, Shown, Social, UiMsg, Update, UpdateAct,
     UpdateChoice, UpdateState, UpdateWhy, WebState, MAY_ANNOUNCE, WELCOME,
 };
@@ -199,12 +199,12 @@ fn the_first_page_hides_everything_else() {
     assert_eq!(test.tab(), Tab::Games);
     // The text of the specification, word for word.
     for text in [
-        "fasteam is unofficial. Valve did not make, check or approve it.",
+        "hushwisp is unofficial. Valve did not make, check or approve it.",
         "It may break the Steam Subscriber Agreement. Valve can restrict or close accounts for \
          that. You could lose access to your games.",
-        "Quit fasteam before you play. Cloud saves have not been tested with it.",
+        "Quit hushwisp before you play. Cloud saves have not been tested with it.",
         "While it runs, updates that Steam starts by itself are held back.",
-        "When you open Steam, fasteam gives way.",
+        "When you open Steam, hushwisp gives way.",
     ] {
         assert!(test.has_text(text), "{text}");
     }
@@ -227,11 +227,11 @@ fn nothing_starts_without_the_box_and_the_choice() {
     assert_eq!(understood().accessible_checked(), Some(false));
     let start = || test.app.window.global::<ThisPc>().invoke_start();
 
-    assert!(!test.is_on("Start fasteam"));
+    assert!(!test.is_on("Start hushwisp"));
     test.press(Key::Tab);
     test.press(Key::Return);
     assert_eq!(understood().accessible_checked(), Some(true));
-    assert!(!test.is_on("Start fasteam"), "without the choice");
+    assert!(!test.is_on("Start hushwisp"), "without the choice");
     start();
     assert!(test.sent().is_empty(), "not even if something calls it");
 
@@ -241,12 +241,12 @@ fn nothing_starts_without_the_box_and_the_choice() {
     assert_eq!(never().accessible_checked(), Some(true));
     understood().invoke_accessible_default_action();
     test.settle();
-    assert!(!test.is_on("Start fasteam"), "without the box");
+    assert!(!test.is_on("Start hushwisp"), "without the box");
     understood().invoke_accessible_default_action();
     test.settle();
     once().invoke_accessible_default_action();
     test.settle();
-    test.click(&test.button("Start fasteam"));
+    test.click(&test.button("Start hushwisp"));
     start();
     let want = [
         UiMsg::SetUpdates(UpdateChoice::Daily),
@@ -255,10 +255,10 @@ fn nothing_starts_without_the_box_and_the_choice() {
     assert!(test.sent() == want, "once, after the choice");
 
     // A refusal can be tried again.
-    assert!(!test.is_on("Start fasteam"));
+    assert!(!test.is_on("Start hushwisp"));
     test.event(Event::Denied(Denial::NotNow));
     assert!(test.has_text(text::denied(Denial::NotNow)));
-    assert!(test.is_on("Start fasteam"));
+    assert!(test.is_on("Start hushwisp"));
 
     test.event(Event::State(Snapshot::START));
     assert_eq!(test.labels(AccessibleRole::Tab).len(), 7);
@@ -272,7 +272,7 @@ fn a_build_without_keys_asks_nothing_about_updates() {
     assert!(test.with_role(AccessibleRole::RadioButton).is_empty());
     test.press(Key::Tab);
     test.press(Key::Space);
-    test.click(&test.button("Start fasteam"));
+    test.click(&test.button("Start hushwisp"));
     assert!(test.sent() == [UiMsg::Accept { text: WELCOME }]);
     test.event(Event::State(Snapshot::START));
     test.control("6");
@@ -294,7 +294,7 @@ fn the_first_page_knows_this_pc() {
     test.button("Get Steam").invoke_accessible_default_action();
     test.button("Look again").invoke_accessible_default_action();
     assert!(test.sent() == [UiMsg::Open(To::GetSteam), UiMsg::FindSteam]);
-    let autostart = || test.tick("Start fasteam when I sign in to Windows");
+    let autostart = || test.tick("Start hushwisp when I sign in to Windows");
     assert_eq!(autostart().accessible_enabled(), Some(false));
 
     test.event(Event::Pc(INSTALLED_HERE));
@@ -369,7 +369,7 @@ fn the_keys_reach_the_whole_first_page() {
     test.press(Key::Tab);
     test.press(Key::Tab);
     assert!(visible(
-        test.tick("Start fasteam when I sign in to Windows")
+        test.tick("Start hushwisp when I sign in to Windows")
     ));
     test.press(Key::Space);
     assert!(test.sent() == [UiMsg::SetAutostart(true)]);
@@ -455,7 +455,7 @@ fn settings_tab() {
     test.press(Key::DownArrow);
     test.press(Key::Return);
     assert!(test.sent() == [UiMsg::Own(Own::Notices(Notify::Off))]);
-    test.click(&test.tick("Start fasteam when I sign in to Windows"));
+    test.click(&test.tick("Start hushwisp when I sign in to Windows"));
     assert!(test.sent() == [UiMsg::SetAutostart(true)]);
     assert!(test.has_words("Windows' own list of startup apps can still switch this off."));
 
@@ -476,7 +476,7 @@ fn about_tab() {
     test.control("6");
     test.sent();
     assert!(test.has_text(text::VERSION) && test.has_text(&text::build()));
-    assert!(test.has_text("fasteam has never looked for a new version."));
+    assert!(test.has_text("hushwisp has never looked for a new version."));
     test.click(&test.button("Look now"));
     assert!(test.sent() == [UiMsg::Update(UpdateAct::Look)]);
     test.update(Update {
@@ -519,7 +519,7 @@ fn an_update_is_asked_first() {
     assert!(test.sent() == [UiMsg::Update(UpdateAct::OpenPage)]);
 
     test.click(&test.button("Update"));
-    let question = "Update to version 0.6.0? fasteam loads 13 MB from GitHub, closes, and starts \
+    let question = "Update to version 0.6.0? hushwisp loads 13 MB from GitHub, closes, and starts \
                     again. A running download stops, and the list of downloads is lost.";
     assert!(test.has_text(question));
     // The focus is on Cancel.
@@ -566,7 +566,7 @@ fn a_question_about_an_old_version_goes_away() {
         ..FOUND
     });
     test.sent();
-    assert!(!test.has_words("fasteam loads"));
+    assert!(!test.has_words("hushwisp loads"));
     assert!(test.has_words("Version 0.7.0"));
     // Not even if something calls it.
     test.app.window.global::<Updates>().invoke_yes();
@@ -635,7 +635,7 @@ fn a_failure_before_the_restart_is_looked_for_again() {
     assert!(test.has_words("Version 0.6.0 was not installed."));
     test.click(&test.button("Try again"));
     assert!(test.sent() == [UiMsg::Update(UpdateAct::Look)]);
-    assert!(!test.has_words("fasteam loads"));
+    assert!(!test.has_words("hushwisp loads"));
     test.update(FOUND);
     test.click(&test.button("Update"));
     assert!(test.has_words("Update to version 0.6.0?"));
@@ -655,7 +655,7 @@ fn the_benchmark_finds_its_buttons() {
     test.update(FOUND);
     test.control("7");
     test.press_after(Key::Tab, 6, Key::Return);
-    assert!(test.has_words("fasteam loads"));
+    assert!(test.has_words("hushwisp loads"));
     test.press_after(Key::Tab, 6, Key::Return);
     assert!(test.sent() == [UiMsg::Update(UpdateAct::Install(NEW))]);
     test.update(Update {

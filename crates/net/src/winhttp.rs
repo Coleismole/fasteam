@@ -15,7 +15,7 @@ pub const WRONG_LENGTH: u32 = ERROR_WINHTTP_INVALID_SERVER_RESPONSE;
 pub const REDIRECT_REFUSED: u32 = ERROR_WINHTTP_REDIRECT_FAILED;
 pub const CANCELLED: u32 = ERROR_WINHTTP_OPERATION_CANCELLED;
 
-const USER_AGENT: &str = concat!("fasteam/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("hushwisp/", env!("CARGO_PKG_VERSION"));
 
 const RESOLVE_MS: i32 = 5_000;
 const CONNECT_MS: i32 = 5_000;
@@ -408,7 +408,7 @@ mod tests {
     fn the_user_agent_is_ours() {
         assert_eq!(
             USER_AGENT.split_once('/'),
-            Some(("fasteam", env!("CARGO_PKG_VERSION")))
+            Some(("hushwisp", env!("CARGO_PKG_VERSION")))
         );
     }
 

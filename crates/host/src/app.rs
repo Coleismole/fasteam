@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use fasteam_auth::{Input, Start, Step, Vault};
-use fasteam_core::{KeyWatch, Site};
-use fasteam_ipc::{
+use hushwisp_auth::{Input, Start, Step, Vault};
+use hushwisp_core::{KeyWatch, Site};
+use hushwisp_ipc::{
     control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Notify, Own, Page, ParkReason,
     PlayOrder, PlayWhy, RunAct, RunStep, Show, Snapshot, UiMsg, BUILD_ID, PROTO,
 };
-use fasteam_log::{data_dir, log, Code, Count, Os};
+use hushwisp_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -86,7 +86,7 @@ const TEXT_UNINSTALLING: &str = "A game is being uninstalled. Quit when it has f
 const TEXT_STOPPING: &str = "The start is being stopped. Quit again in a moment.";
 const TEXT_SAVING: &str = "Your save is being copied to the Steam cloud.";
 /// For a game whose cloud is off.
-const TEXT_STAYS: &str = "fasteam is looking after the save of a game. Quit again in a moment.";
+const TEXT_STAYS: &str = "hushwisp is looking after the save of a game. Quit again in a moment.";
 const TEXT_SLOW_SAVE: &str = "Quit again to stop. This save then stays on this PC only.";
 const TEXT_NOT_SAVED: &str = "A save is not in the cloud yet.";
 const TEXT_PAYMENT: &str = "A payment page is open. Finish or close it first.";

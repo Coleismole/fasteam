@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     FriendRow, Look, Mood, Notify, Own, Page as WebPage, Presence, Relation, Show, Shown, Social,
     SocialReach, UiMsg, WebState, MAY_ANNOUNCE,
 };

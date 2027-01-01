@@ -1,5 +1,5 @@
 //! A window that is played by the test: a copy of the test program takes the place of
-//! `fasteam-ui.exe`. It passes on what the test writes and keeps what the host sends.
+//! `hushwisp-ui.exe`. It passes on what the test writes and keeps what the host sends.
 //!
 //! The test program needs its own `main` that calls `play_part` first and `run_all` after it.
 #![allow(clippy::print_stdout)] // reports like the usual test program
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     control, read_host, rows, write_host, write_ui, Act, AppInfo, AuthView, ByeReason, CodeKind,
     Denial, Downloads, Entry, HostMsg, Logon, Note, ParkReason, Run, Secret, Stage, Step, UiMsg,
     Watch, Why, BUILD_ID, PROTO,
@@ -286,9 +286,9 @@ pub fn product(extra: &str) -> Mock {
         fs::create_dir_all(folder().join("wire")).unwrap();
         let dir = folder().join("scripted-ui");
         fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("fasteam.exe");
+        let exe = dir.join("hushwisp.exe");
         fs::copy(EXE, &exe).unwrap();
-        for name in ["fasteam-ui.exe", super::web::EXE_NAME] {
+        for name in ["hushwisp-ui.exe", super::web::EXE_NAME] {
             fs::copy(std::env::current_exe().unwrap(), dir.join(name)).unwrap();
         }
         exe
@@ -305,10 +305,14 @@ pub fn product_with_real_web(extra: &str) -> Mock {
         fs::create_dir_all(folder().join("wire")).unwrap();
         let dir = folder().join("real-web");
         fs::create_dir_all(&dir).unwrap();
-        fs::copy(EXE, dir.join("fasteam.exe")).unwrap();
-        fs::copy(std::env::current_exe().unwrap(), dir.join("fasteam-ui.exe")).unwrap();
-        fs::copy(web, dir.join(super::web::EXE_NAME)).expect("fasteam-web.exe is not built");
-        dir.join("fasteam.exe")
+        fs::copy(EXE, dir.join("hushwisp.exe")).unwrap();
+        fs::copy(
+            std::env::current_exe().unwrap(),
+            dir.join("hushwisp-ui.exe"),
+        )
+        .unwrap();
+        fs::copy(web, dir.join(super::web::EXE_NAME)).expect("hushwisp-web.exe is not built");
+        dir.join("hushwisp.exe")
     });
     Mock::new(extra).with_exe(exe.clone())
 }
@@ -442,7 +446,7 @@ pub fn play_part() -> bool {
         }
         return true;
     }
-    if std::env::var_os("FASTEAM_TEST_FAKE_STEAM").is_some() {
+    if std::env::var_os("HUSHWISP_TEST_FAKE_STEAM").is_some() {
         std::thread::sleep(Duration::from_secs(120));
         return true;
     }

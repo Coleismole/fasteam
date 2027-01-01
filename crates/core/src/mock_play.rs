@@ -13,7 +13,7 @@ use crate::play::{
     PlayFacts, Prepare, Ready, Saved, Steam, Valve,
 };
 use crate::CoreError;
-use fasteam_ipc::{Kind as AppKind, PlayReach, PlayWhy, INSTALLED, UPDATE_NEEDED};
+use hushwisp_ipc::{Kind as AppKind, PlayReach, PlayWhy, INSTALLED, UPDATE_NEEDED};
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CStr;
@@ -431,7 +431,7 @@ impl State {
         }
         if save {
             let saves = self.saves(app);
-            // A game that finds nothing makes a new save. If fasteam has started it like that, the
+            // A game that finds nothing makes a new save. If hushwisp has started it like that, the
             // start itself was the fault.
             let old = saves.here.get("slot1").or(saves.known.get("slot1"));
             let old = old.copied().unwrap_or(0);

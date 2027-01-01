@@ -7,7 +7,7 @@ use crate::content::{row_flags, STATE_INSTALLED};
 use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::{AppRead, CoreError};
-use fasteam_ipc::{art_path_ok, Kind, Row, MINUTES_KNOWN, PLAYED_KNOWN};
+use hushwisp_ipc::{art_path_ok, Kind, Row, MINUTES_KNOWN, PLAYED_KNOWN};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, CStr};
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NOT_SUPPORTED};

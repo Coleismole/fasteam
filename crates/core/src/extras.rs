@@ -11,7 +11,7 @@ use crate::play::{Known, Object, PlayWhy};
 use crate::real::{function, Obj};
 use crate::social::clean;
 use crate::{CoreError, PROVEN_READ};
-use fasteam_ipc::{Secret, Trust};
+use hushwisp_ipc::{Secret, Trust};
 use std::time::Instant;
 
 pub(crate) const APPS: [Method; 2] = [

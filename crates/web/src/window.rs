@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::mem::size_of;
 use std::sync::{Mutex, PoisonError};
 
-use fasteam_ipc::Page;
+use hushwisp_ipc::Page;
 use windows::core::{w, Error, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -25,8 +25,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const TITLE: PCWSTR = w!("fasteam - Steam pages");
-const CLASS: PCWSTR = w!("fasteam.web");
+const TITLE: PCWSTR = w!("hushwisp - Steam pages");
+const CLASS: PCWSTR = w!("hushwisp.web");
 /// All sizes are for 96 dpi.
 const SIZE: (i32, i32) = (1100, 760);
 const MIN_SIZE: (i32, i32) = (480, 320);

@@ -1,9 +1,9 @@
-//! Removing fasteam. Nothing of Steam is touched here.
+//! Removing hushwisp. Nothing of Steam is touched here.
 
 use std::io;
 use std::path::PathBuf;
 
-use fasteam_log::{log, Code, Os};
+use hushwisp_log::{log, Code, Os};
 
 use crate::files::{self, Lock};
 use crate::hook::reach;
@@ -70,7 +70,7 @@ pub fn uninstall(place: &Place, lock: Lock, delete_data: bool) -> Result<Left, E
     entry.map(|()| left).map_err(|_| End::NotRemoved)
 }
 
-/// fasteam.exe first, so that nobody can start half a program, and so that nothing has changed if it
+/// hushwisp.exe first, so that nobody can start half a program, and so that nothing has changed if it
 /// is still in use. The setup is not among them: until the end it can be started once more.
 fn remove_programs(place: &Place) -> io::Result<()> {
     files::remove(&place.host())?;
@@ -88,7 +88,7 @@ fn failed(step: &'static str, e: &io::Error) -> End {
     End::NotRemoved
 }
 
-/// Where `fasteam-setup.exe` can go, tried with an empty file. `None`: it is not the running program
+/// Where `hushwisp-setup.exe` can go, tried with an empty file. `None`: it is not the running program
 /// and can be deleted.
 fn place_to_move(place: &Place) -> io::Result<Option<PathBuf>> {
     let own = std::env::current_exe()?;
@@ -99,7 +99,7 @@ fn place_to_move(place: &Place) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     }
     // Without the ending, so that nobody starts it by mistake.
-    let name = format!("fasteam-setup-{}.old", std::process::id());
+    let name = format!("hushwisp-setup-{}.old", std::process::id());
     let probe = place.journal_draft();
     files::remove(&probe)?;
     files::write_new(&probe, b"")?;

@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::control::{
+use hushwisp_ipc::control::{
     SOCIAL_ANNOUNCED, SOCIAL_CHAT, SOCIAL_LINK_READY, SOCIAL_LIST, SOCIAL_REQUEST, SOCIAL_WEB,
 };
-use fasteam_ipc::{brand, CoreState, Logon, ParkReason, Snapshot, Trust};
+use hushwisp_ipc::{brand, CoreState, Logon, ParkReason, Snapshot, Trust};
 use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
@@ -73,7 +73,7 @@ pub struct ThreadRate {
 pub struct Window {
     pub seconds: f64,
     pub totals: Totals,
-    /// CPU of `fasteam.exe` alone, in % of one core.
+    /// CPU of `hushwisp.exe` alone, in % of one core.
     pub host_cpu_pct: f64,
     pub threads: Vec<ThreadRate>,
 }
@@ -338,7 +338,7 @@ impl Mock {
             ));
         }
         let key = wide(&format!(
-            "Software\\fasteam-mock\\{}\\pc\\Uninstall\\{}",
+            "Software\\hushwisp-mock\\{}\\pc\\Uninstall\\{}",
             self.id,
             brand::ENTRY
         ));
@@ -369,7 +369,7 @@ impl Mock {
     /// Each run uses a new id, so its registry key and folder would pile up. After a failed run
     /// they stay, because the log may explain the failure.
     pub fn remove_traces(self) {
-        let key = wide(&format!("Software\\fasteam-mock\\{}", self.id));
+        let key = wide(&format!("Software\\hushwisp-mock\\{}", self.id));
         // SAFETY: a terminated string that always names one mock id below our own test key.
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
         if let Some(dir) = data_dir(&self.id) {
@@ -385,7 +385,7 @@ fn mock_id(lifetime: &Lifetime) -> String {
 /// Where the mock with this id keeps its files.
 fn data_dir(id: &str) -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join(format!("fasteam\\mock-{id}")))
+    Some(PathBuf::from(base).join(format!("hushwisp\\mock-{id}")))
 }
 
 /// The key `apps` of a mock. The last one counts, as in the product.
@@ -854,7 +854,7 @@ fn missing<'a>(before: &'a [Process], after: &[Process]) -> Option<&'a str> {
     };
     before
         .iter()
-        .find(|b| b.name.to_ascii_lowercase().starts_with("fasteam") && !still_there(b))
+        .find(|b| b.name.to_ascii_lowercase().starts_with("hushwisp") && !still_there(b))
         .map(|b| b.name.as_str())
 }
 
@@ -877,7 +877,7 @@ fn combine(windows: &[Window]) -> Totals {
 }
 
 /// On a PC without Steam the shipped program must park cleanly. CI only. Returns where it parked: on a
-/// PC that never had fasteam that is the first page, and then nothing has looked for Steam yet.
+/// PC that never had hushwisp that is the first page, and then nothing has looked for Steam yet.
 pub fn no_steam(dir: &Path) -> Result<ParkReason, String> {
     if steam_is_installed() {
         return Err("Steam is installed here, this check is for CI machines only".into());
@@ -1101,11 +1101,11 @@ mod tests {
             cpu_time: 0,
             threads: vec![],
         };
-        let before = [process(1, 1, "fasteam.exe"), process(2, 1, "helper.exe")];
+        let before = [process(1, 1, "hushwisp.exe"), process(2, 1, "helper.exe")];
         assert_eq!(missing(&before, &before[..1]), None);
-        assert_eq!(missing(&before, &before[1..]), Some("fasteam.exe"));
+        assert_eq!(missing(&before, &before[1..]), Some("hushwisp.exe"));
         // The same pid with another start time is another process.
-        let reused = [process(1, 2, "fasteam.exe")];
-        assert_eq!(missing(&before, &reused), Some("fasteam.exe"));
+        let reused = [process(1, 2, "hushwisp.exe")];
+        assert_eq!(missing(&before, &reused), Some("hushwisp.exe"));
     }
 }

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
-use fasteam_ipc::PlayWhy;
+use hushwisp_ipc::PlayWhy;
 use windows_sys::Win32::Storage::FileSystem::{
     MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
 };
@@ -50,7 +50,7 @@ pub struct Note {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Broken {
-    /// Of a newer fasteam.
+    /// Of a newer hushwisp.
     Version,
     Damaged,
 }
@@ -169,7 +169,7 @@ impl Note {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trouble {
     None,
-    /// The file is not ours to touch: of a newer fasteam, or not to be read.
+    /// The file is not ours to touch: of a newer hushwisp, or not to be read.
     Closed,
     /// An earlier file was damaged. It may have named a save that is only on this PC.
     Bad,
@@ -320,7 +320,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!("fasteam-note-{}-{n}", std::process::id());
+            let name = format!("hushwisp-note-{}-{n}", std::process::id());
             let folder = std::env::temp_dir().join(name);
             fs::create_dir_all(&folder).unwrap();
             Self(folder)

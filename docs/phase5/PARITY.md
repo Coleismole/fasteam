@@ -1,6 +1,6 @@
 # Parity checklist
 
-What Steam's desktop client on Windows offers, and what fasteam makes of it. State: the end of the building of Phase 5,
+What Steam's desktop client on Windows offers, and what hushwisp makes of it. State: the end of the building of Phase 5,
 2027-01-01, before its live tests. The facts about Steam are those of 2026-12-30.
 
 **Source of the feature names:** the English texts and the menu code in Steam's window scripts (`Steam\steamui`, client package on
@@ -10,7 +10,7 @@ the PC of this repo), read as files. Names in **bold** are Steam's own labels. F
 **Marks:** [B] name or text seen in a Valve program, [B-js] in Valve's scripts, [S] public source, [L] live test of this repo,
 [G] guess. A method marked [B] exists; that says nothing about its parameters or whether it works in our host.
 
-**Layer:** *core* = a call or message through `steamclient64.dll`. *own* = our code. *web* = Steam's page in `fasteam-web`.
+**Layer:** *core* = a call or message through `steamclient64.dll`. *own* = our code. *web* = Steam's page in `hushwisp-web`.
 *none* = no way found that fits the rules.
 
 **State:** *done* = works with the real core or needs none. *off* = built and proven with the mock only; a gate keeps it switched
@@ -23,8 +23,8 @@ says no; the user opens stock Steam for it. Everything that changes something ne
 
 **Counts:** 177 rows. *Done* 31, *Off* 17, *Part* 13, *Web* 21, *Left out* 4, *Missing* 91. A row can hold several small functions, so these are no percentages of Steam.
 
-**What is switched off, and why:** fasteam starts no game yet, and **Start in Steam** is off too. No test with the real core has
-shown that a cloud save survives a start by fasteam, and a lost save cannot be brought back. Achievements, DLC, the cloud line and
+**What is switched off, and why:** hushwisp starts no game yet, and **Start in Steam** is off too. No test with the real core has
+shown that a cloud save survives a start by hushwisp, and a lost save cannot be brought back. Achievements, DLC, the cloud line and
 the launch options only read, but their calls have never run against the real core. Accepting a licence and saving the launch
 options change what stock Steam uses, too. All gates are listed in section 15 of the [Phase 5 spec](SPEC.md).
 
@@ -42,10 +42,10 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | **Change Password**, email, phone, Steam Guard, backup codes, **Deauthorize All Devices** | Account security | web: Steam opens its pages for it [G] | web | web |
 | **Account Details**, **View My Wallet**, **Add Funds** | Purchases, balance | web; balance also core `BGetWalletBalance` [B] | web | web |
 | **VAC Status** | Shows bans | core `IsVACBanned` [B] | missing | web |
-| **Run Steam when my computer starts** | Autostart | own. Never touch Steam's own entry | done, P6: fasteam itself, only when installed by the setup | - |
+| **Run Steam when my computer starts** | Autostart | own. Never touch Steam's own entry | done, P6: hushwisp itself, only when installed by the setup | - |
 | **Steam Client Language** | Language of the window | own; ours is English only | missing | later |
-| **Check for Steam Client Updates**, **Client Beta Participation** | Updates Valve's files | none: done by `steam.exe` [G]. fasteam hands over | missing | never. Evidence: the core's list has no method that updates the client itself [B] |
-| Update of fasteam itself | - | own | done, P6. Not yet tried with a real release | - |
+| **Check for Steam Client Updates**, **Client Beta Participation** | Updates Valve's files | none: done by `steam.exe` [G]. hushwisp hands over | missing | never. Evidence: the core's list has no method that updates the client itself [B] |
+| Update of hushwisp itself | - | own | done, P6. Not yet tried with a real release | - |
 | **Steam Subscriber Agreement**, **Privacy Policy**, **Legal Information** | Texts | web | web | web |
 
 ## 2. Library
@@ -80,7 +80,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | State, **Play Time**, **Last Played**, size, folder | Facts | core [L] | done, P2/P3 | - |
 | Right-click menu of a game | Play, Add to, Manage, Properties | own | done, P5: Details, Open folder, Store page, Workshop, Achievements, Verify files, Uninstall. Proven with the mock | - |
 | **Browse local files** | Opens the folder | own, path from the core | done, P5, as **Open folder**. Proven with the mock | - |
-| **Add desktop shortcut** | Icon on the desktop | own. Steam writes `steam://rungameid/<id>` [B], which would start stock Steam; ours must point to fasteam | missing: useless while fasteam starts no game | after **Play** |
+| **Add desktop shortcut** | Icon on the desktop | own. Steam writes `steam://rungameid/<id>` [B], which would start stock Steam; ours must point to hushwisp | missing: useless while hushwisp starts no game | after **Play** |
 | **Achievements** | List with progress | core `GetNumAchievements`, `GetAchievement`, `GetAchievementDisplayAttribute` [B] | off, P5: gate `PROVEN_READ`, needs R-1 | now: R-1 |
 | **Global Achievements**, compare with friends | Percentages | core `RequestGlobalAchievementPercentages`, `RequestUserStats` [B] | missing | later |
 | **Cloud Status** | Up to date, conflict, failed | core `GetRemoteStorageSyncState` [B] | off, P5: gate `PROVEN_READ`, needs R-1 | now: R-1 |
@@ -122,7 +122,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | Queue, order, **Pause**, **Resume**, progress | List of downloads | core + own | done, P3. Real core: only with one small test app | - |
 | **Limit download speed** | Throttle | core, session only | done, P3, the same | - |
 | Hold back unasked updates | Not in Steam | core `SetDownloadingEnabled(0)` | done, P3. Not seen yet with a download that the core began by itself | - |
-| **Automatic Updates** per game and in general | Always, at launch, first | core `SetAppAutoUpdateBehavior`, `SetGlobalAppUpdateBehavior` [B]. Shared with stock Steam | missing | later. fasteam could keep rules of its own |
+| **Automatic Updates** per game and in general | Always, at launch, first | core `SetAppAutoUpdateBehavior`, `SetGlobalAppUpdateBehavior` [B]. Shared with stock Steam | missing | later. hushwisp could keep rules of its own |
 | **Schedule auto-updates** | Time window | core [B] or own | missing | later |
 | **Allow downloads during gameplay** | Background | core [B] or own | missing | later |
 | **Download region** | Server | core `SetCellID` [B, that it is this setting: G]. Shared | missing | later |
@@ -144,10 +144,10 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | Choice of launch option (DX11, launcher, ...) | Several ways to start | core `GetAvailableLaunchOptions` [B] | off, P5: gate `PROVEN_PLAY`, needs R-1 and G-1 to G-8 | the same as **Play** |
 | **Stop**, **Force Exit game** | Ends a game | core `ShutdownApp` [B] | off, P5: **Stop** asks the game to close. No forced end, because a save could be cut off | the same as **Play** |
 | Other games run: close and launch, launch anyway | Question | own | off, P5: says "Close the running game first". Never two at once | - |
-| Account in use elsewhere (**takeover**) | Question | core `BIsOtherSessionPlaying`, `BKickOtherPlayingSession` [B] | off, P5: says it. fasteam ends no session on another PC | later: kick by click |
+| Account in use elsewhere (**takeover**) | Question | core `BIsOtherSessionPlaying`, `BKickOtherPlayingSession` [B] | off, P5: says it. hushwisp ends no session on another PC | later: kick by click |
 | DRM wrapper, tickets | Licence check | core, unmodified [L, P0] | off, comes with **Play** | the same as **Play** |
 | Steamworks: stats, achievements, lobbies, networking, inventory | API for games | core serves the game [L for one achievement; the rest G] | off, comes with **Play**. Games that can be played with others go to Steam | the same as **Play** |
-| VAC and other anti-cheat | Secured servers | none that is safe to claim. Never tested on purpose (P0) | left out, P5: such a game is refused and handed to Steam | never in fasteam: hand these games to stock Steam. There is no evidence that it fails; a test could cost an account a ban, so none is made |
+| VAC and other anti-cheat | Secured servers | none that is safe to claim. Never tested on purpose (P0) | left out, P5: such a game is refused and handed to Steam | never in hushwisp: hand these games to stock Steam. There is no evidence that it fails; a test could cost an account a ban, so none is made |
 | Third-party launchers and keys | EA, Ubisoft, ... | core plus install script [G] | left out, P5: such a start option is refused and handed to Steam | later: test one |
 | **Compatibility** (Proton) | Linux games | not used for Windows games on Windows | missing | never. Evidence: the page belongs to other systems [B-js, G] |
 | **Start SteamVR** | VR | core `StartSteamVR` [B]; panels need Big Picture | missing | never. Evidence: the VR panel is served by the Big Picture scripts [B, B-js] |
@@ -233,7 +233,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | **Controller Configurator** | Edit every button | the calls are in the core (156 methods) [B], the editor only in the scripts | missing | never as a copy. Evidence: more than 2,000 texts in the scripts belong to controllers, most of them to this editor. Layouts made in stock Steam stay usable [G] |
 | Calibration, rumble, light, firmware | Device settings | core [B] | missing | later: rumble and light. Firmware never: a mistake can break the device |
 | Battery and connection notices | Notice | core `GetControllerStatusEvent` [B] | missing | later |
-| Use fasteam with a controller | Couch use | own | missing | later |
+| Use hushwisp with a controller | Couch use | own | missing | later |
 | **Big Picture Mode** | Full-screen window | none: written only in the scripts, needs the `SteamClient` object of `SteamUI.dll` [B-js] | missing | never. See section 13 |
 | On-screen keyboard for games | `ShowGamepadTextInput` | none: the keyboard is part of the scripts [B-js] | missing | never, the same evidence |
 | Remote Play: stream **from** another PC | This PC shows | core `StartStream`; the player is a program of its own, `streaming_client.exe` [B] | missing | later: the only part that looks possible |
@@ -252,10 +252,10 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 | **Manage your Steam Family**, invitations, purchase requests | Family | web | web | web |
 | **Family View** (PIN), blocked games | Child lock | core `BIsParentalLockLocked`, `BIsAppBlocked`, `UnlockParentalLock` [B] | missing: nothing looks at it before a start; the core may refuse one, which is shown as text | before `PROVEN_PLAY` opens: respect it. PIN entry later |
 | **Allow for** / **Deny for** a child | Per game | a server message [G] | web | web |
-| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of fasteam | part, P5: **Start in Steam** uses it to hand a game over. Off, gate `PROVEN_HANDOVER`, needs R-3. No argument of fasteam | now: R-3. Own shortcuts after **Play** |
+| `steam://rungameid`, `run`, `launch` | Starts from links and desktop icons | own, only as an argument of hushwisp | part, P5: **Start in Steam** uses it to hand a game over. Off, gate `PROVEN_HANDOVER`, needs R-3. No argument of hushwisp | now: R-3. Own shortcuts after **Play** |
 | `steam://install`, `store`, `openurl`, `open/friends`, ... | Doors | own | part, P4: inside the web window | later: also as an argument |
-| Being the program for `steam:` in Windows | All links to fasteam | own, but the entry belongs to Steam (`RegisterSteamProtocolHandler` [B]) | missing | never. Evidence: rule of this repo, no change to Steam's registry keys |
-| Settings page of fasteam | One place | own | done, P6: updates, notices, start with Windows | - |
+| Being the program for `steam:` in Windows | All links to hushwisp | own, but the entry belongs to Steam (`RegisterSteamProtocolHandler` [B]) | missing | never. Evidence: rule of this repo, no change to Steam's registry keys |
+| Settings page of hushwisp | One place | own | done, P6: updates, notices, start with Windows | - |
 | Settings that belong to an area above: **Downloads**, **Storage**, **Cloud**, **In Game**, **Friends & Chat**, **Voice**, **Remote Play**, **Controller**, **Notifications** | Pages | as in their area | missing | later: each with its feature |
 | **Interface**: start page, scaling, **Library**: low bandwidth, icons, size | Look | own | missing; Windows scaling and theme are followed, P2 | later |
 | **Accessibility**: contrast, less motion, text size | Help | own | part, P2: screen reader labels | later: text size |
@@ -268,7 +268,7 @@ options change what stock Steam uses, too. All gates are listed in section 15 of
 ## 13. What does not work without Valve's browser interface
 
 `SteamUI.dll` starts Valve's browser (`BStartMasterCEFProcess` [B]) and gives its pages the object `SteamClient` [B-js]. Loading it
-would bring back what fasteam exists to avoid: 419 MB for the browser alone [L, P0], against a budget of 100 MB. These live there:
+would bring back what hushwisp exists to avoid: 419 MB for the browser alone [L, P0], against a budget of 100 MB. These live there:
 
 | Feature | Evidence | Way out |
 |---|---|---|
@@ -281,5 +281,5 @@ would bring back what fasteam exists to avoid: 419 MB for the browser alone [L, 
 
 Voice and group chats need *a* browser, not Valve's: Steam's web chat in our web view does them.
 
-**Not proven impossible.** The evidence is names in files plus one failed overlay test. A user who needs one of these quits fasteam
+**Not proven impossible.** The evidence is names in files plus one failed overlay test. A user who needs one of these quits hushwisp
 and opens Steam; the hand-over takes about a second [L-7].

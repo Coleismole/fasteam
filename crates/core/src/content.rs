@@ -10,7 +10,7 @@ use crate::library::{Buffer, Library};
 use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::{wide, CoreError};
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, Folder, Part, Reach, Trust, Why, INSTALLED, INSTALL_KNOWN, LIMIT_OF_STEAM, PARTLY,
     UPDATE_NEEDED,
 };
@@ -58,7 +58,7 @@ pub struct Facts {
     /// Bits of the install state.
     pub state: u32,
     pub why: Why,
-    /// `CAN_*` of `fasteam-ipc`.
+    /// `CAN_*` of `hushwisp-ipc`.
     pub can: u8,
     pub needed: u64,
     pub on_disk: u64,

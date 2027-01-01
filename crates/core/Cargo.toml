@@ -1,5 +1,5 @@
 [package]
-name = "fasteam-core"
+name = "hushwisp-core"
 description = "Hosts the Steam core, real or mock"
 version.workspace = true
 edition.workspace = true
@@ -13,7 +13,7 @@ workspace = true
 attended = []
 
 [dependencies]
-fasteam-ipc.workspace = true
+hushwisp-ipc.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security",

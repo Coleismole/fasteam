@@ -1,9 +1,9 @@
-//! Replacing the files of fasteam so that one whole version is there at every moment.
+//! Replacing the files of hushwisp so that one whole version is there at every moment.
 
 use std::io;
 use std::path::Path;
 
-use fasteam_log::{log, Code, Os};
+use hushwisp_log::{log, Code, Os};
 use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL};
 
 use crate::args::Then;
@@ -19,7 +19,7 @@ use crate::{shell, End};
 
 /// The payload, the copy of the old version, and room for the user.
 const SPACE_FACTOR: u64 = 3;
-const PROGRAMS: [&str; 4] = [HOST, "fasteam-ui.exe", "fasteam-web.exe", SETUP];
+const PROGRAMS: [&str; 4] = [HOST, "hushwisp-ui.exe", "hushwisp-web.exe", SETUP];
 
 pub struct Job<'a> {
     pub place: &'a Place,
@@ -68,7 +68,7 @@ pub fn leave(place: &Place) {
     let _ = files::remove_empty(&place.programs);
 }
 
-/// Empty, an installed fasteam, or what an interrupted first install leaves.
+/// Empty, an installed hushwisp, or what an interrupted first install leaves.
 pub fn is_ours(place: &Place) -> io::Result<bool> {
     let mut all_known = true;
     for entry in std::fs::read_dir(&place.programs)? {
@@ -102,7 +102,7 @@ pub fn install(job: &Job, payload: &Payload, lock: Lock) -> Result<(), End> {
     let place = job.place;
     let mut closed = None;
     if let Err(end) = settle(place, payload.version, &mut closed) {
-        // The files may be a mix now. Without a running setup fasteam has that repaired first.
+        // The files may be a mix now. Without a running setup hushwisp has that repaired first.
         drop(lock);
         if closed.is_some() {
             start_old(job, closed.as_ref());
@@ -142,7 +142,7 @@ pub fn install(job: &Job, payload: &Payload, lock: Lock) -> Result<(), End> {
     forward(job, journal, names, was, held)
 }
 
-/// Everything that can fail before a running fasteam is closed. Returns the installed version.
+/// Everything that can fail before a running hushwisp is closed. Returns the installed version.
 fn check_and_unpack(place: &Place, payload: &Payload) -> Result<Option<Version>, End> {
     let from = shell::version_of(&place.host());
     if from.is_some_and(|from| from > payload.version) {
@@ -321,7 +321,7 @@ fn forward(
         }
         journal.phase = Phase::Trying;
         write_journal(place, &journal)?;
-        // Before the start, so that fasteam finds out that it is installed.
+        // Before the start, so that hushwisp finds out that it is installed.
         if first {
             integrate(job, journal.to)?;
         }
@@ -357,7 +357,7 @@ fn forward(
     }
     reach("entry");
     if let Err(e) = files::remove(&place.journal()) {
-        failed(e); // the next start of fasteam finds it and does the rest
+        failed(e); // the next start of hushwisp finds it and does the rest
         return Ok(());
     }
     reach("no journal");
@@ -372,7 +372,7 @@ fn back(job: &Job, mut journal: Journal, was: Option<Was>, held: Option<Held>, r
     log!(Warn, "setup.back");
     let first = is_first(&journal);
     let Some(held) = held.or_else(|| Held::take(place, host::MUTEX_LIMIT)) else {
-        // Somebody started a fasteam that does not answer. The journal stays, so the next start
+        // Somebody started a hushwisp that does not answer. The journal stays, so the next start
         // looks after it.
         return End::Failed;
     };
@@ -524,7 +524,7 @@ fn write_result(place: &Place, journal: &Journal, code: u8) {
         return;
     }
     let to = journal.to;
-    let text = format!("fasteam-result 1\ncode {code}\nfrom {from}\nto {to}\nend\n");
+    let text = format!("hushwisp-result 1\ncode {code}\nfrom {from}\nto {to}\nend\n");
     let written = std::fs::create_dir_all(place.updates())
         .and_then(|()| files::write_text(&place.result_draft(), &place.result(), &text));
     if let Err(e) = written {

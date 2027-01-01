@@ -4,8 +4,8 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 
-use fasteam_ipc::{Notify, Presence, UpdateChoice};
-use fasteam_log::{log, Code, Os};
+use hushwisp_ipc::{Notify, Presence, UpdateChoice};
+use hushwisp_log::{log, Code, Os};
 
 const FILE: &str = "settings.bin";
 const NEW_FILE: &str = "settings.tmp";
@@ -166,7 +166,7 @@ impl Keeper {
         let there = fs::read(folder.join(FILE)).ok();
         let version = there.as_deref().and_then(version_of);
         if version.is_some_and(|version| version > VERSION) {
-            // A newer fasteam was here and may come back. Its choices are not ours to change.
+            // A newer hushwisp was here and may come back. Its choices are not ours to change.
             log!(Warn, "settings.newer");
             return Err(ErrorKind::Unsupported.into());
         }
@@ -214,7 +214,7 @@ mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            let name = format!("fasteam-settings-{}-{name}", std::process::id());
+            let name = format!("hushwisp-settings-{}-{name}", std::process::id());
             Self(std::env::temp_dir().join(name))
         }
         fn keeper(&self) -> Keeper {

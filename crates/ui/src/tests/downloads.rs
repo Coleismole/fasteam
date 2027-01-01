@@ -1,6 +1,6 @@
 //! The tab Downloads, the page of a game and the questions. The host is made up here.
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, AppInfo, Downloads as Picture, Entry, Folder as Place, Part, Reach, Run, Step, Watch, Why,
     CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, LIMIT_OF_STEAM, PARTLY,
 };
@@ -12,7 +12,7 @@ use super::*;
 const GB: u64 = 1 << 30;
 const PLACE: &str = r"X:\Made Up\steamapps\common\Amber Orchard";
 const LEAVE: &str =
-    "There are unfinished downloads. They stop now, and Steam or fasteam can continue them later.";
+    "There are unfinished downloads. They stop now, and Steam or hushwisp can continue them later.";
 const ALL: u8 = CAN_INSTALL | CAN_UPDATE | CAN_VERIFY | CAN_UNINSTALL;
 
 fn job(id: u32, act: Act, step: Step) -> Entry {

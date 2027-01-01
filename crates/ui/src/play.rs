@@ -14,12 +14,12 @@ use crate::{
     fonts, library, text, App, AskPlace, DlcItem, ExtraView, Fold, GoalItem, LicenceItem, Main,
     PlayAsk, PlayView, RunView, UnsavedItem, WayItem,
 };
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Cloud, DlcRow, GoalRow, LicenceRow, LicenceState, PlayMsg, PlayOption, PlayOrder, PlayWhy,
     RunAct, RunStep, See, TextState, UnsavedApp, CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY,
     MAX_LAUNCH_TEXT, PART_FAILED, PART_FIRST, PART_LAST,
 };
-use fasteam_ipc::{Secret, UiMsg, Why};
+use hushwisp_ipc::{Secret, UiMsg, Why};
 use slint::ComponentHandle;
 
 const NO_REACTION: &str = "The game does not react. Close it in its own window.";
@@ -30,7 +30,7 @@ const MAX_WAY: usize = 40;
 /// The question before the last trace of it goes.
 const CHECKED_IN_STEAM: &str =
     "Have you checked in Steam that the saves of your last games are in the \
-                                cloud? fasteam cannot tell which ones were on the list.";
+                                cloud? hushwisp cannot tell which ones were on the list.";
 const CHECK_IN_STEAM: &str = "Check your last games in Steam.";
 const NOT_YET_SAVED: &str = "Steam does not say yet that this save is in the cloud.";
 const NO_GOALS: &str = "Steam has no achievements for this game, or did not answer.";
@@ -57,9 +57,9 @@ pub fn cloud(cloud: Cloud) -> &'static str {
 pub fn why(why: PlayWhy, code: u8, clash: Option<[String; 2]>) -> String {
     let text = match why {
         PlayWhy::None => "",
-        PlayWhy::Gate => "fasteam does not start games yet. Steam does it.",
+        PlayWhy::Gate => "hushwisp does not start games yet. Steam does it.",
         PlayWhy::SignedOut | PlayWhy::Offline => {
-            "Not connected to Steam. fasteam starts games only when it can check your saves."
+            "Not connected to Steam. hushwisp starts games only when it can check your saves."
         }
         PlayWhy::GameRuns => "Close the running game first.",
         PlayWhy::Busy => "Something else has to finish first.",
@@ -69,14 +69,14 @@ pub fn why(why: PlayWhy, code: u8, clash: Option<[String; 2]>) -> String {
             "This game uses, or may use, anti-cheat software. Start it in Steam."
         }
         PlayWhy::Online => {
-            "This game can be played with others, or fasteam cannot tell. Start it in Steam."
+            "This game can be played with others, or hushwisp cannot tell. Start it in Steam."
         }
         PlayWhy::Kind | PlayWhy::Option => {
-            "This needs parts of Steam that fasteam does not have. Start it in Steam."
+            "This needs parts of Steam that hushwisp does not have. Start it in Steam."
         }
         PlayWhy::Licence => "Accept the licence of this game first.",
         PlayWhy::CloudUnknown => {
-            "fasteam does not know the cloud saves of this game on this PC yet. Start and close it \
+            "hushwisp does not know the cloud saves of this game on this PC yet. Start and close it \
              once in Steam. If this stays, always start it there."
         }
         PlayWhy::Conflict => {
@@ -105,18 +105,18 @@ pub fn why(why: PlayWhy, code: u8, clash: Option<[String; 2]>) -> String {
         PlayWhy::NotStarted => "Steam did not start the game.",
         PlayWhy::Steam => return steam_error(code),
         PlayWhy::Blocked => {
-            "Something went wrong while starting a game. Quit fasteam and start it again."
+            "Something went wrong while starting a game. Quit hushwisp and start it again."
         }
         PlayWhy::Cancelled => "Cancelled.",
         PlayWhy::Disk => {
-            "fasteam could not write its note about your saves, so it starts nothing."
+            "hushwisp could not write its note about your saves, so it starts nothing."
         }
         PlayWhy::Foreign => {
-            "This game was not started by fasteam, so its save was not backed up. Start and close \
+            "This game was not started by hushwisp, so its save was not backed up. Start and close \
              it once in Steam."
         }
         PlayWhy::Crashed => {
-            "fasteam stopped while this game was open. Start and close it once in Steam."
+            "hushwisp stopped while this game was open. Start and close it once in Steam."
         }
         PlayWhy::Always => "You chose Steam for this game.",
         PlayWhy::Account => {
@@ -988,7 +988,7 @@ impl Games {
                 confirm = "Start in Steam";
                 let name = self.name(app);
                 let text = format!(
-                    "fasteam closes its connection, and Steam starts {name}. Downloads here stop."
+                    "hushwisp closes its connection, and Steam starts {name}. Downloads here stop."
                 );
                 (app, text)
             }

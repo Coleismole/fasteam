@@ -1,7 +1,7 @@
 //! The run against the mock of the core, which has a model of the cloud and lists every order that
 //! could cost a save.
 
-use fasteam_core::{mock_app_id, MockPlay, PlaySpec};
+use hushwisp_core::{mock_app_id, MockPlay, PlaySpec};
 
 use super::*;
 
@@ -238,7 +238,7 @@ fn games_without_a_cloud_and_with_the_cloud_off() {
 }
 
 #[test]
-fn games_that_fasteam_does_not_start() {
+fn games_that_hushwisp_does_not_start() {
     for (n, why) in [
         (7, PlayWhy::Licence),
         (23, PlayWhy::CloudUnknown),

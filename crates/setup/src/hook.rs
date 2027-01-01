@@ -20,7 +20,7 @@ pub fn reach(step: &str) {
 
 pub fn var(name: &str) -> Option<String> {
     if cfg!(debug_assertions) {
-        return std::env::var(format!("FASTEAM_SETUP_TEST_{name}")).ok();
+        return std::env::var(format!("HUSHWISP_SETUP_TEST_{name}")).ok();
     }
     None
 }

@@ -3,7 +3,7 @@
   Writes update.txt and SHA256SUMS for the finished files of a release.
 
 .DESCRIPTION
-  -Folder holds fasteam-<version>-setup.exe and fasteam-<version>-x64.zip, both final: a later change
+  -Folder holds hushwisp-<version>-setup.exe and hushwisp-<version>-x64.zip, both final: a later change
   of a byte makes them worthless. The version is that of the workspace. -Commit is what they were
   built from, -Date the day that the programs themselves name. The form of the text is fixed by
   docs/phase6/SPEC.md 4.1.
@@ -15,7 +15,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Folder,
     [Parameter(Mandatory = $true)][string]$Commit,
-    [string]$Date = $env:FASTEAM_DATE,
+    [string]$Date = $env:HUSHWISP_DATE,
     [string]$WingetDir
 )
 $ErrorActionPreference = 'Stop'
@@ -32,8 +32,8 @@ try {
     if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'No workspace version in Cargo.toml.' }
     $version = $Matches[1]
 
-    $setup = "fasteam-$version-setup.exe"
-    $zip = "fasteam-$version-x64.zip"
+    $setup = "hushwisp-$version-setup.exe"
+    $zip = "hushwisp-$version-x64.zip"
     foreach ($name in $setup, $zip) {
         if (-not (Test-Path -LiteralPath (Join-Path $out $name) -PathType Leaf)) { throw "$name is missing." }
     }
@@ -44,7 +44,7 @@ try {
     if (-not $Date) { $Date = [DateTime]::UtcNow.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
     if ($Date -cnotmatch '\A[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])\z') { throw 'The date must look like 2027-02-01.' }
     $text = @(
-        'fasteam-update 1'
+        'hushwisp-update 1'
         "version $version"
         "date $Date"
         "commit $Commit"

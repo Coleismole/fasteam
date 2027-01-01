@@ -2,7 +2,7 @@
 
 use std::ptr::{null, null_mut};
 
-use fasteam_ipc::Secret;
+use hushwisp_ipc::Secret;
 use windows_sys::Win32::Security::Cryptography::{
     BCryptDestroyKey, BCryptEncrypt, BCryptImportKeyPair, BCRYPT_KEY_HANDLE, BCRYPT_PAD_PKCS1,
     BCRYPT_RSAPUBLIC_BLOB, BCRYPT_RSAPUBLIC_MAGIC, BCRYPT_RSA_ALG_HANDLE,

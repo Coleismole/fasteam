@@ -202,7 +202,7 @@ mod tests {
             "BadgeData",
             "cloud",
             // What `config.rs` asks for to see whether the core answers.
-            "fasteam-never-set",
+            "hushwisp-never-set",
             "autocloud",
         ] {
             assert!(LicenceId::new(bad).is_none(), "{bad}");

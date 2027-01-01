@@ -4,7 +4,7 @@
 use crate::mock_apps::{mock_app, mock_app_id};
 use crate::social::{clean, unsupported, Ask, Push, Reply, Session, Ticket};
 use crate::{CoreError, CoreEvent, MockSpec};
-use fasteam_ipc::{
+use hushwisp_ipc::{
     FriendRow, Line, LineKind, Mood, Relation, Secret, Shown, SocialReach, MAY_ANNOUNCE, MAY_SAY,
 };
 use std::collections::HashMap;

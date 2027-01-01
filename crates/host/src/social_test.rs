@@ -6,9 +6,9 @@
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use fasteam_core::{Core, CoreError, Mode, SocialProbe, SocialTest as Gate};
-use fasteam_ipc::{LinkState, Logon, Mood, Page, SocialReach, WebState};
-use fasteam_log::{log, Code, Count, EResult};
+use hushwisp_core::{Core, CoreError, Mode, SocialProbe, SocialTest as Gate};
+use hushwisp_ipc::{LinkState, Logon, Mood, Page, SocialReach, WebState};
+use hushwisp_log::{log, Code, Count, EResult};
 
 use super::{ms_since, to_ms, CoreAuth, CoreThread, FAST_MS, QUIT};
 use crate::args::SocialTest;

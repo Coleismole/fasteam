@@ -6,20 +6,20 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::brand;
+use hushwisp_ipc::brand;
 
 use crate::budgets::MB;
 use crate::host::{wait_for, Host, Tab, ENTER, TAB};
 use crate::sample::Reading;
 
-/// Text, signature and key of the test of `fasteam-update` with a file of the real `ssh-keygen`. The
+/// Text, signature and key of the test of `hushwisp-update` with a file of the real `ssh-keygen`. The
 /// secret key was deleted right after signing. The hash in it fits no file, which nobody sees,
 /// because the loading never gets to its end. Our own version must stay below this one.
-const TEXT: &str = "fasteam-update 1
+const TEXT: &str = "hushwisp-update 1
 version 0.6.0
 date 2027-02-01
 commit 0123456789abcdef0123456789abcdef01234567
-file fasteam-0.6.0-setup.exe
+file hushwisp-0.6.0-setup.exe
 size 13631488
 sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 end
@@ -33,7 +33,7 @@ RZcEwoRTeAAAACATIosk3dhvm/UQTD4nauCmffSmpSwlc9WbFf7tIK3zPQ==
 -----END SSH SIGNATURE-----
 ";
 const KEY: &str = "7cc783faa68afb60a3246ed290e5a5e090b0a3eaa10283ae67f0e6b59afa8ac4922e1f225ac5b181654a21e7479b1b540eaa62f0f7e68dab7bcccc71711ba74a";
-const SETUP: &str = "fasteam-0.6.0-setup.exe";
+const SETUP: &str = "hushwisp-0.6.0-setup.exe";
 const SETUP_BYTES: u64 = 13_631_488;
 /// For each piece of 64 KB, so that the loading takes 20 s.
 const PIECE_MS: u32 = 100;

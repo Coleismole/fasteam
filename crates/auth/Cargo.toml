@@ -1,5 +1,5 @@
 [package]
-name = "fasteam-auth"
+name = "hushwisp-auth"
 description = "Sign-in to Steam and the saved sign-in"
 version.workspace = true
 edition.workspace = true
@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-fasteam-ipc.workspace = true
-fasteam-log.workspace = true
-fasteam-net.workspace = true
+hushwisp-ipc.workspace = true
+hushwisp-log.workspace = true
+hushwisp-net.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Security_Cryptography",

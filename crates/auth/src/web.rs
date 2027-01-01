@@ -1,7 +1,7 @@
 //! The real service, over HTTPS.
 
-use fasteam_ipc::Secret;
-use fasteam_net::{Client, NetError, Reply, Site};
+use hushwisp_ipc::Secret;
+use hushwisp_net::{Client, NetError, Reply, Site};
 
 use crate::{proto, Answer, CallError, Method, Service};
 

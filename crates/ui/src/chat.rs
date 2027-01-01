@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Line, LineKind, Presence, SayWhy, Secret, UiMsg, CHAT_COMPLETE, CHAT_FAILED, CHAT_OLDER,
     CHAT_RESET, MAY_ANNOUNCE, MAY_SAY,
 };
@@ -488,7 +488,8 @@ impl App {
         chat.on_retry(on(|app| {
             if let Some(friend) = app.chat_friend() {
                 app.chat_loads();
-                app.link.send(&UiMsg::Look(fasteam_ipc::Look::Chat(friend)));
+                app.link
+                    .send(&UiMsg::Look(hushwisp_ipc::Look::Chat(friend)));
                 app.show_chat();
             }
         }));

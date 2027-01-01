@@ -5,8 +5,8 @@
 use super::*;
 use crate::social::{Session, Ticket};
 use crate::social_wire::{pushed_frame, steam_id, PUSHED};
-use fasteam_ipc::pb::{put_bytes, put_fixed64, put_int};
-use fasteam_ipc::{FriendRow, LineKind, Mood, Relation, Secret, Shown, MAY_ANNOUNCE, MAY_SAY};
+use hushwisp_ipc::pb::{put_bytes, put_fixed64, put_int};
+use hushwisp_ipc::{FriendRow, LineKind, Mood, Relation, Secret, Shown, MAY_ANNOUNCE, MAY_SAY};
 use std::ffi::CString;
 use std::time::Duration;
 

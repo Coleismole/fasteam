@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use common::window::{self, *};
 use common::{message, publish_steam, wait_for, Mock, Proc, LONG, MENU_QUIT};
-use fasteam_core::mock_app_id as app;
-use fasteam_ipc::{
+use hushwisp_core::mock_app_id as app;
+use hushwisp_ipc::{
     control, Act, CoreState, Denial, HostMsg, LicenceState, ParkReason, PlayMsg, PlayOrder,
     PlayWhy, RunAct, RunStep, See, Show, Stage, TextState, UiMsg, UnsavedApp, Watch, Why,
     CAN_ACCEPT, CAN_EDIT, CAN_IN_STEAM, CAN_PLAY, PART_FAILED, PART_LAST,
@@ -828,10 +828,10 @@ fn downloads_wait_for_a_game() {
     let test = Test::new(&format!("{QUICK},size_mb=1000000"));
     test.window.send(&UiMsg::Watch(Watch::Downloads));
     assert_eq!(test.window.ask(Act::Update, app(9), 0), Why::None);
-    test.window.wait_job(app(9), fasteam_ipc::Step::Running);
+    test.window.wait_job(app(9), hushwisp_ipc::Step::Running);
     assert_eq!(test.play(6).0.code(), "ended");
-    test.window.wait_run(fasteam_ipc::Run::GameRuns);
-    test.window.wait_run(fasteam_ipc::Run::Running);
+    test.window.wait_run(hushwisp_ipc::Run::GameRuns);
+    test.window.wait_run(hushwisp_ipc::Run::Running);
     test.done();
 }
 

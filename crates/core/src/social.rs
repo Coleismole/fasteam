@@ -9,7 +9,7 @@ use crate::pe::Image;
 use crate::real::{function, Obj};
 use crate::social_wire::{self, person, steam_id};
 use crate::CoreError;
-use fasteam_ipc::{
+use hushwisp_ipc::{
     FriendRow, Line, Mood, Relation, Secret, Shown, SocialReach, Trust, MAY_ANNOUNCE, MAY_SAY,
 };
 use std::ffi::c_char;

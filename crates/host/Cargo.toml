@@ -1,6 +1,6 @@
 [package]
-name = "fasteam"
-description = "fasteam host process: tray icon and core thread"
+name = "hushwisp"
+description = "hushwisp host process: tray icon and core thread"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -10,15 +10,15 @@ workspace = true
 
 [features]
 # Only for the live tests with the owner. Never in a shipped build.
-attended = ["fasteam-core/attended"]
+attended = ["hushwisp-core/attended"]
 
 [dependencies]
-fasteam-auth.workspace = true
-fasteam-core.workspace = true
-fasteam-ipc.workspace = true
-fasteam-log.workspace = true
-fasteam-net.workspace = true
-fasteam-update.workspace = true
+hushwisp-auth.workspace = true
+hushwisp-core.workspace = true
+hushwisp-ipc.workspace = true
+hushwisp-log.workspace = true
+hushwisp-net.workspace = true
+hushwisp-update.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

@@ -1,5 +1,5 @@
-//! Messages between `fasteam.exe` and its two other programs, `fasteam-ui.exe` and
-//! `fasteam-web.exe`, and names shared with the bench.
+//! Messages between `hushwisp.exe` and its two other programs, `hushwisp-ui.exe` and
+//! `hushwisp-web.exe`, and names shared with the bench.
 #![forbid(unsafe_code)]
 
 pub mod brand;
@@ -57,7 +57,7 @@ pub const PROTO: u16 = 7;
 pub const BUILD_ID: u64 = {
     let hash = fnv1a(FNV_OFFSET, env!("CARGO_PKG_VERSION").as_bytes());
     let hash = fnv1a(hash, b"|");
-    let build = match option_env!("FASTEAM_BUILD") {
+    let build = match option_env!("HUSHWISP_BUILD") {
         Some(build) => build,
         None => "local",
     };
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn build_id_covers_version_and_build() {
-        let build = option_env!("FASTEAM_BUILD").unwrap_or("local");
+        let build = option_env!("HUSHWISP_BUILD").unwrap_or("local");
         let text = format!("{}|{build}", env!("CARGO_PKG_VERSION"));
         assert_eq!(BUILD_ID, fnv1a(FNV_OFFSET, text.as_bytes()));
     }

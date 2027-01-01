@@ -1,4 +1,4 @@
-//! Starts fasteam in a job object and talks to it through the names in `fasteam_ipc::control`.
+//! Starts hushwisp in a job object and talks to it through the names in `hushwisp_ipc::control`.
 //!
 //! Only processes started here are ever ended, and only through the job or by `--quit`.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, CoreState, ParkReason, Snapshot};
+use hushwisp_ipc::{control, CoreState, ParkReason, Snapshot};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WAIT_OBJECT_0};
 use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
 use windows_sys::Win32::System::JobObjects::{
@@ -34,15 +34,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::sample::Reading;
 
-pub const HOST_EXE: &str = "fasteam.exe";
-pub const UI_EXE: &str = "fasteam-ui.exe";
-pub const WEB_EXE: &str = "fasteam-web.exe";
-pub const SETUP_EXE: &str = "fasteam-setup.exe";
+pub const HOST_EXE: &str = "hushwisp.exe";
+pub const UI_EXE: &str = "hushwisp-ui.exe";
+pub const WEB_EXE: &str = "hushwisp-web.exe";
+pub const SETUP_EXE: &str = "hushwisp-setup.exe";
 
-/// `fasteam.exe` refuses to be tested in this state.
+/// `hushwisp.exe` refuses to be tested in this state.
 const EXIT_NOT_TESTED: u32 = 4;
 pub const FIRST_PAGE: &str =
-    "fasteam still waits on its first page, or an update is not finished. \
+    "hushwisp still waits on its first page, or an update is not finished. \
      Start it once without this program, answer the first page, quit it, and measure then";
 
 const START_LIMIT: Duration = Duration::from_secs(15);
@@ -247,7 +247,7 @@ impl Wakes {
 }
 
 impl Host {
-    /// Starts `fasteam.exe --tray` and waits for its window.
+    /// Starts `hushwisp.exe --tray` and waits for its window.
     pub fn start(setup: Setup) -> Result<Host, String> {
         let exe = std::path::absolute(setup.dir.join(HOST_EXE)).map_err(|e| e.to_string())?;
         if !exe.is_file() {
@@ -258,7 +258,7 @@ impl Host {
         // SAFETY: the class name is a terminated string.
         let find = || unsafe { FindWindowW(class.as_ptr(), null()) };
         if !find().is_null() {
-            return Err("fasteam is already running".into());
+            return Err("hushwisp is already running".into());
         }
 
         let job = Job::new(setup.kill_on_close)?;
@@ -299,7 +299,7 @@ impl Host {
         // SAFETY: the window handle may be stale, which only makes the call fail.
         unsafe { GetWindowThreadProcessId(host.window, &mut pid) };
         if !host.pids()?.contains(&pid) {
-            return Err("another fasteam owns the host window".into());
+            return Err("another hushwisp owns the host window".into());
         }
         Ok(host)
     }
@@ -389,7 +389,7 @@ impl Host {
         }
     }
 
-    /// Runs `fasteam.exe` again with the same mock and returns its exit code.
+    /// Runs `hushwisp.exe` again with the same mock and returns its exit code.
     fn run_again(&self, flag: Option<&str>, limit: Duration) -> Result<u32, String> {
         let mut args: Vec<String> = flag.map(str::to_owned).into_iter().collect();
         args.extend(self.mock_spec.iter().map(|s| format!("--mock={s}")));
@@ -520,7 +520,7 @@ impl Host {
         )
     }
 
-    /// `fasteam.exe --quit` must return 0 and the host must be gone.
+    /// `hushwisp.exe --quit` must return 0 and the host must be gone.
     pub fn quit(&mut self) -> Result<(), String> {
         self.stopped = true; // asked once, whatever comes out of it
         let code = self.run_again(Some("--quit"), QUIT_LIMIT)?;

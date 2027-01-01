@@ -1,4 +1,4 @@
-//! Which games fasteam starts, and what a start needs (docs/phase5/SPEC.md, sections 5 and 6).
+//! Which games hushwisp starts, and what a start needs (docs/phase5/SPEC.md, sections 5 and 6).
 //!
 //! Tables and decisions only. Whatever is not known here is a no.
 
@@ -7,7 +7,7 @@ use crate::content::{
     STATE_INSTALLED, STATE_PAUSED, STATE_RUNNING, STATE_STARTED, STATE_UNINSTALLING, STATE_UPDATE,
 };
 use crate::social::clean;
-use fasteam_ipc::PlayWhy;
+use hushwisp_ipc::PlayWhy;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 

@@ -1,4 +1,4 @@
-//! One made-up PC per test: a folder below `target` and a key below `Software\fasteam-mock`.
+//! One made-up PC per test: a folder below `target` and a key below `Software\hushwisp-mock`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -12,7 +12,7 @@ use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{control, Snapshot};
+use hushwisp_ipc::{control, Snapshot};
 use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
@@ -39,12 +39,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::stand_in;
 
-pub const SETUP: &str = env!("CARGO_BIN_EXE_fasteam-setup");
+pub const SETUP: &str = env!("CARGO_BIN_EXE_hushwisp-setup");
 pub const FILES: [&str; 7] = [
-    "fasteam.exe",
-    "fasteam-setup.exe",
-    "fasteam-ui.exe",
-    "fasteam-web.exe",
+    "hushwisp.exe",
+    "hushwisp-setup.exe",
+    "hushwisp-ui.exe",
+    "hushwisp-web.exe",
     "README.txt",
     "THIRD-PARTY.txt",
     "LICENSE.txt",
@@ -84,7 +84,7 @@ pub fn ask(instance: &str) -> Option<Snapshot> {
 /// it starts ends with it.
 pub fn on_a_hidden_desktop() -> i32 {
     unsafe {
-        let name = wide(format!("fasteam-setup-test-{}", std::process::id()));
+        let name = wide(format!("hushwisp-setup-test-{}", std::process::id()));
         let all = 0x1000_0000; // GENERIC_ALL
         let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, all, null());
         assert!(!desktop.is_null());
@@ -229,7 +229,7 @@ pub fn payload((a, b, c): Version) -> PathBuf {
     let own = std::env::current_exe().unwrap();
     for name in FILES {
         let path = draft.join(name);
-        if name == "fasteam-setup.exe" {
+        if name == "hushwisp-setup.exe" {
             fs::copy(SETUP, path).unwrap();
         } else if name == "LICENSE.txt" {
             fs::write(path, "The same in all versions").unwrap();
@@ -267,7 +267,7 @@ impl Pc {
     }
 
     pub fn pc(&self) -> PathBuf {
-        self.local.join("fasteam").join(self.instance()).join("pc")
+        self.local.join("hushwisp").join(self.instance()).join("pc")
     }
 
     pub fn instance(&self) -> String {
@@ -275,7 +275,7 @@ impl Pc {
     }
 
     pub fn programs(&self) -> PathBuf {
-        self.pc().join(r"Programs\fasteam")
+        self.pc().join(r"Programs\hushwisp")
     }
 
     pub fn file(&self, name: &str) -> PathBuf {
@@ -292,11 +292,11 @@ impl Pc {
     }
 
     pub fn data(&self) -> PathBuf {
-        self.pc().join("fasteam")
+        self.pc().join("hushwisp")
     }
 
     pub fn link(&self) -> PathBuf {
-        self.pc().join(r"Start Menu\fasteam.lnk")
+        self.pc().join(r"Start Menu\hushwisp.lnk")
     }
 
     pub fn journal(&self) -> PathBuf {
@@ -309,7 +309,7 @@ impl Pc {
             .args(args.split_whitespace())
             .env("LOCALAPPDATA", &self.local)
             .env(stand_in::TRACE, self.local.join("trace"))
-            .env("FASTEAM_SETUP_TEST_RIGHTS", "normal")
+            .env("HUSHWISP_SETUP_TEST_RIGHTS", "normal")
             .env_remove(super::INSIDE)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -323,15 +323,15 @@ impl Pc {
         let mut command = self.command(Path::new(SETUP), args);
         command
             .arg(format!("--mock={}", self.id))
-            .env("FASTEAM_SETUP_TEST_PAYLOAD", payload(version))
-            .env("FASTEAM_SETUP_TEST_VERSION", format!("{a}.{b}.{c}"));
+            .env("HUSHWISP_SETUP_TEST_PAYLOAD", payload(version))
+            .env("HUSHWISP_SETUP_TEST_VERSION", format!("{a}.{b}.{c}"));
         add(&mut command, test);
         command
     }
 
-    /// The installed `fasteam-setup.exe`.
+    /// The installed `hushwisp-setup.exe`.
     pub fn installed(&self, args: &str, test: &[&str]) -> Command {
-        let mut command = self.command(&self.file("fasteam-setup.exe"), args);
+        let mut command = self.command(&self.file("hushwisp-setup.exe"), args);
         command.arg(format!("--mock={}", self.id));
         add(&mut command, test);
         command
@@ -345,13 +345,13 @@ impl Pc {
         run(self.installed(&format!("--uninstall --quiet {args}"), test))
     }
 
-    /// Starts the installed fasteam as the user would.
+    /// Starts the installed hushwisp as the user would.
     pub fn start(&self, args: &str) -> Child {
         self.start_with(args, &[])
     }
 
     pub fn start_with(&self, args: &str, env: &[&str]) -> Child {
-        let mut command = self.command(&self.file("fasteam.exe"), args);
+        let mut command = self.command(&self.file("hushwisp.exe"), args);
         command.arg(format!("--mock=id={}", self.id));
         for name in env {
             command.env(name, "1");
@@ -364,11 +364,12 @@ impl Pc {
     }
 
     pub fn wait_for_host(&self) {
-        wait("a running fasteam", || self.state().is_some());
+        wait("a running hushwisp", || self.state().is_some());
     }
 
     pub fn quit(&self) {
-        let mut command = self.command(&payload((0, 5, 0)).join("fasteam.exe"), "--quit-for-setup");
+        let mut command =
+            self.command(&payload((0, 5, 0)).join("hushwisp.exe"), "--quit-for-setup");
         command.arg(format!("--mock=id={}", self.id));
         assert_eq!(run(command), 0);
     }
@@ -385,13 +386,13 @@ impl Pc {
     /// The version whose files are all in place. Fails for a mix. The setup is left out, as it may
     /// be newer.
     pub fn whole(&self) -> Version {
-        let version = version_of(&self.file("fasteam.exe")).expect("fasteam.exe");
+        let version = version_of(&self.file("hushwisp.exe")).expect("hushwisp.exe");
         let folder = payload(version);
-        for name in FILES.iter().filter(|name| **name != "fasteam-setup.exe") {
+        for name in FILES.iter().filter(|name| **name != "hushwisp-setup.exe") {
             let same = fs::read(self.file(name)).ok() == fs::read(folder.join(name)).ok();
             assert!(same, "{name} is not the one of {version:?}");
         }
-        assert!(self.file("fasteam-setup.exe").exists());
+        assert!(self.file("hushwisp-setup.exe").exists());
         version
     }
 
@@ -405,19 +406,19 @@ impl Pc {
     // ---- registry ----
 
     fn key(&self, name: &str) -> String {
-        format!(r"Software\fasteam-mock\{}\pc\{name}", self.id)
+        format!(r"Software\hushwisp-mock\{}\pc\{name}", self.id)
     }
 
     pub fn entry(&self, name: &str) -> Option<String> {
-        read(&self.key(r"Uninstall\fasteam"), name)
+        read(&self.key(r"Uninstall\hushwisp"), name)
     }
 
     pub fn autostart(&self) -> Option<String> {
-        read(&self.key("Run"), "fasteam")
+        read(&self.key("Run"), "hushwisp")
     }
 
     pub fn set_autostart(&self, line: &str) {
-        let (key, name, text) = (wide(self.key("Run")), wide("fasteam"), wide(line));
+        let (key, name, text) = (wide(self.key("Run")), wide("hushwisp"), wide(line));
         let size = (text.len() * 2) as u32;
         let data = text.as_ptr().cast();
         let code = unsafe {
@@ -436,7 +437,7 @@ impl Pc {
 
 impl Drop for Pc {
     fn drop(&mut self) {
-        let key = wide(format!(r"Software\fasteam-mock\{}", self.id));
+        let key = wide(format!(r"Software\hushwisp-mock\{}", self.id));
         unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
     }
 }
@@ -444,7 +445,7 @@ impl Drop for Pc {
 fn add(command: &mut Command, test: &[&str]) {
     for pair in test {
         let (name, value) = pair.split_once('=').unwrap();
-        command.env(format!("FASTEAM_SETUP_TEST_{name}"), value);
+        command.env(format!("HUSHWISP_SETUP_TEST_{name}"), value);
     }
 }
 

@@ -24,7 +24,7 @@ export global Main {
     in property <string> core;
     in property <string> trust;
     in property <bool> signed-in;
-    // What has to be known before fasteam quits or signs out: downloads would stop, or a save is only
+    // What has to be known before hushwisp quits or signs out: downloads would stop, or a save is only
     // on this PC. Empty if there is nothing to ask.
     in property <string> leaving;
     // The last change of a job, for a screen reader only.
@@ -257,7 +257,7 @@ export global Friends {
     in-out property <bool> find;
     // Where the list stands, also while a chat hides it.
     in-out property <length> scroll-y;
-    // What fasteam announces about the user.
+    // What hushwisp announces about the user.
     in property <string> own;
     in property <bool> can-choose;
     // The choice: 0 none yet, 1 online, 2 invisible, 3 offline.
@@ -369,7 +369,7 @@ export global Web {
     callback set-keep(keep: bool);
 }
 
-// Updates of fasteam itself.
+// Updates of hushwisp itself.
 export global Updates {
     // False in a build without keys. Then nothing about updates is shown.
     in property <bool> on;

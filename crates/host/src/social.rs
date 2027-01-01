@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::take;
 use std::time::{Duration, Instant};
 
-use fasteam_core::Session;
-use fasteam_ipc::{
+use hushwisp_core::Session;
+use hushwisp_ipc::{
     HostMsg, Line, LinkState, Look, Presence, SayWhy, Secret, Shown, Social, SocialLoad, WebState,
     WebWhy,
 };
@@ -346,7 +346,7 @@ impl SocialDesk {
 
     /// The bits of `QUERY_SOCIAL` that this knows.
     pub fn query(&self) -> usize {
-        use fasteam_ipc::control::*;
+        use hushwisp_ipc::control::*;
         let bit = |on: bool, bit: usize| if on { bit } else { 0 };
         bit(self.list_sent, SOCIAL_LIST)
             | bit(self.chat_open, SOCIAL_CHAT)
@@ -954,7 +954,7 @@ impl ListPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_ipc::{pack_friend, FriendList, FriendRow, LineKind, Mood, Relation};
+    use hushwisp_ipc::{pack_friend, FriendList, FriendRow, LineKind, Mood, Relation};
 
     const SECOND: Duration = Duration::from_secs(1);
     const NONE: Duration = Duration::ZERO;
@@ -1109,7 +1109,7 @@ mod tests {
         desk.post(row(2));
         let out = desk.fetch(1);
         assert!(matches!(out[..], [Out::List(_), Out::Msg(_)]));
-        assert_eq!(desk.query(), fasteam_ipc::control::SOCIAL_LIST);
+        assert_eq!(desk.query(), hushwisp_ipc::control::SOCIAL_LIST);
     }
 
     #[test]

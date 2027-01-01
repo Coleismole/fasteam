@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fasteam_ipc::brand;
+use hushwisp_ipc::brand;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Programs, SHGetKnownFolderPath,
@@ -49,7 +49,7 @@ impl Place {
                 let instance = format!("mock-{id}");
                 let pc = named.join(brand::DATA_FOLDER).join(&instance).join("pc");
                 let elsewhere = hook::var("ELSEWHERE").map(PathBuf::from);
-                let software = format!(r"Software\fasteam-mock\{id}\pc");
+                let software = format!(r"Software\hushwisp-mock\{id}\pc");
                 let menu = pc.join("Start Menu");
                 Some(Self::at(Some(instance), &pc, menu, &software, elsewhere))
             }
@@ -77,7 +77,7 @@ impl Place {
         }
     }
 
-    /// The argument that makes fasteam and the setup use this place, too.
+    /// The argument that makes hushwisp and the setup use this place, too.
     pub fn mock_arg(&self) -> Option<&str> {
         self.instance.as_deref()?.strip_prefix("mock-")
     }
@@ -192,14 +192,14 @@ mod tests {
     #[test]
     fn a_mock_place_has_nothing_outside() {
         let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
-        let pc = base.join(r"fasteam\mock-a1\pc");
+        let pc = base.join(r"hushwisp\mock-a1\pc");
         let place = Place::new(Some("a1")).unwrap();
         let (paths, keys) = all(&place);
         for path in paths {
             assert!(path.starts_with(&pc), "{}", path.display());
         }
         for key in keys {
-            assert!(key.starts_with(r"Software\fasteam-mock\a1\pc\"), "{key}");
+            assert!(key.starts_with(r"Software\hushwisp-mock\a1\pc\"), "{key}");
         }
         assert_eq!(place.mock_arg(), Some("a1"));
     }
@@ -207,11 +207,11 @@ mod tests {
     #[test]
     fn the_real_place_is_the_one_of_the_spec() {
         let place = Place::new(None).unwrap();
-        assert!(place.programs.ends_with(r"Programs\fasteam"));
-        assert!(place.link().ends_with("fasteam.lnk"));
+        assert!(place.programs.ends_with(r"Programs\hushwisp"));
+        assert!(place.link().ends_with("hushwisp.lnk"));
         assert_eq!(
             place.entry_key,
-            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\fasteam"
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\hushwisp"
         );
         assert_eq!(
             place.run_key,

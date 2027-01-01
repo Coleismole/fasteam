@@ -3,7 +3,7 @@
 //! Public because the bench must know which covers the window will ask for.
 
 use crate::AppRead;
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PLAYED_KNOWN, UPDATE_NEEDED,
 };
 
@@ -101,7 +101,7 @@ pub fn mock_app(id: u32, with: &mut dyn FnMut(&Row)) -> AppRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_ipc::art_path_ok;
+    use hushwisp_ipc::art_path_ok;
 
     #[test]
     fn the_first_fifty_apps_hold_every_special_case() {

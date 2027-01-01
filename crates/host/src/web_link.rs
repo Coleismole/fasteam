@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     read_from_web, write_to_web, FromWeb, LicencePage, Page, ReadError, Show, ToWeb, WebState,
     WebWhy, BUILD_ID, PROTO,
 };
-use fasteam_log::{log, Code, Ms, Os};
+use hushwisp_log::{log, Code, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
@@ -398,7 +398,7 @@ impl WebLink {
             job: job.0.as_handle(),
         };
         let started = Instant::now();
-        let name = "fasteam-web.exe";
+        let name = "hushwisp-web.exe";
         let child = spawn::start_linked(name, &args, web_stdin, web_stdout, Some(confined))?;
         let (to_web, outgoing) = sync_channel(QUEUE);
         let (incoming, from_web) = sync_channel(QUEUE);
@@ -753,7 +753,7 @@ mod tests {
 
     #[test]
     fn a_link_loses_nothing_but_itself() {
-        let base = std::env::temp_dir().join(format!("fasteam-web-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("hushwisp-web-{}", std::process::id()));
         let (web, kept) = (base.join(FOLDER), base.join(KEPT_FOLDER));
         let other = base.join("other");
         fs::create_dir_all(web.join("deep")).unwrap();
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn a_folder_in_use_stays() {
-        let base = std::env::temp_dir().join(format!("fasteam-use-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("hushwisp-use-{}", std::process::id()));
         let web = base.join(FOLDER);
         fs::create_dir_all(&web).unwrap();
         use std::os::windows::fs::OpenOptionsExt;

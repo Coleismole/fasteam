@@ -14,12 +14,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "fasteam (unofficial)"
-      VALUE "FileDescription", "fasteam (unofficial)"
+      VALUE "CompanyName", "hushwisp (unofficial)"
+      VALUE "FileDescription", "hushwisp (unofficial)"
       VALUE "FileVersion", "0.1.0.0"
-      VALUE "InternalName", "fasteam"
-      VALUE "OriginalFilename", "fasteam.exe"
-      VALUE "ProductName", "fasteam (unofficial)"
+      VALUE "InternalName", "hushwisp"
+      VALUE "OriginalFilename", "hushwisp.exe"
+      VALUE "ProductName", "hushwisp (unofficial)"
       VALUE "ProductVersion", "0.1.0.0"
     END
   END

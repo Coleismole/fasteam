@@ -2,8 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use fasteam_core::{AppRead, Core, CoreError};
-use fasteam_ipc::{LibraryLoad, LoadBuilder};
+use hushwisp_core::{AppRead, Core, CoreError};
+use hushwisp_ipc::{LibraryLoad, LoadBuilder};
 use windows_sys::Win32::System::Time::{
     GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
 };
@@ -217,8 +217,8 @@ fn offset(season: u32, info: &TIME_ZONE_INFORMATION) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{CloseReport, CoreEvent, Login};
-    use fasteam_ipc::{read_host, HostMsg, Kind, Row, Trust};
+    use hushwisp_core::{CloseReport, CoreEvent, Login};
+    use hushwisp_ipc::{read_host, HostMsg, Kind, Row, Trust};
 
     /// Only the library calls do something. Apps divisible by 5 have no details, by 7 are of a
     /// kind that is not listed.
@@ -242,7 +242,7 @@ mod tests {
             unreachable!()
         }
         #[cfg(feature = "attended")]
-        fn probe(&mut self, _: Option<&std::ffi::CStr>) -> fasteam_core::Probe {
+        fn probe(&mut self, _: Option<&std::ffi::CStr>) -> hushwisp_core::Probe {
             Default::default()
         }
         fn step(&mut self, _: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError> {

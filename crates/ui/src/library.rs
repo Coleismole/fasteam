@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Kind, Row, INSTALLED, INSTALL_KNOWN, MINUTES_KNOWN, PARTLY, PLAYED_KNOWN, UPDATE_NEEDED,
 };
 use icu_normalizer::DecomposingNormalizerBorrowed;

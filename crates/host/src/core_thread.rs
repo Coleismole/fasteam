@@ -12,13 +12,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
-use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
-use fasteam_ipc::{
+use hushwisp_auth::{MockService, Risk, Session, Vault, VaultError};
+use hushwisp_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
+use hushwisp_ipc::{
     CoreState, Denial, HostMsg, LicencePage, Logon, Note, Notify, ParkReason, PlayMsg, PlayOrder,
     PlayWhy, Presence, Reach, Secret, Snapshot, Watch, Why,
 };
-use fasteam_log::{log, Code, Count, EResult, Ms, Os};
+use hushwisp_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE,
@@ -666,7 +666,7 @@ fn open(
 ) -> Result<(Box<dyn Core>, ProcessWatch), (CoreError, bool)> {
     let start = Instant::now();
     let site = site.as_ref().map_err(|e| (*e, false))?;
-    match fasteam_core::open(site, mode) {
+    match hushwisp_core::open(site, mode) {
         Ok(core) => {
             if let Some(ms) = core.signature_ms() {
                 log!(Info, "core.signature", ok = true, ms = Ms(ms));
@@ -893,7 +893,7 @@ impl CoreThread {
             script.open_gates(core.as_mut());
         }
         if let Some(extras) = core.extras() {
-            extras.licence_pages(fasteam_net::LICENCES);
+            extras.licence_pages(hushwisp_net::LICENCES);
         }
         self.begin_content(core.as_mut());
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
@@ -1765,8 +1765,8 @@ impl CoreThread {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Reply, Ticket};
-    use fasteam_ipc::{FriendRow, Mood, Relation, Row, Shown, SocialReach, Trust};
+    use hushwisp_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Reply, Ticket};
+    use hushwisp_ipc::{FriendRow, Mood, Relation, Row, Shown, SocialReach, Trust};
 
     #[test]
     fn the_later_library_command_counts() {
@@ -1786,7 +1786,7 @@ mod tests {
         pub state: Result<u32, CoreError>,
         pub games: u32,
         pub path: &'static str,
-        pub folders: Vec<fasteam_ipc::Folder>,
+        pub folders: Vec<hushwisp_ipc::Folder>,
         pub answer: Result<Answer, CoreError>,
         pub orders: Vec<Order>,
         pub owned: Vec<u32>,
@@ -1853,7 +1853,7 @@ mod tests {
             Ok(())
         }
         #[cfg(feature = "attended")]
-        fn probe(&mut self, _: Option<&CStr>) -> fasteam_core::Probe {
+        fn probe(&mut self, _: Option<&CStr>) -> hushwisp_core::Probe {
             Default::default()
         }
         fn step(&mut self, on: &mut dyn FnMut(CoreEvent)) -> Result<(), CoreError> {
@@ -1895,7 +1895,7 @@ mod tests {
         fn app_state(&mut self, _: u32) -> Result<u32, CoreError> {
             self.state
         }
-        fn folders(&mut self, out: &mut Vec<fasteam_ipc::Folder>) -> Result<(), CoreError> {
+        fn folders(&mut self, out: &mut Vec<hushwisp_ipc::Folder>) -> Result<(), CoreError> {
             out.clone_from(&self.folders);
             Ok(())
         }
@@ -1996,7 +1996,7 @@ mod tests {
     impl Rig {
         pub fn new(name: &str, reach: Reach) -> Self {
             let folder =
-                std::env::temp_dir().join(format!("fasteam-brake-{}-{name}", std::process::id()));
+                std::env::temp_dir().join(format!("hushwisp-brake-{}-{name}", std::process::id()));
             std::fs::create_dir_all(&folder).unwrap();
             let vault = Vault::new(folder.clone());
             vault.save(&MockService::session()).unwrap();

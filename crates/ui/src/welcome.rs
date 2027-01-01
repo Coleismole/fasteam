@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use fasteam_ipc::{Link, UiMsg, UpdateChoice, WELCOME};
+use hushwisp_ipc::{Link, UiMsg, UpdateChoice, WELCOME};
 use slint::ComponentHandle;
 
 use crate::view::State;

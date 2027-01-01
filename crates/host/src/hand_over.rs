@@ -6,8 +6,8 @@ use std::io;
 use std::path::Path;
 use std::time::Instant;
 
-use fasteam_core::Mode;
-use fasteam_log::{log, Count, Ms};
+use hushwisp_core::Mode;
+use hushwisp_log::{log, Count, Ms};
 
 use crate::core_thread::SiteResult;
 use crate::spawn::{self, Environment};
@@ -75,7 +75,7 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fasteam_core::{CoreError, MockSpec, Site};
+    use hushwisp_core::{CoreError, MockSpec, Site};
 
     #[test]
     fn the_gate_is_shut_for_the_real_core() {
@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn a_mock_starts_nothing() {
-        let folder = std::env::temp_dir().join(format!("fasteam-over-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("hushwisp-over-{}", std::process::id()));
         let spec = MockSpec::parse(&format!("id=over{}", std::process::id())).unwrap();
         let site = Site::new(&Mode::Mock(spec));
         assert_eq!(start(&site, Some(&folder), None, 7), 0);

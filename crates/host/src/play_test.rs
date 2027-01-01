@@ -7,9 +7,9 @@
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
-use fasteam_core::{Core, CoreError, Look, PlayProbe};
-use fasteam_ipc::Logon;
-use fasteam_log::{log, Code, Count};
+use hushwisp_core::{Core, CoreError, Look, PlayProbe};
+use hushwisp_ipc::Logon;
+use hushwisp_log::{log, Code, Count};
 
 use super::{ms_since, to_ms, CoreAuth, CoreThread, FAST_MS, QUIT};
 use crate::args::PlayTest;

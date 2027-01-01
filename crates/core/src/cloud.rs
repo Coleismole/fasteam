@@ -6,7 +6,7 @@
 
 use crate::play_rules::HAS_CLOUD;
 use crate::wide;
-use fasteam_ipc::{Cloud, PlayWhy};
+use hushwisp_ipc::{Cloud, PlayWhy};
 use std::fs;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;

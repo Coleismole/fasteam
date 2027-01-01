@@ -1,4 +1,4 @@
-//! The two settings of a game that fasteam reads, and may change, in the store that it shares with
+//! The two settings of a game that hushwisp reads, and may change, in the store that it shares with
 //! stock Steam (docs/phase5/SPEC.md, sections 10.1 and 10.2).
 //!
 //! No function takes a key. Each builds its own, and none removes one.
@@ -10,7 +10,7 @@ use crate::pe::Image;
 use crate::play::{Known, PlayWhy};
 use crate::real::{function, Obj};
 use crate::social::clean;
-use fasteam_ipc::Secret;
+use hushwisp_ipc::Secret;
 use std::ffi::{c_char, CString};
 
 /// Opens after R-1 and G-10 of the live tests. Until then the launch text is only read.
@@ -37,7 +37,7 @@ pub(crate) type GetString =
 pub(crate) type SetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> u8;
 
 /// Never written, by nobody. No `LicenceId` has this form.
-const NEVER_SET: &str = "fasteam-never-set";
+const NEVER_SET: &str = "hushwisp-never-set";
 /// What belongs to this user on this PC.
 const STORE: i32 = 3;
 pub(crate) const MAX_TEXT: usize = 1024;

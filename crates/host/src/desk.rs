@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::mem::take;
 
-use fasteam_ipc::{Act, HostMsg, PlayMsg, PlayOrder, PlayWhy, RunAct, Watch, Why, PART_FIRST};
+use hushwisp_ipc::{Act, HostMsg, PlayMsg, PlayOrder, PlayWhy, RunAct, Watch, Why, PART_FIRST};
 
 /// More clicks than this are not kept.
 pub const MAX_CHANGES: usize = 16;

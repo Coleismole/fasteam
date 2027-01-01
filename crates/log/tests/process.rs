@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::{env, fs, thread};
 
-use fasteam_log::{data_dir, init, log, log_dir, Code, Count, Ms, Proc};
+use hushwisp_log::{data_dir, init, log, log_dir, Code, Count, Ms, Proc};
 
-const ROLE: &str = "FASTEAM_LOG_TEST_ROLE";
+const ROLE: &str = "HUSHWISP_LOG_TEST_ROLE";
 const LIMIT: u64 = 512 * 1024;
 
 fn run(role: &str, local_app_data: &Path) -> Output {
@@ -59,7 +59,7 @@ fn child() {
             }
         }
         "folders" => {
-            let base = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap()).join("fasteam");
+            let base = PathBuf::from(env::var_os("LOCALAPPDATA").unwrap()).join("hushwisp");
             let test = base.join("mock-a1");
             assert_eq!(data_dir(None).as_ref(), Some(&base));
             assert_eq!(data_dir(Some("mock-a1")).as_ref(), Some(&test));
@@ -109,7 +109,7 @@ fn writes_to_the_right_files() {
     let dir = fresh_dir("write");
     assert_ok(&run("write", &dir));
 
-    let host = fs::read_to_string(dir.join(r"fasteam\logs\host.log")).unwrap();
+    let host = fs::read_to_string(dir.join(r"hushwisp\logs\host.log")).unwrap();
     assert!(host.ends_with('\n') && !host.contains('\r'));
     let lines: Vec<_> = host.lines().map(without_time).collect();
     assert_eq!(
@@ -120,11 +120,11 @@ fn writes_to_the_right_files() {
         ]
     );
 
-    let ui = fs::read_to_string(dir.join(r"fasteam\mock-a1\logs\ui.log")).unwrap();
+    let ui = fs::read_to_string(dir.join(r"hushwisp\mock-a1\logs\ui.log")).unwrap();
     let lines: Vec<_> = ui.lines().map(without_time).collect();
     assert_eq!(lines, ["ERROR link.lost"]);
 
-    let web = fs::read_to_string(dir.join(r"fasteam\mock-a1\logs\web.log")).unwrap();
+    let web = fs::read_to_string(dir.join(r"hushwisp\mock-a1\logs\web.log")).unwrap();
     let lines: Vec<_> = web.lines().map(without_time).collect();
     assert_eq!(lines, ["INFO web.end"]);
 }
@@ -160,7 +160,7 @@ fn rotation_keeps_the_newest_lines_within_the_limit() {
     let dir = fresh_dir("rotate");
     assert_ok(&run("rotate", &dir));
 
-    let logs = dir.join(r"fasteam\logs");
+    let logs = dir.join(r"hushwisp\logs");
     assert_eq!(fs::read_dir(&logs).unwrap().count(), 2);
     let old = fs::read_to_string(logs.join("host.log.1")).unwrap();
     let new = fs::read_to_string(logs.join("host.log")).unwrap();
@@ -183,7 +183,7 @@ fn threads_do_not_mix_their_lines() {
     let dir = fresh_dir("threads");
     assert_ok(&run("threads", &dir));
 
-    let text = fs::read_to_string(dir.join(r"fasteam\logs\host.log")).unwrap();
+    let text = fs::read_to_string(dir.join(r"hushwisp\logs\host.log")).unwrap();
     let mut lines: Vec<_> = text.lines().map(without_time).collect();
     let mut expected: Vec<_> = (0..8)
         .flat_map(|t| (0..200).map(move |n| format!("INFO test.line t={t} n={n}")))
@@ -202,7 +202,7 @@ fn a_panic_logs_only_the_file_name_and_line() {
     let output = run("panic", &dir);
     assert!(!output.status.success());
 
-    let text = fs::read_to_string(dir.join(r"fasteam\logs\host.log")).unwrap();
+    let text = fs::read_to_string(dir.join(r"hushwisp\logs\host.log")).unwrap();
     let lines: Vec<_> = text.lines().map(without_time).collect();
     assert_eq!(lines.len(), 1);
     let number = lines[0]

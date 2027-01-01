@@ -8,7 +8,7 @@ const NX_COMPAT: u16 = 0x100;
 /// LOAD_LIBRARY_SEARCH_SYSTEM32, set by /DEPENDENTLOADFLAG.
 const SYSTEM32_ONLY: u16 = 0x800;
 
-/// Memory tricks, and Valve's methods that no part of fasteam may ever look up. The methods are the
+/// Memory tricks, and Valve's methods that no part of hushwisp may ever look up. The methods are the
 /// lists "Never resolved" of the specs: section 6.2 (Phase 2), 4.1 (Phase 3), 5.1 (Phase 4) and 10
 /// (Phase 5).
 const FORBIDDEN: [&str; 78] = [
@@ -167,9 +167,9 @@ impl Program {
             (WEB_EXE, Program::Web),
             (SETUP_EXE, Program::Setup),
         ];
-        // Like fasteam-0.6.0-setup.exe.
+        // Like hushwisp-0.6.0-setup.exe.
         let name = file_name.to_ascii_lowercase();
-        let version = name.strip_prefix("fasteam-");
+        let version = name.strip_prefix("hushwisp-");
         let version = version.and_then(|rest| rest.strip_suffix("-setup.exe"));
         let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
         if version.is_some_and(|v| v.split('.').count() == 3 && v.split('.').all(number)) {
@@ -506,20 +506,20 @@ mod tests {
     #[test]
     fn each_program_has_its_rules_and_no_other_has_any() {
         for (name, program) in [
-            ("fasteam.exe", Program::Host),
-            ("Fasteam.EXE", Program::Host),
-            ("fasteam-ui.exe", Program::Window),
-            ("fasteam-web.exe", Program::Web),
-            ("fasteam-setup.exe", Program::Setup),
-            ("fasteam-0.6.0-setup.exe", Program::Download),
+            ("hushwisp.exe", Program::Host),
+            ("Hushwisp.EXE", Program::Host),
+            ("hushwisp-ui.exe", Program::Window),
+            ("hushwisp-web.exe", Program::Web),
+            ("hushwisp-setup.exe", Program::Setup),
+            ("hushwisp-0.6.0-setup.exe", Program::Download),
         ] {
             assert_eq!(Program::of(name), Some(program));
         }
         for other in [
-            "fasteam-bench.exe",
-            "fasteam",
-            "fasteam-web.exe.bak",
-            "fasteam-0.6-setup.exe",
+            "hushwisp-bench.exe",
+            "hushwisp",
+            "hushwisp-web.exe.bak",
+            "hushwisp-0.6-setup.exe",
             "",
         ] {
             assert_eq!(Program::of(other), None);

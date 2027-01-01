@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, AppInfo, Downloads as Picture, Entry, Folder, Page as WebPage, Part, Reach, Run, Step,
     UiMsg, Watch, Why, CAN_INSTALL, CAN_UNINSTALL, CAN_UPDATE, CAN_VERIFY, INSTALLED,
     LIMIT_OF_STEAM, MINUTES_KNOWN, PARTLY, PLAYED_KNOWN,

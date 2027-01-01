@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
 use std::time::Instant;
 
-use fasteam_auth::Risk;
-use fasteam_core::{is_only_account, Core, Mode, PlayEvent, ProcessWatch};
-use fasteam_ipc::{
+use hushwisp_auth::Risk;
+use hushwisp_core::{is_only_account, Core, Mode, PlayEvent, ProcessWatch};
+use hushwisp_ipc::{
     Act, CoreState, Denial, HostMsg, ParkReason, PlayMsg, PlayOrder, PlayWhy, RunAct, RunStep,
     UnsavedApp,
 };
-use fasteam_log::{log, Code, EResult, Ms};
+use hushwisp_log::{log, Code, EResult, Ms};
 use windows_sys::Win32::System::Power::{
     SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
 };
@@ -95,7 +95,7 @@ pub struct Games {
     pub(super) in_steam: bool,
     pub(super) is_mock: bool,
     #[cfg(feature = "attended")]
-    pub(super) probe_goals: Option<fasteam_core::Goals>,
+    pub(super) probe_goals: Option<hushwisp_core::Goals>,
     data: Option<PathBuf>,
     environment: Option<Environment>,
 }
@@ -640,7 +640,7 @@ impl CoreThread {
         denied.map(denial)
     }
 
-    /// Whether an update of fasteam would come in between.
+    /// Whether an update of hushwisp would come in between.
     pub(super) fn run_blocks_update(&self) -> bool {
         self.games.has_run()
     }

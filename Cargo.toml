@@ -9,12 +9,12 @@ edition = "2021"
 publish = false
 
 [workspace.dependencies]
-fasteam-ipc = { path = "crates/ipc" }
-fasteam-log = { path = "crates/log" }
-fasteam-core = { path = "crates/core" }
-fasteam-net = { path = "crates/net" }
-fasteam-auth = { path = "crates/auth" }
-fasteam-update = { path = "crates/update" }
+hushwisp-ipc = { path = "crates/ipc" }
+hushwisp-log = { path = "crates/log" }
+hushwisp-core = { path = "crates/core" }
+hushwisp-net = { path = "crates/net" }
+hushwisp-auth = { path = "crates/auth" }
+hushwisp-update = { path = "crates/update" }
 windows-sys = "0.61"
 embed-resource = "3.0"
 

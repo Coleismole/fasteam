@@ -39,7 +39,7 @@ mod stock;
 mod testing;
 
 use active_process::ActiveProcess;
-use fasteam_ipc::{
+use hushwisp_ipc::{
     Act, Folder, FriendRow, Logon, ParkReason, Reach, Row, Shown, SocialReach, Trust, Why,
 };
 use std::ffi::CStr;
@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn install_lock_is_exclusive_and_survives_a_dead_owner() {
-        let name = format!("Global\\fasteam-core-mock-lock{}", std::process::id());
+        let name = format!("Global\\hushwisp-core-mock-lock{}", std::process::id());
         let busy_elsewhere = || {
             let name = name.clone();
             std::thread::spawn(move || matches!(InstallLock::take(&name), Err(CoreError::Busy)))

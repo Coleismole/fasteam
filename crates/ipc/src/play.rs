@@ -175,7 +175,7 @@ pub struct UnsavedApp {
     /// 0 only with `PlayWhy::Disk`: the list itself was damaged.
     pub app: u32,
     pub why: PlayWhy,
-    /// fasteam can try it again.
+    /// hushwisp can try it again.
     pub again: bool,
     /// This build can hand the game over to Steam.
     pub in_steam: bool,
@@ -226,7 +226,7 @@ pub enum PlayMsg {
         step: RunStep,
         why: PlayWhy,
         code: u8,
-        /// fasteam has not started it.
+        /// hushwisp has not started it.
         foreign: bool,
         /// Nothing of its saves comes from the cloud or goes there in this step.
         stays: bool,

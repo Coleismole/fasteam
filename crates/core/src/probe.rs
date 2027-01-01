@@ -12,7 +12,7 @@ use crate::guard::{self, Acf, Ask};
 use crate::library::Library;
 use crate::real::Obj;
 use crate::{AppRead, CoreError};
-use fasteam_ipc::{art_path_ok, Folder, Row, Why, MINUTES_KNOWN};
+use hushwisp_ipc::{art_path_ok, Folder, Row, Why, MINUTES_KNOWN};
 use std::collections::HashMap;
 use std::ffi::{c_char, CStr};
 use std::fs;

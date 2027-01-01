@@ -6,13 +6,13 @@ use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fasteam_core::{Core, CoreError, Goals, LaunchText, LicenceState as Found, Look};
-use fasteam_ipc::{
+use hushwisp_core::{Core, CoreError, Goals, LaunchText, LicenceState as Found, Look};
+use hushwisp_ipc::{
     split_dlc, split_goals, Cloud, DlcRow, GoalRow, GroupKind, HostMsg, LicencePage, LicenceRow,
     LicenceState, PlayMsg, PlayOption, PlayWhy, Secret, See, TextState, CAN_ACCEPT, CAN_EDIT,
     CAN_IN_STEAM, CAN_PLAY, CAN_STOP, PART_FAILED, PART_FIRST, PART_LAST,
 };
-use fasteam_log::{log, Code, Os};
+use hushwisp_log::{log, Code, Os};
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 use super::{lock, CoreThread, CONTENT_CHANGED, FAST_MS, OPEN_LICENCE};
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn only_a_folder_without_a_link_is_opened() {
-        let folder = std::env::temp_dir().join(format!("fasteam-page-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("hushwisp-page-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let file = folder.join("x");
         fs::write(&file, "").unwrap();

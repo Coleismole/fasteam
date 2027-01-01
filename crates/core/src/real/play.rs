@@ -14,7 +14,7 @@ use crate::play::{
     PlayWhy, Prepare, Ready, Saved, Steam,
 };
 use crate::CoreError;
-use fasteam_ipc::{Logon, Secret};
+use hushwisp_ipc::{Logon, Secret};
 use std::ffi::CStr;
 use std::time::Instant;
 

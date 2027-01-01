@@ -8,7 +8,7 @@ const END: &[u8] = b"\n-----END SSH SIGNATURE-----\n";
 const MAGIC: &[u8] = b"SSHSIG";
 const VERSION: u32 = 1;
 /// A signature that the same key made for something else is worth nothing here.
-const NAMESPACE: &[u8] = b"fasteam-update";
+const NAMESPACE: &[u8] = b"hushwisp-update";
 const HASH: &[u8] = b"sha512";
 const KEY_TYPE: &[u8] = b"ecdsa-sha2-nistp256";
 
