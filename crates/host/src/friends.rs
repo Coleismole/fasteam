@@ -94,7 +94,7 @@ pub struct Friends {
     news: bool,
     /// What it was told was for another account.
     news_over: bool,
-    notices: Notices,
+    pub(super) notices: Notices,
     limits: SayLimits,
     marks: ReadMarks,
     plan: ListPlan,
@@ -947,6 +947,11 @@ impl CoreThread {
                     name = Some(Secret::from_vec(shown.as_bytes().to_vec()));
                 })?;
             }
+        }
+        if let (Notice::Downloads(app, false), Notify::Name) = (notice, allowed) {
+            core.read_app(app, &mut |row| {
+                name = Some(Secret::from_vec(row.name.as_bytes().to_vec()));
+            })?;
         }
         let name = name
             .as_ref()

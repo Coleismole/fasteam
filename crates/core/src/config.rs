@@ -96,6 +96,11 @@ impl Config {
         }
     }
 
+    /// Whether `set_text` can work at all.
+    pub fn can_set_text(&self) -> bool {
+        self.set_string.is_some()
+    }
+
     /// Whether `accept` can work at all.
     pub fn can_accept(&self) -> bool {
         self.get_int.is_some() && self.set_int.is_some()

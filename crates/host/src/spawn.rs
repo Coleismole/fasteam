@@ -15,7 +15,7 @@ use fasteam_ipc::control;
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, SetHandleInformation, DUPLICATE_SAME_ACCESS, HANDLE, HANDLE_FLAG_INHERIT,
 };
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
     InitializeProcThreadAttributeList, OpenEventW, UpdateProcThreadAttribute,
@@ -60,6 +60,38 @@ pub fn start_setup(exe: &Path, args: &[String]) -> io::Result<Child> {
     let mut info: STARTUPINFOW = unsafe { zeroed() };
     info.cb = size_of::<STARTUPINFOW>() as u32;
     unsafe { create(exe, args, false, 0, None, Path::new(&system), &info) }
+}
+
+/// Starts a program that is not ours by its absolute path. It inherits no handle. `line` is the rest
+/// of the command line as it is, so nothing from outside may get into it unchecked.
+pub fn start_other(
+    exe: &Path,
+    line: &str,
+    folder: &Path,
+    environment: Option<&Environment>,
+) -> io::Result<Child> {
+    let mut whole = String::new();
+    push_quoted(&mut whole, &exe.to_string_lossy());
+    let whole = format!("{whole} {line}");
+    let mut info: STARTUPINFOW = unsafe { zeroed() };
+    info.cb = size_of::<STARTUPINFOW>() as u32;
+    unsafe { create_with(exe, whole, false, 0, environment, folder, &info) }
+}
+
+/// Shows this folder in the Explorer of Windows.
+pub fn show_folder(folder: &Path) -> io::Result<()> {
+    let mut windows = [0u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) } as usize;
+    let windows = match windows.get(..len) {
+        Some(path) if len > 0 => PathBuf::from(std::ffi::OsString::from_wide(path)),
+        _ => return Err(io::Error::last_os_error()),
+    };
+    // No name of a file can hold a quote.
+    let line = format!(
+        "\"{}\"",
+        folder.to_str().ok_or(io::ErrorKind::InvalidInput)?
+    );
+    start_other(&windows.join("explorer.exe"), &line, &windows, None).map(drop)
 }
 
 /// Marks that a successor is on its way (see `control::successor_event`). Windows removes the mark
@@ -108,6 +140,7 @@ impl SuccessorMark {
 }
 
 /// A copy of our environment, for a program that must not get what the core adds to it later.
+#[derive(Clone)]
 pub struct Environment(Vec<u16>);
 
 impl Environment {
@@ -250,6 +283,19 @@ unsafe fn create(
         line.push(' ');
         push_quoted(&mut line, arg);
     }
+    create_with(exe, line, inherit, flags, environment, folder, info)
+}
+
+/// As `create`, with the whole command line.
+unsafe fn create_with(
+    exe: &Path,
+    line: String,
+    inherit: bool,
+    flags: u32,
+    environment: Option<&Environment>,
+    folder: &Path,
+    info: *const STARTUPINFOW,
+) -> io::Result<Child> {
     let mut line = wide(line);
     let mut out: PROCESS_INFORMATION = zeroed();
     let ok = CreateProcessW(

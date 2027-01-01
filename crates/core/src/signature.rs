@@ -211,6 +211,23 @@ fn below(folder: &str) -> String {
     format!("{}\\", folder.trim_end_matches('\\')).to_lowercase()
 }
 
+/// `folder` is `dir` as Windows knows it, from `below`. `name` in small letters.
+fn hold_in(folder: &str, dir: &Path, name: &str) -> Result<(File, String), CoreError> {
+    let file = hold_valve_file(&dir.join(name))?;
+    // A symbolic link could be pointed elsewhere while we hold only its old target.
+    let real = device_name(&file).ok_or(REFUSED)?;
+    if real != format!("{folder}{name}") {
+        return Err(REFUSED);
+    }
+    Ok((file, real))
+}
+
+/// A checked file of Valve in this folder. Nobody can replace it while the result is alive.
+pub(crate) fn hold_one(dir: &Path, name: &str) -> Result<File, CoreError> {
+    let folder = open_for_name(dir).and_then(|d| device_name(&d));
+    hold_in(&below(&folder.ok_or(REFUSED)?), dir, name).map(|(file, _)| file)
+}
+
 /// The checked files that the loader is about to map. Keep it until they are loaded.
 pub(crate) struct Held {
     files: Vec<File>,
@@ -226,12 +243,7 @@ impl Held {
         let mut files = Vec::new();
         let mut names = Vec::new();
         for name in LOADED_FIRST {
-            let file = hold_valve_file(&dir.join(name))?;
-            // A symbolic link could be pointed elsewhere while we hold only its old target.
-            let real = device_name(&file).ok_or(REFUSED)?;
-            if real != format!("{folder}{name}") {
-                return Err(REFUSED);
-            }
+            let (file, real) = hold_in(&folder, dir, name)?;
             files.push(file);
             names.push(real);
         }

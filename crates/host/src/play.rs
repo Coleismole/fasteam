@@ -26,8 +26,6 @@ const UP_LIMIT: u64 = 10 * MINUTE;
 const LOOK_LIMIT: u64 = 30 * SECOND;
 /// After this long, the next Quit is taken although a save is still on its way.
 const QUIT_AFTER: u64 = MINUTE;
-/// Then a game does not react to Stop.
-const STOP_LIMIT: u64 = 30 * SECOND;
 /// Later tries that we make by ourselves.
 const TRIES: [u64; 3] = [MINUTE, 5 * MINUTE, 30 * MINUTE];
 const TRY_FOR: u64 = 60 * MINUTE;
@@ -70,6 +68,8 @@ pub struct View {
     pub code: u8,
     /// Not started by us.
     pub foreign: bool,
+    /// Nothing of its saves comes from the cloud or goes there in this step.
+    pub stays: bool,
 }
 
 const NOTHING: View = View {
@@ -78,6 +78,7 @@ const NOTHING: View = View {
     why: PlayWhy::None,
     code: 0,
     foreign: false,
+    stays: false,
 };
 
 /// Why a Quit or a sign-out has to wait.
@@ -208,7 +209,8 @@ struct Run {
     since: u64,
     /// The click does not count any more, and why.
     cancelled: Option<PlayWhy>,
-    stopped: Option<u64>,
+    /// The user has asked the game to end.
+    stopped: bool,
     /// The same game was started past us.
     disturbed: bool,
     number: Number,
@@ -358,9 +360,18 @@ impl Machine {
             Some(Phase::Closing { .. } | Phase::Saving { .. }) => RunStep::Saving,
         };
         let app = self.run.as_ref().map_or(0, |run| run.app);
+        let stays = match self.run.as_ref().map(|run| &run.phase) {
+            Some(Phase::Down { open, .. }) => open.kind() != CloudKind::On,
+            Some(Phase::Closing { open, online, .. }) => {
+                open.kind() != CloudKind::On || !open.is_launched() || !online
+            }
+            Some(Phase::Saving { up, .. }) => !up,
+            _ => false,
+        };
         View {
             app,
             step,
+            stays,
             ..NOTHING
         }
     }
@@ -435,10 +446,31 @@ impl Machine {
         u8::from(open) | u8::from(sync) << 1 | u8::from(list) << 2
     }
 
-    /// The game has not reacted to Stop.
-    pub fn is_stuck(&self, now: u64) -> bool {
-        let stopped = self.run.as_ref().and_then(|run| run.stopped);
-        stopped.is_some_and(|at| now >= at + STOP_LIMIT)
+    /// A start is being taken back.
+    pub fn is_cancelled(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| match &run.phase {
+            Phase::Closing { after, .. } | Phase::Saving { after, .. } => after.is_some(),
+            _ => run.cancelled.is_some(),
+        })
+    }
+
+    /// The next Quit is taken, although a save is still on its way.
+    pub fn may_leave_save(&self, now: u64) -> bool {
+        self.run.as_ref().is_some_and(|run| {
+            let saves = matches!(run.phase, Phase::Closing { .. } | Phase::Saving { .. });
+            saves && now >= run.since + QUIT_AFTER
+        })
+    }
+
+    /// Can `stop` do something?
+    pub fn can_stop(&self, app: u32) -> bool {
+        self.run.as_ref().is_some_and(|run| {
+            let ours = matches!(
+                run.phase,
+                Phase::Starting { .. } | Phase::Running { open: Some(_), .. }
+            );
+            ours && run.app == app && !run.stopped
+        })
     }
 
     /// May **Try again** be offered?
@@ -476,14 +508,15 @@ impl Machine {
             },
             since: seen.now,
             cancelled: None,
-            stopped: None,
+            stopped: false,
             disturbed: false,
             number: Number::default(),
         });
         PlayWhy::None
     }
 
-    fn may_start(&self, app: u32, seen: &Seen) -> PlayWhy {
+    /// Why `start` would say no, as far as this part knows.
+    pub fn may_start(&self, app: u32, seen: &Seen) -> PlayWhy {
         if self.run.is_some() || self.retry.is_some() || self.is_leaving() || seen.other_work {
             PlayWhy::Busy
         } else if self.dead {
@@ -522,18 +555,12 @@ impl Machine {
     }
 
     /// Asks the game that we have started to end. Once.
-    pub fn stop(&mut self, now: u64, core: &mut dyn PlayCore) -> bool {
-        let Some(run) = &mut self.run else {
+    pub fn stop(&mut self, app: u32, core: &mut dyn PlayCore) -> bool {
+        let can = self.can_stop(app);
+        let Some(run) = self.run.as_mut().filter(|_| can) else {
             return false;
         };
-        let ours = matches!(
-            run.phase,
-            Phase::Starting { .. } | Phase::Running { open: Some(_), .. }
-        );
-        if !ours || run.stopped.is_some() {
-            return false;
-        }
-        run.stopped = Some(now);
+        run.stopped = true;
         core.stop_game(run.app).unwrap_or_else(|_| {
             self.dead = true;
             false
@@ -669,19 +696,14 @@ impl Machine {
         self.cancel_for(PlayWhy::Cancelled);
     }
 
-    /// Stock Steam has gone, and there is a new core. Not part of `core_ends`: the watchdog still
-    /// needs the time of the takeover then.
-    pub fn take_back(&mut self) {
-        self.takeover = None;
-    }
-
     /// Windows ends the session, whatever we say.
     pub fn end_session(&mut self, now: u64) {
         self.session_ends.get_or_insert(now);
         self.cancel_for(PlayWhy::Cancelled);
     }
 
-    fn is_leaving(&self) -> bool {
+    /// The core has to go.
+    pub fn is_leaving(&self) -> bool {
         self.takeover.is_some() || self.session_ends.is_some()
     }
 
@@ -823,7 +845,7 @@ impl Machine {
             },
             why,
             code,
-            foreign: false,
+            ..NOTHING
         };
         self.said.push(Said::End(why, code));
     }

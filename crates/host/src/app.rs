@@ -12,15 +12,17 @@ use std::time::{Duration, Instant};
 use fasteam_auth::{Input, Start, Step, Vault};
 use fasteam_core::{KeyWatch, Site};
 use fasteam_ipc::{
-    control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Own, Page, ParkReason, Show,
-    Snapshot, UiMsg, BUILD_ID, PROTO,
+    control, ByeReason, CoreState, Denial, HostMsg, LibGap, Note, Notify, Own, Page, ParkReason,
+    PlayOrder, PlayWhy, RunAct, RunStep, Show, Snapshot, UiMsg, BUILD_ID, PROTO,
 };
 use fasteam_log::{data_dir, log, Code, Count, Os};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, TerminateProcess, WaitForSingleObject, INFINITE,
+    GetCurrentProcess, SetProcessShutdownParameters, TerminateProcess, WaitForSingleObject,
+    INFINITE,
 };
 use windows_sys::Win32::UI::Shell::{NINF_KEY, NIN_BALLOONUSERCLICK, NIN_SELECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -29,14 +31,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindowAsync, MSG,
     MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SW_RESTORE, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
-    WM_ENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_ENDSESSION, WM_QUERYENDSESSION, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 use crate::account::{Account, CoreAuth};
 use crate::args::{self, Args};
 #[cfg(feature = "attended")]
 use crate::core_thread::social_test::{WebScript, WebStep};
-use crate::core_thread::{self, End, Setup, Shared, SiteResult};
+use crate::core_thread::{self, End, RunClock, RunState, Setup, Shared, SiteResult};
 use crate::desk::Change;
 use crate::library::LoadResult;
 use crate::settings::Keeper;
@@ -65,6 +67,8 @@ const TIMER_UPDATE_ANSWER: usize = 8;
 const TIMER_WEB_TEST: usize = 7;
 
 const TAKEOVER_LIMIT_MS: u32 = 5_000;
+/// The same while a run of a game is open, until the core thread says how far it is.
+const RUN_LIMIT_MS: u32 = 35_000;
 const QUIT_LIMIT_MS: u32 = 10_000;
 /// For the core to deny a Quit or to begin to stop.
 const QUIT_ANSWER_LIMIT_MS: u32 = 10_000;
@@ -79,6 +83,12 @@ const UI_EXIT_MISMATCH: u32 = 4;
 
 const TEXT_GAME_RUNNING: &str = "A game is running. Close it first, then quit.";
 const TEXT_UNINSTALLING: &str = "A game is being uninstalled. Quit when it has finished.";
+const TEXT_STOPPING: &str = "The start is being stopped. Quit again in a moment.";
+const TEXT_SAVING: &str = "Your save is being copied to the Steam cloud.";
+/// For a game whose cloud is off.
+const TEXT_STAYS: &str = "fasteam is looking after the save of a game. Quit again in a moment.";
+const TEXT_SLOW_SAVE: &str = "Quit again to stop. This save then stays on this PC only.";
+const TEXT_NOT_SAVED: &str = "A save is not in the cloud yet.";
 const TEXT_PAYMENT: &str = "A payment page is open. Finish or close it first.";
 const TEXT_NOT_RESPONDING: &str =
     "The Steam core is not responding. Choose Quit again to force it. \
@@ -139,6 +149,8 @@ struct App {
     #[cfg(feature = "attended")]
     web_script: Option<WebScript>,
     watchdog: bool,
+    /// Windows shows a reason if somebody ends the session now.
+    blocks_end: bool,
     quit_wanted: bool,
     /// The clock for the answer to a Quit runs.
     quit_pending: bool,
@@ -201,20 +213,30 @@ pub fn run(
     let own = mock.and_then(|spec| spec.presence);
     shared.load_settings(keeper, own);
     let selftest = mock.is_some_and(|spec| spec.web_selftest);
-    let web = WebLink::new(hwnd, instance.clone(), selftest, environment, data.clone());
+    let web = WebLink::new(
+        hwnd,
+        instance.clone(),
+        selftest,
+        environment.clone(),
+        data.clone(),
+    );
     let folder = pc::update_folder(instance.as_deref());
     let updates = Updates::new(&mode, hwnd, data.clone(), folder, &shared.clock);
     let setup = Setup {
         mode,
         site,
         parked: args.parked,
-        vault: data.map(Vault::new),
+        vault: data.clone().map(Vault::new),
         no_library: args.no_library,
         revoke_only: args.revoke_only,
         content_test: args.content_test,
         no_announce: args.no_announce,
         social_test: args.social_test,
+        data,
+        environment,
     };
+    // A game is asked to end before us, or its save would come too late.
+    unsafe { SetProcessShutdownParameters(0x200, 0) };
     core_thread::start(shared, hwnd, setup)?;
 
     let snapshot = shared.snapshot();
@@ -237,6 +259,7 @@ pub fn run(
         #[cfg(feature = "attended")]
         web_script: None,
         watchdog: false,
+        blocks_end: false,
         quit_wanted: false,
         quit_pending: false,
         quit_unanswered: false,
@@ -369,6 +392,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     if msg == ids.query {
         return query(w);
     }
+    if msg == WM_QUERYENDSESSION {
+        let blocks = SHARED.get().is_some_and(|shared| shared.run().blocks_end);
+        return (!blocks).into();
+    }
     let handled = [
         WM_CLOSE,
         WM_COMMAND,
@@ -454,6 +481,7 @@ fn query(what: WPARAM) -> LRESULT {
             };
             (shared.social(|desk| desk.query()) | web) as u64
         }
+        control::QUERY_PLAY => shared.play.load(SeqCst).into(),
         control::QUERY_SETUP_QUIT => SETUP_QUIT.load(SeqCst).into(),
         _ => 0,
     };
@@ -495,6 +523,10 @@ impl App {
             WM_COMMAND => match w & 0xffff {
                 tray::OPEN => self.show_ui(),
                 tray::RESUME => self.resume(),
+                tray::GAMES => self.show_at(Show::Games),
+                tray::FRIENDS => self.show_at(Show::Friends),
+                tray::DOWNLOADS => self.show_at(Show::Downloads),
+                tray::STORE => self.open_web(Page::Store, 0),
                 _ => {}
             },
             WM_ENDSESSION if w != 0 => self.session_ends(),
@@ -531,6 +563,10 @@ impl App {
                     self.clean_web();
                 }
                 core_thread::OTHER_ACCOUNT => self.clean_web(),
+                core_thread::RUN_CHANGED => self.run_changed(),
+                core_thread::SAVE_IS_SLOW => self.balloon(TEXT_SLOW_SAVE, false),
+                core_thread::SAVE_NOT_SAFE => self.save_not_safe(),
+                core_thread::OPEN_LICENCE => self.open_licence(),
                 core_thread::MAY_UPDATE_ANSWER => self.update_answered(l),
                 core_thread::LOOK_DUE => self.look_due(),
                 core_thread::TIDY_DUE => self.tidy(),
@@ -590,13 +626,17 @@ impl App {
             CoreState::Stopping => {
                 self.key_watch = None;
                 self.stop_updates();
-                if snapshot.games > 0 {
+                let run = self.shared.run();
+                if run.clock != RunClock::NoRun {
+                    self.follow_run_clock(run);
+                } else if snapshot.games > 0 {
                     self.stop_watchdog();
                 } else {
                     // The watchdog takes over from here.
                     self.quit_answered();
                     self.start_watchdog(match self.shared.end() {
                         Some(End::Quit) => QUIT_LIMIT_MS,
+                        _ if self.shared.has_errand() => QUIT_LIMIT_MS,
                         _ => TAKEOVER_LIMIT_MS,
                     });
                 }
@@ -616,8 +656,84 @@ impl App {
             log!(Info, "host.foreign_steam");
             self.shared.send(core_thread::TAKEOVER);
             // The core thread may hang, so do not wait for its answer to start the clock.
-            self.start_watchdog(TAKEOVER_LIMIT_MS);
+            self.start_watchdog(match self.shared.run().clock {
+                RunClock::NoRun => TAKEOVER_LIMIT_MS,
+                _ => RUN_LIMIT_MS,
+            });
         }
+    }
+
+    // --- The run of a game ---
+
+    fn run_changed(&mut self) {
+        let run = self.shared.run();
+        self.show_tip();
+        if run.blocks_end != self.blocks_end {
+            self.blocks_end = run.blocks_end;
+            unsafe { ShutdownBlockReasonDestroy(self.hwnd) };
+        }
+        if run.blocks_end {
+            let text = match run.step {
+                RunStep::Saving if run.stays => "Looking after a save",
+                RunStep::Saving => "Saving to the Steam cloud",
+                _ => "A game is running",
+            };
+            unsafe { ShutdownBlockReasonCreate(self.hwnd, wide(text).as_ptr()) };
+        }
+        if self.snapshot.state == CoreState::Stopping {
+            match run.clock {
+                RunClock::NoRun if self.snapshot.games == 0 && !self.watchdog => {
+                    self.start_watchdog(TAKEOVER_LIMIT_MS);
+                }
+                RunClock::NoRun => {}
+                _ => self.follow_run_clock(run),
+            }
+        }
+    }
+
+    /// Only the core thread knows when the game has ended and how long its save may take.
+    fn follow_run_clock(&mut self, run: RunState) {
+        let limit = match run.clock {
+            RunClock::NoRun | RunClock::Open => return,
+            RunClock::Game => return self.stop_watchdog(),
+            RunClock::At(at) => at.saturating_sub(self.shared.now()),
+        };
+        self.stop_watchdog();
+        self.start_watchdog(limit.clamp(1, RUN_LIMIT_MS.into()) as u32);
+    }
+
+    /// Without a name, whatever the user has chosen for notices.
+    fn save_not_safe(&mut self) {
+        if self.link.is_none() && self.shared.settings().notify != Notify::Off {
+            self.balloon(TEXT_NOT_SAVED, false);
+        }
+    }
+
+    fn play_order(&mut self, order: PlayOrder) {
+        if let PlayOrder::Act {
+            request,
+            app,
+            what: RunAct::InSteam,
+        } = order
+        {
+            // As for a Quit.
+            if self.web.is_payment() {
+                self.shared.answer_play(request, app, PlayWhy::Busy);
+                self.content_changed();
+                return self.send_ui(HostMsg::Denied(Denial::Payment));
+            }
+        }
+        if self.shared.refuse_play_order(order) {
+            self.content_changed();
+        }
+    }
+
+    fn open_licence(&mut self) {
+        let Some(page) = self.shared.take_licence() else {
+            return;
+        };
+        self.web.open_licence(page, self.keep_web());
+        self.web_changed();
     }
 
     fn quit(&mut self) {
@@ -656,7 +772,7 @@ impl App {
             return self.quit_denied(Denial::Payment);
         }
         self.quit_wanted = true;
-        self.shared.send(core_thread::QUIT);
+        self.shared.send(core_thread::QUIT_FOR_SETUP);
         unsafe { SetTimer(self.hwnd, TIMER_QUIT_ANSWER, QUIT_ANSWER_LIMIT_MS, None) };
     }
 
@@ -680,7 +796,7 @@ impl App {
         if self.setup_asks {
             log!(Warn, "host.setup_unanswered");
             // Or a core that comes back to life would still end, long after the setup has given up.
-            self.shared.withdraw(core_thread::QUIT);
+            self.shared.withdraw(core_thread::QUIT_FOR_SETUP);
             return self.deny_setup();
         }
         let pending = self.quit_pending;
@@ -704,6 +820,11 @@ impl App {
         let text = match why {
             Denial::Busy => TEXT_UNINSTALLING,
             Denial::Payment => TEXT_PAYMENT,
+            Denial::Saving => match self.shared.run() {
+                run if run.stops => TEXT_STOPPING,
+                run if run.stays => TEXT_STAYS,
+                _ => TEXT_SAVING,
+            },
             _ => TEXT_GAME_RUNNING,
         };
         self.balloon(text, false);
@@ -741,8 +862,9 @@ impl App {
         let signed_in = self.account.core().is_in();
         let downloads = self.shared.downloads.load(SeqCst);
         let unread = self.shared.social(|desk| desk.has_unread());
+        let run = self.shared.run().step;
         self.tray
-            .update(&self.snapshot, signed_in, downloads, unread);
+            .update(&self.snapshot, signed_in, downloads, unread, run);
     }
 
     fn auth_changed(&mut self) {
@@ -965,6 +1087,7 @@ impl App {
             Target::None => self.show_ui(),
             Target::Chat(friend) => self.show_at(Show::Chat(friend)),
             Target::Friends => self.show_at(Show::Friends),
+            Target::Downloads => self.show_at(Show::Downloads),
         }
     }
 
@@ -1052,6 +1175,7 @@ impl App {
         }
         (self.web_silent, self.web_waiting) = (silent, waiting);
         self.shared.web.store(self.web.is_there(), SeqCst);
+        self.shared.set_licence_open(self.web.licence());
         let (state, why) = self.web.state();
         self.shared.social(|desk| desk.set_web(state, why));
         self.social_changed();
@@ -1378,7 +1502,7 @@ impl App {
             UiMsg::Accept { text } => self.accept(text),
             UiMsg::FindSteam => self.find_steam(),
             UiMsg::Open(link) => self.open_link(link),
-            UiMsg::Play(_) => self.send_ui(HostMsg::Denied(Denial::NotNow)),
+            UiMsg::Play(order) => self.play_order(order),
         }
     }
 

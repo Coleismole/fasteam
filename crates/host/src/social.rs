@@ -748,12 +748,15 @@ pub enum Notice {
     /// How many, and from whom if they are all from one friend.
     Messages(u32, Option<u32>),
     Request,
+    /// The list is done. With the app that came last, and whether one has failed.
+    Downloads(u32, bool),
 }
 
 #[derive(Default)]
 pub struct Notices {
     messages: Option<(u32, Option<u32>)>,
     request: bool,
+    downloads: Option<(u32, bool)>,
     last: Option<Instant>,
     /// Received requests at the last look. `None`: not looked at since the sign-in.
     requests: Option<u32>,
@@ -772,10 +775,15 @@ impl Notices {
         self.requests = Some(count);
     }
 
+    pub fn downloads(&mut self, app: u32, failed: bool) {
+        self.downloads = Some((app, failed));
+    }
+
     /// The user wants none.
     pub fn drop_waiting(&mut self) {
         self.messages = None;
         self.request = false;
+        self.downloads = None;
     }
 
     /// The end of a sign-in.
@@ -792,17 +800,25 @@ impl Notices {
         let notice = match self.messages.take() {
             Some((count, from)) => Notice::Messages(count, from),
             None if take(&mut self.request) => Notice::Request,
-            None => return None,
+            None => {
+                let (app, failed) = self.downloads.take()?;
+                Notice::Downloads(app, failed)
+            }
         };
         self.last = Some(now);
         Some(notice)
     }
 }
 
-/// `name`: only if the user allows it, and if it is about one friend.
+/// `name`: only if the user allows it, and if it is about one friend or game.
 pub fn notice_text(notice: Notice, name: Option<&str>) -> Secret {
     let text = match (notice, name) {
         (Notice::Request, _) => "New friend request".to_owned(),
+        (Notice::Downloads(_, true), _) => "A download needs your attention".to_owned(),
+        (Notice::Downloads(..), Some(name)) if !name.is_empty() => {
+            format!("{name} has been downloaded")
+        }
+        (Notice::Downloads(..), _) => "Downloads have finished".to_owned(),
         (Notice::Messages(_, Some(_)), Some(name)) if !name.is_empty() => {
             format!("New message from {name}")
         }
@@ -819,6 +835,7 @@ pub enum Target {
     None,
     Chat(u32),
     Friends,
+    Downloads,
 }
 
 impl Target {
@@ -826,11 +843,14 @@ impl Target {
     pub fn and(self, notice: Notice) -> Self {
         let new = match notice {
             Notice::Messages(_, Some(friend)) => Target::Chat(friend),
+            Notice::Downloads(..) => Target::Downloads,
             _ => Target::Friends,
         };
         match self {
             Target::None => new,
             old if old == new => new,
+            Target::Downloads => Target::None,
+            _ if new == Target::Downloads => Target::None,
             _ => Target::Friends,
         }
     }
@@ -1404,6 +1424,17 @@ mod tests {
             ),
             (Notice::Messages(4, None), Some("Ann"), "4 new messages"),
             (Notice::Request, Some("Ann"), "New friend request"),
+            (Notice::Downloads(1, false), None, "Downloads have finished"),
+            (
+                Notice::Downloads(1, false),
+                Some("A"),
+                "A has been downloaded",
+            ),
+            (
+                Notice::Downloads(1, true),
+                Some("A"),
+                "A download needs your attention",
+            ),
         ] {
             assert_eq!(notice_text(notice, name).as_bytes(), want.as_bytes());
         }

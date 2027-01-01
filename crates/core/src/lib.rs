@@ -31,6 +31,7 @@ mod real;
 mod signature;
 mod social;
 mod social_wire;
+mod starter;
 mod stock;
 #[cfg(test)]
 mod testing;
@@ -74,6 +75,7 @@ pub use signature::suspect;
 pub use social::{Ask, Push, Reply, Session, Ticket};
 #[cfg(feature = "attended")]
 pub use social::{SocialProbe, SocialTest};
+pub use starter::{is_only_account, Starter};
 pub use stock::ProcessWatch;
 
 /// Opens after R-1 of the live tests. Until then the page of a game says nothing about its cloud and

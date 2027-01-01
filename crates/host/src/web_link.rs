@@ -15,8 +15,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fasteam_ipc::{
-    read_from_web, write_to_web, FromWeb, Page, ReadError, Show, ToWeb, WebState, WebWhy, BUILD_ID,
-    PROTO,
+    read_from_web, write_to_web, FromWeb, LicencePage, Page, ReadError, Show, ToWeb, WebState,
+    WebWhy, BUILD_ID, PROTO,
 };
 use fasteam_log::{log, Code, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, WAIT_OBJECT_0};
@@ -117,6 +117,25 @@ fn repeat_within(limit: Duration, pause: Duration, mut done: impl FnMut() -> boo
     }
 }
 
+/// What the program has to open.
+#[derive(Clone, PartialEq)]
+enum Wanted {
+    Page(Page, u32),
+    Licence(LicencePage),
+}
+
+impl Wanted {
+    fn order(&self) -> ToWeb {
+        match self {
+            Wanted::Page(page, id) => ToWeb::Open {
+                page: *page,
+                id: *id,
+            },
+            Wanted::Licence(page) => ToWeb::Licence(page.clone()),
+        }
+    }
+}
+
 enum Incoming {
     Msg(FromWeb),
     /// The program sent something malformed.
@@ -129,8 +148,10 @@ struct View {
     job: Arc<Job>,
     /// The program has said hello.
     greeted: bool,
-    /// What it has to open then.
-    page: (Page, u32),
+    /// What it has to open then, or has opened last.
+    page: Wanted,
+    /// That is a licence, and the program says that its page is there.
+    licence_open: bool,
     to_web: Option<SyncSender<ToWeb>>,
     from_web: Option<Receiver<Incoming>>,
     threads: Vec<JoinHandle<()>>,
@@ -210,7 +231,7 @@ pub struct WebLink {
     view: Option<View>,
     ending: Option<Ending>,
     /// A click that waits for the end of the last view.
-    next: Option<(Page, u32)>,
+    next: Option<Wanted>,
     state: (WebState, WebWhy),
     /// A folder that should be gone is still there.
     leftover: bool,
@@ -295,29 +316,48 @@ impl WebLink {
         }
     }
 
+    /// The licence that the user can read now.
+    pub fn licence(&self) -> Option<LicencePage> {
+        let view = self.view.as_ref().filter(|view| view.licence_open)?;
+        match &view.page {
+            Wanted::Licence(page) => Some(page.clone()),
+            Wanted::Page(..) => None,
+        }
+    }
+
     /// Whether the program was given this page, or was started for it. A payment page is never
     /// replaced: then the window only comes to the front.
     pub fn open(&mut self, page: Page, id: u32, keep: bool) -> bool {
+        self.open_wanted(Wanted::Page(page, id), keep)
+    }
+
+    /// As `open`. `licence` says when the page is there.
+    pub fn open_licence(&mut self, page: LicencePage, keep: bool) -> bool {
+        self.open_wanted(Wanted::Licence(page), keep)
+    }
+
+    fn open_wanted(&mut self, wanted: Wanted, keep: bool) -> bool {
         if self.is_payment() {
             self.bring_front(keep);
             return false;
         }
         if let Some(view) = &mut self.view {
-            view.page = (page, id);
+            view.page = wanted;
+            view.licence_open = false;
             if !view.greeted {
                 return true;
             }
-            let sent = view.send(ToWeb::Open { page, id });
+            let sent = view.send(view.page.order());
             self.bring_front(keep);
             return sent;
         }
         self.clean(keep);
         if self.ending.is_some() {
-            self.next = Some((page, id));
+            self.next = Some(wanted);
             self.state = (WebState::Starting, WebWhy::None);
             return false;
         }
-        match self.start(page, id, keep) {
+        match self.start(wanted, keep) {
             Ok(view) => {
                 self.view = Some(view);
                 self.state = (WebState::Starting, WebWhy::None);
@@ -344,7 +384,7 @@ impl WebLink {
         }
     }
 
-    fn start(&self, page: Page, id: u32, keep: bool) -> io::Result<View> {
+    fn start(&self, page: Wanted, keep: bool) -> io::Result<View> {
         let job = Arc::new(Job::new()?);
         let (web_stdin, to_web_pipe) = io::pipe()?;
         let (from_web_pipe, web_stdout) = io::pipe()?;
@@ -367,7 +407,8 @@ impl WebLink {
             pid: child.pid,
             job,
             greeted: false,
-            page: (page, id),
+            page,
+            licence_open: false,
             to_web: Some(to_web),
             from_web: Some(from_web),
             threads: Vec::new(),
@@ -409,8 +450,7 @@ impl WebLink {
                 {
                     view.greeted = true;
                     log!(Info, "web.started", ms = ms_since(view.started));
-                    let (page, id) = view.page;
-                    view.send(ToWeb::Open { page, id });
+                    view.send(view.page.order());
                 }
                 Incoming::Msg(FromWeb::State { state, why }) if view.greeted => match state {
                     WebState::Failed => {
@@ -423,6 +463,11 @@ impl WebLink {
                     }
                     state => self.state = (state, WebWhy::None),
                 },
+                // A late word about one that the user does not want any more changes nothing.
+                Incoming::Msg(FromWeb::Licence(app)) if view.greeted => {
+                    let is_it = matches!(&view.page, Wanted::Licence(page) if page.app == app);
+                    view.licence_open |= is_it;
+                }
                 Incoming::Msg(FromWeb::Page(page)) if view.greeted => {
                     if self.shown.is_none_or(|at| at.elapsed() >= SHOW_PAUSE) {
                         self.shown = Some(Instant::now());
@@ -528,8 +573,13 @@ impl WebLink {
         if self.ending.is_some() {
             return None;
         }
-        let (page, id) = self.next.take()?;
-        self.open(page, id, keep).then_some(page)
+        let wanted = self.next.take()?;
+        let page = match &wanted {
+            Wanted::Page(page, _) => Some(*page),
+            Wanted::Licence(_) => None,
+        };
+        let opened = self.open_wanted(wanted, keep);
+        page.filter(|_| opened)
     }
 
     // --- The end of this process ---

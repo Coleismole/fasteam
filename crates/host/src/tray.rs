@@ -3,7 +3,7 @@
 use std::mem::{size_of, zeroed};
 use std::ptr::null;
 
-use fasteam_ipc::{CoreState, ParkReason, Snapshot};
+use fasteam_ipc::{CoreState, ParkReason, RunStep, Snapshot};
 use fasteam_log::log;
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,6 +28,10 @@ pub const WM_TRAY: u32 = WM_APP + 3;
 pub const OPEN: usize = 1;
 pub const RESUME: usize = 2;
 pub const QUIT: usize = 3;
+pub const GAMES: usize = 4;
+pub const FRIENDS: usize = 5;
+pub const DOWNLOADS: usize = 6;
+pub const STORE: usize = 7;
 
 const ICON_ID: u32 = 1;
 /// Number of the icon in `app.rc`.
@@ -60,7 +64,7 @@ impl Tray {
             hwnd,
             icon,
             mock,
-            tip: (tip(snapshot, false, 0), false),
+            tip: (tip(snapshot, false, 0, RunStep::Idle), false),
         };
         tray.add();
         tray
@@ -82,8 +86,18 @@ impl Tray {
     }
 
     /// `downloads` as for `QUERY_DOWNLOADS`.
-    pub fn update(&mut self, snapshot: &Snapshot, signed_in: bool, downloads: u32, unread: bool) {
-        let tip = (tip(snapshot, signed_in, downloads), unread && signed_in);
+    pub fn update(
+        &mut self,
+        snapshot: &Snapshot,
+        signed_in: bool,
+        downloads: u32,
+        unread: bool,
+        run: RunStep,
+    ) {
+        let tip = (
+            tip(snapshot, signed_in, downloads, run),
+            unread && signed_in,
+        );
         if tip == self.tip {
             return;
         }
@@ -171,16 +185,19 @@ fn copy(target: &mut [u16], text: &str) {
 }
 
 /// Never names the account or a game.
-fn tip(snapshot: &Snapshot, signed_in: bool, downloads: u32) -> &'static str {
+fn tip(snapshot: &Snapshot, signed_in: bool, downloads: u32, run: RunStep) -> &'static str {
     match (snapshot.state, snapshot.park) {
         (CoreState::Starting, _) => "Starting",
-        (CoreState::Ready, _) if signed_in => match downloads {
-            0 => "Running, signed in",
-            1 => "Running, signed in, downloads paused",
+        (CoreState::Ready, _) if signed_in => match (run, downloads) {
+            (RunStep::Running, _) => "Running, signed in, a game is running",
+            (RunStep::Saving, _) => "Running, signed in, saving",
+            (_, 0) => "Running, signed in",
+            (_, 1) => "Running, signed in, downloads paused",
             _ => "Running, signed in, downloading",
         },
         (CoreState::Ready, _) => "Running, not signed in",
         (CoreState::Stopping, _) if snapshot.games > 0 => "Waiting for a running game to close",
+        (CoreState::Stopping, _) if run == RunStep::Saving => "Saving, then closing",
         (CoreState::Stopping, _) => "Closing",
         (CoreState::Parked, ParkReason::StockSteam) => "Paused because Steam was opened",
         (CoreState::Parked, ParkReason::NoInstall) => "Steam is not installed",
@@ -197,7 +214,18 @@ fn tip(snapshot: &Snapshot, signed_in: bool, downloads: u32) -> &'static str {
 pub fn show_menu(hwnd: HWND, at: POINT, resume: bool) {
     unsafe {
         let menu = CreatePopupMenu();
-        AppendMenuW(menu, MF_STRING, OPEN, wide("Open").as_ptr());
+        for (id, text) in [
+            (OPEN, "Open"),
+            (GAMES, "Games"),
+            (FRIENDS, "Friends"),
+            (DOWNLOADS, "Downloads"),
+            (STORE, "Store"),
+        ] {
+            AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
+        }
+        if resume {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        }
         if resume {
             AppendMenuW(menu, MF_STRING, RESUME, wide("Resume").as_ptr());
         }
@@ -246,7 +274,9 @@ mod tests {
                 };
                 for signed_in in [false, true] {
                     for downloads in 0..=2 {
-                        assert!(tip(&snapshot, signed_in, downloads).len() <= max);
+                        for run in (0..8).filter_map(RunStep::from_u8) {
+                            assert!(tip(&snapshot, signed_in, downloads, run).len() <= max);
+                        }
                     }
                 }
             }

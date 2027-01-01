@@ -164,6 +164,9 @@ impl PlayCore for SteamCore {
     fn settled(&mut self, app: u32) -> Result<bool, CoreError> {
         play!(self, play, steam => play.settled(steam, app))
     }
+    fn folders_there(&mut self, app: u32) -> Result<bool, CoreError> {
+        play!(self, play, steam => play.folders_there(steam, app))
+    }
     fn clash(&mut self, app: u32) -> Result<Option<(u32, u32)>, CoreError> {
         play!(self, play, steam => play.clash(steam, app))
     }
@@ -195,6 +198,10 @@ impl ExtraCore for SteamCore {
     fn launch_text(&mut self, app: u32) -> LaunchText {
         let extras = self.extras.as_ref();
         extras.map_or(LaunchText::Unknown, |extras| extras.launch_text(app))
+    }
+    fn can_set_launch_text(&self) -> bool {
+        let extras = self.extras.as_ref();
+        extras.is_some_and(Extras::can_set_launch_text)
     }
     fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy> {
         match &self.extras {

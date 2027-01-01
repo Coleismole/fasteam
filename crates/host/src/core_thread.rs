@@ -5,6 +5,7 @@
 use std::ffi::CStr;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -14,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 use fasteam_auth::{MockService, Risk, Session, Vault, VaultError};
 use fasteam_core::{Core, CoreError, CoreEvent, Login, Mode, ProcessWatch, Refusal, Site};
 use fasteam_ipc::{
-    CoreState, Denial, HostMsg, Logon, Note, Notify, ParkReason, Presence, Reach, Secret, Snapshot,
-    Watch, Why,
+    CoreState, Denial, HostMsg, LicencePage, Logon, Note, Notify, ParkReason, PlayMsg, PlayOrder,
+    PlayWhy, Presence, Reach, Secret, Snapshot, Watch, Why,
 };
 use fasteam_log::{log, Code, Count, EResult, Ms, Os};
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
@@ -33,6 +34,7 @@ use crate::desk::{self, Change, Desk};
 use crate::library::{Library, LoadResult, Work};
 use crate::settings::{Keeper, Settings};
 use crate::social::{Notice, Order, Out, SocialDesk};
+use crate::spawn::Environment;
 use crate::update::{Clock, Due};
 
 #[cfg(feature = "attended")]
@@ -40,14 +42,20 @@ use crate::update::{Clock, Due};
 mod content_test;
 #[path = "downloads.rs"]
 mod downloads;
+#[path = "extras.rs"]
+mod extras;
 #[path = "friends.rs"]
 mod friends;
+#[path = "run.rs"]
+mod run;
 #[cfg(feature = "attended")]
 #[path = "social_test.rs"]
 pub mod social_test;
 
 use downloads::Content;
 use friends::Friends;
+use run::Games;
+pub use run::{RunClock, RunState};
 
 /// Commands to this thread, as bits.
 pub const RESUME: u32 = 1;
@@ -68,6 +76,10 @@ const CONTENT: u32 = 512;
 const SOCIAL: u32 = 1024;
 /// Whether an update may close the core now. The answer is `MAY_UPDATE_ANSWER`.
 pub const MAY_UPDATE: u32 = 2048;
+/// The window wants something about starting games, or the page of a licence is open.
+const PLAY: u32 = 4096;
+/// As `QUIT`, but it never costs a save.
+pub const QUIT_FOR_SETUP: u32 = 8192;
 
 /// Posted to the main window. WPARAM is one of the values below.
 pub const WM_CORE: u32 = WM_APP + 1;
@@ -97,6 +109,14 @@ pub const MAY_UPDATE_ANSWER: usize = 12;
 pub const LOOK_DUE: usize = 13;
 /// Something waits until the setup is done.
 pub const TIDY_DUE: usize = 14;
+/// `Shared::run` has changed.
+pub const RUN_CHANGED: usize = 15;
+/// A save takes long, and the user has asked for a Quit: the next one is taken.
+pub const SAVE_IS_SLOW: usize = 16;
+/// There is one more save that is not in the cloud, and no window to say so.
+pub const SAVE_NOT_SAFE: usize = 17;
+/// `take_licence` has something.
+pub const OPEN_LICENCE: usize = 18;
 
 /// 1000 ms gave slightly more than one thread switch per second.
 const IDLE_MS: u32 = 1100;
@@ -136,6 +156,15 @@ pub struct Shared {
     pub wakes: AtomicU32,
     /// The answer to `QUERY_DOWNLOADS`.
     pub downloads: AtomicU32,
+    /// The answer to `QUERY_PLAY`.
+    pub play: AtomicU32,
+    /// The core ends so that stock Steam can start a game.
+    errand: AtomicBool,
+    run: Mutex<RunState>,
+    /// The page that `fs-main` has to open, and the one that is open.
+    licence: Mutex<Option<LicencePage>>,
+    licence_open: Mutex<Option<LicencePage>>,
+    begun: Instant,
     commands: AtomicU32,
     wake: OwnedHandle,
     /// Manual reset: set once `fs-core` is done with the core.
@@ -166,6 +195,12 @@ impl Shared {
         Ok(Self {
             wakes: AtomicU32::new(0),
             downloads: AtomicU32::new(0),
+            play: AtomicU32::new(0),
+            errand: AtomicBool::new(false),
+            run: Mutex::new(RunState::NONE),
+            licence: Mutex::new(None),
+            licence_open: Mutex::new(None),
+            begun: Instant::now(),
             commands: AtomicU32::new(0),
             wake: event(false)?,
             finished: event(true)?,
@@ -326,6 +361,76 @@ impl Shared {
         lock(&self.desk).fetch(window)
     }
 
+    // --- Games ---
+
+    /// Milliseconds since the start of this process.
+    pub fn now(&self) -> u64 {
+        self.begun.elapsed().as_millis() as u64
+    }
+
+    pub fn run(&self) -> RunState {
+        *lock(&self.run)
+    }
+
+    /// If nobody will look at it, the window has its answer then. True in that case.
+    pub fn refuse_play_order(&self, order: PlayOrder) -> bool {
+        let id = match &order {
+            PlayOrder::Start { request, app, .. }
+            | PlayOrder::Act { request, app, .. }
+            | PlayOrder::SetText { request, app, .. }
+            | PlayOrder::Accept { request, app, .. } => Some((*request, *app)),
+            PlayOrder::ReadLicence { .. } | PlayOrder::See { .. } => None,
+        };
+        let put = lock(&self.desk).put_order(order);
+        match put {
+            Ok(()) => self.send(PLAY),
+            Err(why) => {
+                if let Some((request, app)) = id {
+                    self.answer_play(request, app, why);
+                }
+            }
+        }
+        put.is_err()
+    }
+
+    pub fn answer_play(&self, request: u32, app: u32, why: PlayWhy) {
+        self.post(HostMsg::Play(PlayMsg::Answer {
+            request,
+            app,
+            why,
+            code: 0,
+        }));
+    }
+
+    fn want_licence(&self, page: LicencePage) {
+        *lock(&self.licence) = Some(page);
+    }
+
+    pub fn take_licence(&self) -> Option<LicencePage> {
+        lock(&self.licence).take()
+    }
+
+    /// The page of a licence that the web window shows.
+    pub fn set_licence_open(&self, page: Option<LicencePage>) {
+        let old = std::mem::replace(&mut *lock(&self.licence_open), page.clone());
+        if old != page {
+            self.send(PLAY);
+        }
+    }
+
+    fn licence_open(&self) -> Option<LicencePage> {
+        lock(&self.licence_open).clone()
+    }
+
+    fn set_errand(&self) {
+        self.errand.store(true, SeqCst);
+    }
+
+    /// Whether the core ends as for a Quit, although this process goes on parked.
+    pub fn has_errand(&self) -> bool {
+        self.errand.load(SeqCst)
+    }
+
     // --- Friends ---
 
     pub fn order(&self, order: Order) {
@@ -420,6 +525,10 @@ pub struct Setup {
     pub no_announce: bool,
     /// Always `None` without the feature `attended`.
     pub social_test: Option<SocialTest>,
+    /// The folder of our data.
+    pub data: Option<PathBuf>,
+    /// From before the core was loaded, for the programs that are not ours.
+    pub environment: Environment,
 }
 
 /// Starts the thread.
@@ -434,6 +543,8 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
         content_test,
         no_announce,
         social_test,
+        data,
+        environment,
     } = setup;
     #[cfg(not(feature = "attended"))]
     let _ = social_test;
@@ -444,10 +555,11 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
     thread::Builder::new()
         .name("fs-core".to_owned())
         .spawn(move || {
+            let idle_ms = idle_ms(&mode);
             let mut thread = CoreThread {
                 shared,
                 hwnd,
-                idle_ms: idle_ms(&mode),
+                idle_ms,
                 bits: 0,
                 vault,
                 risk: None,
@@ -458,13 +570,16 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 brake: Brake::new(Reach::None),
                 content: Content::new(&mode, content_test),
                 friends: Friends::new(shared.settings().own, no_announce),
+                games: Games::new(&mode, data, Some(environment)),
+                site: Err(CoreError::NoInstall),
+                mode,
                 #[cfg(feature = "attended")]
                 social_gates: social_test,
                 #[cfg(feature = "attended")]
                 social_script: social_test.and_then(|test| social_test::Script::new(test, &mode)),
                 revoke_only,
             };
-            thread.run(&mode, site, parked.is_some());
+            thread.run(site, parked.is_some());
             unsafe { SetEvent(shared.finished_event()) };
             thread.post(FINISHED);
         })?;
@@ -665,6 +780,9 @@ struct CoreThread {
     brake: Brake,
     content: Content,
     friends: Friends,
+    games: Games,
+    site: SiteResult,
+    mode: Mode,
     #[cfg(feature = "attended")]
     social_gates: Option<SocialTest>,
     #[cfg(feature = "attended")]
@@ -674,8 +792,9 @@ struct CoreThread {
 
 impl CoreThread {
     /// Returns when the process should end.
-    fn run(&mut self, mode: &Mode, mut site: SiteResult, start_parked: bool) {
-        if let Ok(site) = &site {
+    fn run(&mut self, site: SiteResult, start_parked: bool) {
+        self.site = site;
+        if let Ok(site) = &self.site {
             if site.repair_stale() {
                 log!(Info, "core.repaired");
             }
@@ -683,9 +802,9 @@ impl CoreThread {
         let mut open_now = !start_parked;
         loop {
             if open_now {
-                match open(&site, mode) {
+                match open(&self.site, &self.mode) {
                     Ok((core, watch)) => {
-                        self.store_mock_session(mode);
+                        self.store_mock_session();
                         self.live(core, watch);
                         #[cfg(feature = "attended")]
                         if let Some(script) = &mut self.content.script {
@@ -696,6 +815,9 @@ impl CoreThread {
                         self.last_sign_out();
                         self.clear_risk();
                         self.forget_again();
+                        if let Some(end) = self.do_errand() {
+                            *lock(&self.shared.end) = Some(end);
+                        }
                         return;
                     }
                     Err((error, true)) => {
@@ -714,14 +836,21 @@ impl CoreThread {
                     self.begin_stop(End::Quit);
                     return;
                 }
+                if self.take(QUIT_FOR_SETUP) {
+                    self.begin_stop(End::Quit);
+                    return;
+                }
                 // Nothing is loaded, so there is nothing to hand over.
                 self.take(TAKEOVER);
+                if let Some(End::Park(park, detail)) = self.parked_round() {
+                    self.update(|s| *s = parked_snapshot(park, detail));
+                }
                 if self.take(RESUME) {
                     break;
                 }
             }
             if let Some(next) = lock(&self.shared.site).take() {
-                site = next;
+                self.site = next;
             }
             open_now = true;
         }
@@ -737,6 +866,9 @@ impl CoreThread {
         crate::probe::modules(core.as_ref());
         #[cfg(feature = "attended")]
         social_test::open_gates(core.as_mut(), self.social_gates);
+        if let Some(extras) = core.extras() {
+            extras.licence_pages(fasteam_net::LICENCES);
+        }
         self.begin_content(core.as_mut());
         let mut connect_until = Some(Instant::now() + CONNECT_LIMIT);
         loop {
@@ -746,10 +878,12 @@ impl CoreThread {
             if self.take(FORCE_QUIT) {
                 return self.quit(core, Limits::FORCED, &mut watch);
             }
-            if self.take(QUIT) {
+            let setup = self.take(QUIT_FOR_SETUP);
+            let user = self.take(QUIT);
+            if user || setup {
                 // Closing the core under a game hangs that game, and one that is half deleted is worse
                 // than waiting.
-                match self.denial(core.as_mut()) {
+                match self.denial(core.as_mut(), !user) {
                     None => return self.quit(core, Limits::QUIT, &mut watch),
                     Some(why) => self.post_with(DENIED, why),
                 }
@@ -766,6 +900,7 @@ impl CoreThread {
             let asked = self.take(TAKEOVER);
             if asked || watch.poll() {
                 log!(Info, "core.takeover", by_registry = asked);
+                self.run_is_taken_over(core.as_mut());
                 return self.hand_over(core, End::Park(ParkReason::StockSteam, 0));
             }
             let result = self.step(core.as_mut()).and_then(|seen| {
@@ -785,9 +920,14 @@ impl CoreThread {
                     park = Code(error.park().code()),
                     detail = Count(error.detail().into())
                 );
+                self.end_run();
                 return self.hand_over(core, End::Park(error.park(), error.detail()));
             }
             self.read_library(core.as_mut());
+            self.work_on_games(core.as_mut());
+            if self.games.errand.is_some() {
+                return self.leave_for_steam(core, &mut watch);
+            }
             self.work_on_content(core.as_mut());
             self.work_on_social(core.as_mut());
             #[cfg(feature = "attended")]
@@ -805,12 +945,13 @@ impl CoreThread {
         };
         if self.library.reading() {
             READING_MS
-        } else if self.has_clicks() || self.social_ms() == 0 {
+        } else if self.has_clicks() || self.has_orders() || self.social_ms() == 0 {
             0
         } else if connecting || signing || self.brake.on_trial() {
             FAST_MS
         } else {
-            self.idle_ms.min(self.content_ms()).min(self.social_ms())
+            let ms = self.idle_ms.min(self.content_ms());
+            ms.min(self.social_ms()).min(self.run_ms())
         }
     }
 
@@ -914,6 +1055,10 @@ impl CoreThread {
             self.content.block();
         }
         self.begin_social(core, risk == Some(Risk::Social));
+        if risk == Some(Risk::Play) {
+            log!(Warn, "play.blocked");
+            self.games.block();
+        }
         log!(Info, "dl.reach", reach = Code(reach.code()));
         self.brake = Brake::new(reach);
         self.content.set_reach(reach);
@@ -980,6 +1125,7 @@ impl CoreThread {
             return Ok(());
         }
         self.friends.own.reset();
+        self.forget_run();
         let reset = self.shared.reset_settings(|s| {
             s.own = Presence::Unset;
             s.keep_web = false;
@@ -1084,7 +1230,10 @@ impl CoreThread {
             return;
         }
         // Other marks belong to other calls: the same step may have sent the first `hold`.
-        if !matches!(self.risk, Some((Risk::Content | Risk::Social, _))) {
+        if !matches!(
+            self.risk,
+            Some((Risk::Content | Risk::Social | Risk::Play, _))
+        ) {
             self.clear_risk();
         }
         let verdict = verdict(result, retrying);
@@ -1134,10 +1283,11 @@ impl CoreThread {
         if !self.shared.auth().may_sign_out() {
             return;
         }
-        if let Some(why) = self.denial(core) {
+        if let Some(why) = self.denial(core, false) {
             self.post_with(SIGN_OUT_DENIED, why);
             return;
         }
+        self.forget_run();
         self.set_auth(CoreAuth::Leaving);
         self.take(LOG_ON | USE_SAVED);
         drop(self.shared.take_session());
@@ -1250,8 +1400,8 @@ impl CoreThread {
         }
     }
 
-    fn store_mock_session(&self, mode: &Mode) {
-        let (Mode::Mock(spec), Some(vault)) = (mode, &self.vault) else {
+    fn store_mock_session(&self) {
+        let (Mode::Mock(spec), Some(vault)) = (&self.mode, &self.vault) else {
             return;
         };
         if spec.signed_in && matches!(vault.load(), Ok(None)) {
@@ -1342,9 +1492,26 @@ impl CoreThread {
 
     // --- End ---
 
-    fn quit(&mut self, mut core: Box<dyn Core>, limits: Limits, watch: &mut ProcessWatch) {
+    fn quit(&mut self, core: Box<dyn Core>, limits: Limits, watch: &mut ProcessWatch) {
+        self.end_core(core, End::Quit, limits, watch);
+    }
+
+    fn end_core(
+        &mut self,
+        mut core: Box<dyn Core>,
+        end: End,
+        limits: Limits,
+        watch: &mut ProcessWatch,
+    ) {
         let since = Instant::now();
-        self.begin_stop(End::Quit);
+        if limits == Limits::FORCED {
+            // The Windows session ends. The save of a game that has just ended goes first.
+            let now = self.shared.now();
+            self.games.machine.end_session(now);
+            self.wait_for_run(core.as_mut());
+        }
+        self.end_run();
+        self.begin_stop(end);
         self.last_sign_out();
         self.drop_content();
         self.stop_and_wait(core.as_mut(), limits, Some(watch));
@@ -1368,6 +1535,9 @@ impl CoreThread {
         self.drop_content();
         self.stop_and_wait(core.as_mut(), Limits::TAKEOVER, None);
         self.end_social(core.as_mut(), false);
+        // Without a connection no save could go up.
+        self.wait_for_run(core.as_mut());
+        self.end_run();
         self.log_off(core.as_mut(), Limits::TAKEOVER, None);
         // An error counts as no games here, because two live cores are worse.
         while let Ok(games @ 1..) = core.games_running() {
@@ -1376,7 +1546,7 @@ impl CoreThread {
             if self.take(FORCE_QUIT) {
                 break;
             }
-            if self.take(QUIT) {
+            if self.take(QUIT | QUIT_FOR_SETUP) {
                 self.post_with(DENIED, Denial::GamesRunning);
             }
             if self.step(core.as_mut()).is_err() {
@@ -1393,6 +1563,7 @@ impl CoreThread {
     fn last_sign_out(&mut self) {
         if self.take(SIGN_OUT) {
             drop(self.shared.take_session());
+            self.forget_run();
             self.forget_choices();
             let forgotten = self.forget();
             self.set_auth(match forgotten {
@@ -1498,6 +1669,7 @@ impl CoreThread {
             seen.fell_out = logon == Logon::Out && self.logon() != Logon::Out;
             self.update(|s| s.logon = logon);
         }
+        self.follow_run(core);
         let counts = self.shared.settings().notify != Notify::Off;
         self.friends.stepped(&seen, counts);
         self.see_apps(&seen.apps);
@@ -1560,7 +1732,6 @@ mod tests {
     use super::*;
     use fasteam_core::{Answer, AppRead, Ask, CloseReport, Facts, Order, Push, Reply, Ticket};
     use fasteam_ipc::{FriendRow, Mood, Relation, Row, Shown, SocialReach, Trust};
-    use std::path::PathBuf;
 
     #[test]
     fn the_later_library_command_counts() {
@@ -1809,6 +1980,9 @@ mod tests {
                 brake: Brake::new(Reach::None),
                 content: Content::new(&Mode::Real, None),
                 friends: Friends::new(Presence::Unset, false),
+                games: Games::new(&Mode::Real, Some(folder.clone()), None),
+                site: Err(CoreError::NoInstall),
+                mode: Mode::Real,
                 #[cfg(feature = "attended")]
                 social_gates: None,
                 #[cfg(feature = "attended")]
@@ -1828,6 +2002,7 @@ mod tests {
             let seen = self.thread.step(&mut self.core).unwrap();
             self.thread.sign_in(&mut self.core, &seen).unwrap();
             self.thread.read_library(&mut self.core);
+            self.thread.work_on_games(&mut self.core);
             self.thread.work_on_content(&mut self.core);
             self.thread.work_on_social(&mut self.core);
             std::mem::take(&mut self.core.calls)

@@ -146,6 +146,11 @@ impl Content {
         self.off = true;
     }
 
+    /// What the window knows about this app is old.
+    pub(super) fn app_changed(&mut self, app: u32) {
+        self.view.app_due |= self.view.app() == Some(app);
+    }
+
     fn picture(&self, held: bool, rate: u32) -> Downloads {
         Downloads {
             reach: self.reach,
@@ -246,7 +251,7 @@ impl CoreThread {
         lock(&self.shared.desk).has_changes() && self.may_answer()
     }
 
-    fn may_answer(&self) -> bool {
+    pub(super) fn may_answer(&self) -> bool {
         !self.is_online() || self.is_free()
     }
 
@@ -257,14 +262,21 @@ impl CoreThread {
     /// An order has a mark of its own in the vault, and there is room for one. The one for friends
     /// gives way: it comes back with the next of those calls.
     pub(super) fn is_free(&self) -> bool {
-        let free = matches!(self.risk, None | Some((Risk::Content | Risk::Social, _)));
+        let free = matches!(
+            self.risk,
+            None | Some((Risk::Content | Risk::Social | Risk::Play, _))
+        );
         !self.brake.on_trial() && free
     }
 
-    /// Why neither a Quit nor a sign-out is possible now.
-    pub(super) fn denial(&self, core: &mut dyn Core) -> Option<Denial> {
+    /// Why neither a Quit nor a sign-out is possible now. A start that is under way is cancelled.
+    /// `setup`: the setup asks, not the user.
+    pub(super) fn denial(&mut self, core: &mut dyn Core, setup: bool) -> Option<Denial> {
         if self.content.queue.uninstalling() {
             return Some(Denial::Busy);
+        }
+        if let Some(why) = self.run_denies(setup) {
+            return Some(why);
         }
         (!no_games(core)).then_some(Denial::GamesRunning)
     }
@@ -272,16 +284,16 @@ impl CoreThread {
     /// Why an update of fasteam must not begin now, `None` if it may. The setup would only hear a no
     /// later, or interrupt something.
     pub(super) fn update_hurdle(&self, core: &mut dyn Core) -> UpdateWhy {
-        // Phase 5: also `GameRuns` while bit 0 or 1 of its `QUERY_PLAY` is set (a run is open, or a
-        // save is on its way). `denial` has to say no then, too.
         let running = self.content.queue.running();
-        if matches!(running, Some((_, Act::Uninstall | Act::Verify))) {
+        if matches!(running, Some((_, Act::Uninstall | Act::Verify)))
+            || self.content.queue.uninstalling()
+        {
             return UpdateWhy::Busy;
         }
-        match self.denial(core) {
-            None => UpdateWhy::None,
-            Some(Denial::GamesRunning) => UpdateWhy::GameRuns,
-            Some(_) => UpdateWhy::Busy,
+        // Not `denial`: that would cancel a start.
+        match self.run_blocks_update() || !no_games(core) {
+            true => UpdateWhy::GameRuns,
+            false => UpdateWhy::None,
         }
     }
 
@@ -316,6 +328,7 @@ impl CoreThread {
             self.content.rows.retain(|(old, _)| *old != app);
             self.content.rows.push((app, state));
             self.content.view.app_due |= self.content.view.app() == Some(app);
+            self.games.page.is_due |= self.content.view.app() == Some(app);
         }
         // The list that the window gets next may be older than this.
         let recent = |at: Instant| now < at + LIBRARY_ON_ITS_WAY;
@@ -475,11 +488,13 @@ impl CoreThread {
         self.content.was_online = online;
     }
 
-    fn hear(&mut self) {
+    pub(super) fn hear(&mut self) {
         let news = lock(&self.shared.desk).news();
         if news.opened || news.closed {
             self.content.view = View::new(news.opened);
             self.content.answers.clear();
+            self.games.page.show(None);
+            self.games.is_due = news.opened;
         }
         if let Some(watch) = news.watch {
             let view = &mut self.content.view;
@@ -489,6 +504,7 @@ impl CoreThread {
             view.app_due = view.app().is_some();
             view.app_at = None;
             view.app_may_change = false;
+            self.games.page.show(view.app());
         }
     }
 
@@ -577,6 +593,9 @@ impl CoreThread {
         if let Some(why) = self.content.queue.refuses(act, app) {
             return no(why);
         }
+        if self.run_blocks(act, app) {
+            return no(Why::Saving);
+        }
         let facts = core.facts(app)?;
         if let Some(why) = why_not(act, &facts) {
             return no(why);
@@ -626,7 +645,7 @@ impl CoreThread {
         if self.content.queue.asks_for_games() && asked.is_none_or(|at| at + SECOND <= now) {
             self.content.asked_for_games = Some(now);
             // Unknown counts as a running game.
-            let runs = core.games_running() != Ok(0);
+            let runs = self.games.machine.holds_downloads() || core.games_running() != Ok(0);
             if self.content.queue.set_game(runs) {
                 self.hold(core);
             }
@@ -699,6 +718,13 @@ impl CoreThread {
                 why = Code(why.code()),
                 code = EResult(code.into())
             );
+            let last = self.content.queue.last().map(|(app, _)| app);
+            let done = self.content.queue.current().is_none();
+            if let (Some(app), true, Act::Install | Act::Update) = (last, done, act) {
+                if !self.shared.window_in_front() {
+                    self.friends.notices.downloads(app, why != Why::None);
+                }
+            }
         }
         let view = &mut self.content.view;
         view.folders_due |= view.watch != Watch::Nothing;
@@ -712,6 +738,8 @@ impl CoreThread {
         };
         let (app, act, order) = (job.app, job.act, job.order(state));
         let changed = match order {
+            // It was accepted before the run or its save had begun.
+            _ if self.run_blocks(act, app) => Some(Why::Saving),
             Order::Install { folder, .. } => {
                 let mut folders = Vec::new();
                 core.folders(&mut folders)?;
@@ -999,7 +1027,7 @@ mod tests {
         }
 
         fn denial(&mut self) -> Option<Denial> {
-            self.rig.thread.denial(&mut self.rig.core)
+            self.rig.thread.denial(&mut self.rig.core, false)
         }
 
         fn orders(&mut self) -> usize {
@@ -1075,7 +1103,7 @@ mod tests {
         assert_eq!(test.ask(Act::Uninstall, APP, 0), Why::None);
         assert_eq!(test.orders(), 1);
         assert_eq!(
-            test.rig.thread.denial(&mut test.rig.core),
+            test.rig.thread.denial(&mut test.rig.core, false),
             Some(Denial::Busy)
         );
         assert_eq!(test.ask(Act::Update, APP + 1, 0), Why::Busy);

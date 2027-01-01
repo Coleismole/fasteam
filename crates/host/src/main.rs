@@ -7,16 +7,14 @@ mod args;
 mod content;
 mod core_thread;
 mod desk;
+mod hand_over;
 mod journal;
 mod library;
 mod pc;
-// These two are not joined to the core thread yet: that waits for the merge of Phase 4.
-#[allow(dead_code)]
 mod play;
 #[cfg(feature = "attended")]
 mod probe;
 mod queue;
-#[allow(dead_code)]
 mod run_note;
 mod settings;
 mod sign_in;

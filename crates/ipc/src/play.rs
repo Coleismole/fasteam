@@ -303,7 +303,7 @@ pub enum PlayOrder {
 }
 
 /// Host to web program: open the page of this licence.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LicencePage {
     pub app: u32,
     pub id: String,

@@ -5,10 +5,12 @@
 use std::collections::VecDeque;
 use std::mem::take;
 
-use fasteam_ipc::{Act, HostMsg, Watch, Why};
+use fasteam_ipc::{Act, HostMsg, PlayMsg, PlayOrder, PlayWhy, RunAct, Watch, Why, PART_FIRST};
 
 /// More clicks than this are not kept.
 pub const MAX_CHANGES: usize = 16;
+/// The same for clicks about starting games and the page of a game.
+const MAX_ORDERS: usize = 4;
 
 /// A click. No `Debug`.
 #[derive(Clone, Copy)]
@@ -40,6 +42,7 @@ pub struct Desk {
     working: bool,
     news: News,
     changes: VecDeque<Change>,
+    orders: VecDeque<PlayOrder>,
     out: Vec<HostMsg>,
     /// An item in the queue to the window will fetch `out` when its turn comes. Until then newer
     /// messages replace older ones, so a slow window never looks like one that hangs.
@@ -67,6 +70,7 @@ impl Desk {
     /// True if there was a window.
     pub fn close(&mut self) -> bool {
         self.changes.clear();
+        self.orders.clear();
         self.out.clear();
         self.announced = false;
         let was_open = take(&mut self.open);
@@ -88,6 +92,19 @@ impl Desk {
             return Err(Why::QueueFull);
         }
         self.changes.push_back(change);
+        Ok(())
+    }
+
+    /// `Err` is the answer. Stock Steam can also be started while there is no core.
+    pub fn put_order(&mut self, order: PlayOrder) -> Result<(), PlayWhy> {
+        let in_steam = matches!(order, PlayOrder::Act { what, .. } if what == RunAct::InSteam);
+        if !self.open || !self.working && !in_steam {
+            return Err(PlayWhy::SignedOut);
+        }
+        if self.orders.len() >= MAX_ORDERS {
+            return Err(PlayWhy::Busy);
+        }
+        self.orders.push_back(order);
         Ok(())
     }
 
@@ -136,6 +153,30 @@ impl Desk {
         self.changes.pop_front().map(|change| (self.window, change))
     }
 
+    pub fn has_orders(&self) -> bool {
+        !self.orders.is_empty()
+    }
+
+    /// As `next_change`.
+    pub fn next_order(&mut self) -> Option<(u32, PlayOrder)> {
+        self.orders.pop_front().map(|order| (self.window, order))
+    }
+
+    /// How the run and the saves are now. Times of a conflict belong to the message before them, so
+    /// all of it takes the place of all of the last one.
+    pub fn post_run(&mut self, run: Vec<PlayMsg>) {
+        let of_run = |msg: &HostMsg| {
+            matches!(
+                msg,
+                HostMsg::Play(PlayMsg::Run { .. } | PlayMsg::Unsaved(_) | PlayMsg::Clash { .. })
+            )
+        };
+        self.out.retain(|msg| !of_run(msg));
+        if self.open {
+            self.out.extend(run.into_iter().map(HostMsg::Play));
+        }
+    }
+
     /// All clicks get this answer. True if there were any.
     pub fn refuse_all(&mut self, why: Why) -> bool {
         let changes = take(&mut self.changes);
@@ -156,6 +197,7 @@ impl Desk {
         if !self.open {
             return;
         }
+        self.out.retain(|old| !begins_again(&msg, old));
         match self.out.iter_mut().find(|old| replaces(&msg, old)) {
             Some(old) => *old = msg,
             None => self.out.push(msg),
@@ -181,6 +223,25 @@ fn replaces(new: &HostMsg, old: &HostMsg) -> bool {
         | (HostMsg::Update(_), HostMsg::Update(_))
         | (HostMsg::Pc(_), HostMsg::Pc(_)) => true,
         (HostMsg::RowState { id: new, .. }, HostMsg::RowState { id: old, .. }) => new == old,
+        (HostMsg::Play(new), HostMsg::Play(old)) => matches!(
+            (new, old),
+            (PlayMsg::Play { .. }, PlayMsg::Play { .. })
+                | (PlayMsg::LaunchText { .. }, PlayMsg::LaunchText { .. })
+                | (PlayMsg::Licences { .. }, PlayMsg::Licences { .. })
+        ),
+        _ => false,
+    }
+}
+
+/// The first part of a list makes all parts of the last one useless.
+fn begins_again(new: &HostMsg, old: &HostMsg) -> bool {
+    let (HostMsg::Play(new), HostMsg::Play(old)) = (new, old) else {
+        return false;
+    };
+    match (new, old) {
+        (PlayMsg::Goals { flags, .. }, PlayMsg::Goals { .. })
+        | (PlayMsg::Extras { flags, .. }, PlayMsg::Extras { .. })
+        | (PlayMsg::Groups { flags, .. }, PlayMsg::Groups { .. }) => flags & PART_FIRST != 0,
         _ => false,
     }
 }

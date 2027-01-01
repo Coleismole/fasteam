@@ -59,6 +59,8 @@ pub trait ExtraCore {
         version: i32,
     ) -> Result<Result<(), PlayWhy>, CoreError>;
     fn launch_text(&mut self, app: u32) -> LaunchText;
+    /// False as long as the gate for it is shut.
+    fn can_set_launch_text(&self) -> bool;
     /// Changes what stock Steam uses, too. Only after the click of the user. `run_open`: a run of a
     /// game is not yet over. Takes any app: the caller checks that it is the one on the open page.
     fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy>;
@@ -156,6 +158,10 @@ impl Extras {
 
     pub fn launch_text(&self, app: u32) -> LaunchText {
         self.config.text(app)
+    }
+
+    pub fn can_set_launch_text(&self) -> bool {
+        self.config.can_set_text()
     }
 
     /// Changes what stock Steam uses, too. Only after the click of the user.

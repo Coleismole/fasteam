@@ -589,6 +589,10 @@ impl MockCore {
             .unwrap_or(self.spec.games)
     }
 
+    fn stock_runs(&self) -> bool {
+        self.site.stock.running().unwrap_or(false)
+    }
+
     fn now(&self) -> Now {
         Now {
             reach: self.content.reach(),
@@ -636,6 +640,12 @@ impl MockCore {
             Session::In { kick: Some(at) } if now >= at => {
                 self.session = Session::Out;
                 on(CoreEvent::Disconnected(self.spec.kick));
+                Logon::Out
+            }
+            Session::In { .. } if self.spec.play.kicked && self.stock_runs() => {
+                self.session = Session::Out;
+                // LogonSessionReplaced
+                on(CoreEvent::Disconnected(34));
                 Logon::Out
             }
             Session::In { .. } => Logon::In,
@@ -949,6 +959,9 @@ impl ExtraCore for MockCore {
     }
     fn launch_text(&mut self, app: u32) -> LaunchText {
         self.pages().launch_text(app)
+    }
+    fn can_set_launch_text(&self) -> bool {
+        true
     }
     fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy> {
         self.pages().set_launch_text(app, text, run_open)

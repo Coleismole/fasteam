@@ -1315,6 +1315,10 @@ impl PlayCore for MockPlay {
         let (play, steam) = parts!(self);
         play.settled(steam, app)
     }
+    fn folders_there(&mut self, app: u32) -> Result<bool, CoreError> {
+        let (play, steam) = parts!(self);
+        play.folders_there(steam, app)
+    }
     fn clash(&mut self, app: u32) -> Result<Option<(u32, u32)>, CoreError> {
         let (play, steam) = parts!(self);
         play.clash(steam, app)

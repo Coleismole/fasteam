@@ -155,6 +155,9 @@ impl ExtraCore for Pages<'_> {
         self.extra.config.text(app)
     }
 
+    fn can_set_launch_text(&self) -> bool {
+        self.extra.config.can_set_text()
+    }
     fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy> {
         self.extra.config.set_text(app, text, self.known, run_open)
     }

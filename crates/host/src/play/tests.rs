@@ -1275,13 +1275,11 @@ fn a_takeover_in_each_step() {
         desk.is_clean();
     }
 
-    // Once stock Steam has gone, a new core can start games again.
+    // This process starts nothing any more.
     let mut desk = Desk::new(6, "");
     desk.machine.take_over(0);
     desk.machine.core_ends(&mut desk.paper);
     assert_eq!(desk.start(), PlayWhy::Busy);
-    desk.machine.take_back();
-    assert_eq!(desk.play(), ENDED);
 }
 
 #[test]
@@ -1441,14 +1439,14 @@ fn notices_that_we_cannot_read() {
 #[test]
 fn stop_asks_once_and_only_for_our_game() {
     let mut desk = Desk::new(6, "play_ms=600000");
-    assert!(!desk.machine.stop(0, &mut desk.core));
+    let app = desk.app;
+    assert!(!desk.machine.stop(app, &mut desk.core));
     desk.start();
     desk.until(RunStep::Running);
     desk.tick();
-    let now = desk.now;
-    assert!(desk.machine.stop(now, &mut desk.core));
-    assert!(!desk.machine.stop(now, &mut desk.core));
-    assert!(!desk.machine.is_stuck(now + 29_999) && desk.machine.is_stuck(now + 30_000));
+    assert!(!desk.machine.stop(app + 1, &mut desk.core));
+    assert!(desk.machine.can_stop(app) && desk.machine.stop(app, &mut desk.core));
+    assert!(!desk.machine.can_stop(app) && !desk.machine.stop(app, &mut desk.core));
     assert_eq!(desk.end(), ENDED);
     assert!(desk.now < 60_000);
     desk.is_clean();
@@ -1622,7 +1620,7 @@ fn one_life(seed: u64) -> (usize, usize) {
                     .done_in_steam(app, &mut desk.core, &mut desk.paper);
             }
             18 => {
-                desk.machine.stop(desk.now, &mut desk.core);
+                desk.machine.stop(desk.app, &mut desk.core);
             }
             19 if dice.roll(6) == 0 => desk.core.break_cloud(),
             20 if dice.roll(4) == 0 => {

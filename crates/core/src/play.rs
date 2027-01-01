@@ -543,6 +543,9 @@ pub trait PlayCore {
     fn cloud_kind(&mut self, app: u32) -> Result<Option<CloudKind>, CoreError>;
     /// Is the save of a game safe after it was started in Steam?
     fn settled(&mut self, app: u32) -> Result<bool, CoreError>;
+    /// Are the folders of this game back, after a `Folder`? Stock Steam would delete in the cloud
+    /// what it does not find.
+    fn folders_there(&mut self, app: u32) -> Result<bool, CoreError>;
     /// When the save here and the one in the cloud were made, after a conflict.
     fn clash(&mut self, app: u32) -> Result<Option<(u32, u32)>, CoreError>;
 }
@@ -1150,14 +1153,7 @@ impl Play {
             cloud::state::BOTH | cloud::state::CONFLICT => return no(PlayWhy::Conflict),
             _ => return no(PlayWhy::CloudFailed),
         }
-        let there = match self.places.get(&app) {
-            Some(places) => places.complete(steam.disk),
-            None => self
-                .places_of(steam, app, &sources)?
-                .is_some_and(|places| places.all_hold_files()),
-        };
-        let state = steam.known.install_state(app)?;
-        if !there || !state.is_some_and(|state| state & STATE_INSTALLED != 0) {
+        if !self.are_there(steam, app, &sources)? {
             return no(PlayWhy::Folder);
         }
         Ok(if steam.valve.sync(app, Order::Again) {
@@ -1165,6 +1161,27 @@ impl Play {
         } else {
             Again::No(PlayWhy::CloudFailed)
         })
+    }
+
+    /// Are the install folder and all folders with saves of this game where they belong?
+    fn are_there(&self, steam: Steam, app: u32, sources: &Sources) -> Result<bool, CoreError> {
+        let there = match self.places.get(&app) {
+            Some(places) => places.complete(steam.disk),
+            None => self
+                .places_of(steam, app, sources)?
+                .is_some_and(|places| places.all_hold_files()),
+        };
+        let state = steam.known.install_state(app)?;
+        Ok(there && state.is_some_and(|state| state & STATE_INSTALLED != 0))
+    }
+
+    pub fn folders_there(&mut self, steam: Steam, app: u32) -> Result<bool, CoreError> {
+        if !self.gates.read || app == 0 {
+            return Ok(false);
+        }
+        let sources = self.sources(steam, app);
+        let there = sources.and_then(|sources| self.are_there(steam, app, &sources));
+        self.keep(there, Broken::Play)
     }
 
     pub fn stop_game(&mut self, steam: Steam, app: u32) -> bool {
