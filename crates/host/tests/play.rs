@@ -313,7 +313,6 @@ fn an_upload_that_is_not_good_stays_on_the_list() {
         ("conflict", "conflict", false),
         ("other", "cloud-failed", true),
         ("fail", "cloud-failed", true),
-        ("state", "cloud-failed", true),
     ] {
         let test = Test::new(&format!("{QUICK},up={up}"));
         let (step, found) = test.play(6);
@@ -329,10 +328,8 @@ fn an_upload_that_is_not_good_stays_on_the_list() {
         assert_eq!(test.window.ask(Act::Verify, app(6), 0), Why::Saving);
         assert_eq!(test.orders(), GOOD, "{up}");
         // Steam does not say that it is safe.
-        if up != "state" {
-            assert_ne!(test.act(6, RunAct::DoneInSteam).code(), "none", "{up}");
-            assert_eq!(test.unsaved().len(), 1);
-        }
+        assert_ne!(test.act(6, RunAct::DoneInSteam).code(), "none", "{up}");
+        assert_eq!(test.unsaved().len(), 1);
         test.done();
     }
     for up in ["late", "twice"] {
@@ -903,6 +900,33 @@ fn achievements_and_dlc() {
     test.done();
 }
 
+// --- Attended build ---
+
+/// The scripts of R-1 and R-3 against the mock. They order nothing.
+#[cfg(feature = "attended")]
+fn scripts_only_read() {
+    let mock = product(QUICK);
+    let host = mock.start(&["--tray", "--play-test=read"]);
+    assert_eq!(host.exit_code(6 * LONG), Some(0));
+    for line in [
+        "probe.play.rounds equal=true",
+        "probe.play.goals there=true",
+    ] {
+        assert!(mock.host_log_has(line), "{line}");
+    }
+    assert!(!mock.host_log_has("probe.play.stopped") && journal(&mock).is_empty());
+    mock.assert_logs_clean();
+
+    let mock = product(QUICK);
+    let host = mock.start(&["--tray", "--play-test=handover"]);
+    assert_eq!(host.exit_code(2 * LONG), Some(0));
+    let parked = mock.wait_parked(&host, ParkReason::StockSteam, LONG);
+    assert!(!parked.command_line().contains("play-test"));
+    let link = fs::read_to_string(mock.data().join("steam-start")).unwrap();
+    assert_eq!(link, "-- \"steam://open/games\"");
+    mock.quit();
+}
+
 fn main() {
     if window::play_part() {
         return;
@@ -937,5 +961,9 @@ fn main() {
         launch_options_are_private,
         achievements_and_dlc,
     ];
-    window::run_all(cases.into_iter().collect());
+    #[cfg(feature = "attended")]
+    let attended = cases![scripts_only_read];
+    #[cfg(not(feature = "attended"))]
+    let attended: [Case; 0] = [];
+    window::run_all(cases.into_iter().chain(attended).collect());
 }

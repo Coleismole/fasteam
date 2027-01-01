@@ -79,7 +79,7 @@ pub struct Games {
     /// The core ends. What it still reports begins nothing.
     off: bool,
     /// Only the account that is signed in has used Steam on this PC, at the last look.
-    own_account: bool,
+    pub(super) own_account: bool,
     was_online: bool,
     told: Option<Told>,
     /// A window knows nothing yet.
@@ -93,6 +93,8 @@ pub struct Games {
     pub(super) errand: Option<u32>,
     pub(super) in_steam: bool,
     pub(super) is_mock: bool,
+    #[cfg(feature = "attended")]
+    pub(super) probe_goals: Option<fasteam_core::Goals>,
     data: Option<PathBuf>,
     environment: Option<Environment>,
 }
@@ -116,6 +118,8 @@ impl Games {
             errand: None,
             in_steam: hand_over::is_open(mode),
             is_mock: matches!(mode, Mode::Mock(_)),
+            #[cfg(feature = "attended")]
+            probe_goals: None,
             data,
             environment,
         }
@@ -359,6 +363,11 @@ impl CoreThread {
     pub(super) fn run_ms(&self) -> u32 {
         let run = self.games.machine.tick_ms();
         let run = if run <= BUSY_MS { run } else { u32::MAX };
+        #[cfg(feature = "attended")]
+        let run = match &self.play_script {
+            Some(script) => run.min(script.wait_ms()),
+            None => run,
+        };
         run.min(self.page_ms())
     }
 
@@ -617,8 +626,9 @@ impl CoreThread {
     // --- End ---
 
     /// Why the run does not allow a Quit or a sign-out. It cancels a start that is under way.
-    pub(super) fn run_denies(&mut self, setup: bool) -> Option<Denial> {
+    pub(super) fn run_denies(&mut self, core: &mut dyn Core, setup: bool) -> Option<Denial> {
         let now = self.shared.now();
+        self.games.machine.take_others(core.games_running().ok());
         let denied = self.games.machine.quit(now, setup).err();
         let saving = denied == Some(Deny::Saving);
         self.games.wants_quit |= saving && !setup && !self.games.machine.is_cancelled();
@@ -684,7 +694,7 @@ impl CoreThread {
             self.wait(self.games.machine.tick_ms().min(self.idle_ms));
             let setup = self.take(QUIT_FOR_SETUP);
             if self.take(QUIT) || setup {
-                match self.run_denies(setup) {
+                match self.run_denies(core, setup) {
                     Some(why) => self.post_with(super::DENIED, why),
                     None => break,
                 }

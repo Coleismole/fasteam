@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::account::{verdict, CoreAuth, Retry, Verdict};
-use crate::args::{ContentTest, SocialTest};
+use crate::args::{ContentTest, PlayTest, SocialTest};
 use crate::content::{begins, Brake, Limits, Signs};
 use crate::desk::{self, Change, Desk};
 use crate::library::{Library, LoadResult, Work};
@@ -46,6 +46,9 @@ mod downloads;
 mod extras;
 #[path = "friends.rs"]
 mod friends;
+#[cfg(feature = "attended")]
+#[path = "play_test.rs"]
+mod play_test;
 #[path = "run.rs"]
 mod run;
 #[cfg(feature = "attended")]
@@ -525,6 +528,8 @@ pub struct Setup {
     pub no_announce: bool,
     /// Always `None` without the feature `attended`.
     pub social_test: Option<SocialTest>,
+    /// The same.
+    pub play_test: Option<PlayTest>,
     /// The folder of our data.
     pub data: Option<PathBuf>,
     /// From before the core was loaded, for the programs that are not ours.
@@ -543,11 +548,12 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
         content_test,
         no_announce,
         social_test,
+        play_test,
         data,
         environment,
     } = setup;
     #[cfg(not(feature = "attended"))]
-    let _ = social_test;
+    let _ = (social_test, play_test);
     let hwnd = hwnd as isize;
     if let Some((reason, detail)) = parked {
         *lock(&shared.snapshot) = parked_snapshot(reason, detail);
@@ -572,11 +578,13 @@ pub fn start(shared: &'static Shared, hwnd: HWND, setup: Setup) -> io::Result<()
                 friends: Friends::new(shared.settings().own, no_announce),
                 games: Games::new(&mode, data, Some(environment)),
                 site: Err(CoreError::NoInstall),
-                mode,
                 #[cfg(feature = "attended")]
                 social_gates: social_test,
                 #[cfg(feature = "attended")]
+                play_script: play_test.map(play_test::Script::new),
+                #[cfg(feature = "attended")]
                 social_script: social_test.and_then(|test| social_test::Script::new(test, &mode)),
+                mode,
                 revoke_only,
             };
             thread.run(site, parked.is_some());
@@ -786,6 +794,8 @@ struct CoreThread {
     #[cfg(feature = "attended")]
     social_gates: Option<SocialTest>,
     #[cfg(feature = "attended")]
+    play_script: Option<play_test::Script>,
+    #[cfg(feature = "attended")]
     social_script: Option<social_test::Script>,
     revoke_only: bool,
 }
@@ -866,6 +876,10 @@ impl CoreThread {
         crate::probe::modules(core.as_ref());
         #[cfg(feature = "attended")]
         social_test::open_gates(core.as_mut(), self.social_gates);
+        #[cfg(feature = "attended")]
+        if let Some(script) = &self.play_script {
+            script.open_gates(core.as_mut());
+        }
         if let Some(extras) = core.extras() {
             extras.licence_pages(fasteam_net::LICENCES);
         }
@@ -925,6 +939,8 @@ impl CoreThread {
             }
             self.read_library(core.as_mut());
             self.work_on_games(core.as_mut());
+            #[cfg(feature = "attended")]
+            self.follow_play_script(core.as_mut());
             if self.games.errand.is_some() {
                 return self.leave_for_steam(core, &mut watch);
             }
@@ -1985,6 +2001,8 @@ mod tests {
                 mode: Mode::Real,
                 #[cfg(feature = "attended")]
                 social_gates: None,
+                #[cfg(feature = "attended")]
+                play_script: None,
                 #[cfg(feature = "attended")]
                 social_script: None,
                 revoke_only: false,

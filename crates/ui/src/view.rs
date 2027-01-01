@@ -243,6 +243,8 @@ impl State {
             CoreState::Stopping if s.games > 0 => text::WAITING_FOR_GAME.into(),
             CoreState::Stopping => text::STOPPING.into(),
             CoreState::Parked => match s.park {
+                // **Start in Steam** has closed our core, and then it did not work.
+                ParkReason::StockSteam if s.detail != 0 => with_code(text::STEAM_NOT_STARTED),
                 ParkReason::StockSteam => text::STOCK_STEAM.into(),
                 ParkReason::NoInstall => text::NO_INSTALL.into(),
                 // 9 is `Refusal::Signature` of the core.

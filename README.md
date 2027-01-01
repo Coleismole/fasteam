@@ -153,6 +153,7 @@ the [WebView2 Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2
 |---|---|---|
 | `session.bin` | SteamID, account name and the token that keeps you signed in, encrypted by Windows for your user. Never your password | When you sign out, when it has expired, when Steam says that it was revoked, or when the file is damaged. After any other refusal it stays until you sign out |
 | `risk.bin` | One byte, only while a step runs that could crash the program, such as an order to install or delete a game, or while `session.bin` should be gone but could not be deleted | After that |
+| `play.bin` | App numbers only: games whose last save may be only on this PC, and games that you always start in Steam. `play.tmp` and `play.bad` are the same list while it is written, or after it was damaged | An entry goes when its save is in the cloud, or when you say that Steam has it. The list stays when you sign out |
 | `settings.bin` | Your state for friends, how much a notice shows, whether web pages stay signed in, whether you have agreed on the first page, and whether fasteam looks for new versions. No account and no id | Never. Signing out resets the first and the third |
 | `update.bin` | When fasteam last looked for a new version, the newest one it has seen, and those that you skipped or that did not start | Never |
 | `update` | The setup of a new version while it is loaded and installed | After that |

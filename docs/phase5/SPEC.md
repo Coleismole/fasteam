@@ -16,7 +16,6 @@ Marks: **[B]** seen in the installed `steamclient64.dll` or `SteamUI.dll`, read 
 | Launch options text: show and edit | many players have one; it already applies, because the core reads it itself |
 | Achievements, read only | asked for often, changes nothing |
 | DLC list, read only | the same |
-| Favorites, collections, hidden games, read only | a big library is hard to use without them, and a hidden game must not show up |
 | Right-click menu, **Open folder** | small |
 | Notice when downloads have finished, more doors in the tray menu, **Inventory** page | small |
 
@@ -33,6 +32,7 @@ Marks: **[B]** seen in the installed `steamclient64.dll` or `SteamUI.dll`, read 
 | Writing collections | A wrong upload changes them on every PC of the user |
 | Several accounts | It is not settled whether our sign-in leaves a token in Steam's own cache, and a switch can make the core move local saves [B strings, G]. 8.5 keeps Play away from such a PC |
 | First start of a game with cloud saves on this PC | Only testable with a second PC. Steam does it once, then fasteam can (section 5, rule 12) |
+| Favorites, collections, hidden games (10.5) | Decided by the lead: the next phase. Until then the host answers `See` for groups with "failed" |
 | Offline mode, auto-update rules, cloud switch per game | Shared settings; the first depends on Steam's own saved sign-in, the last also acts on other PCs |
 | Desktop shortcuts, `fasteam://` | Of little use before **Play** is open. Never `steam://`: that entry belongs to Steam |
 | Screenshots, controller layouts, playtime of friends, notices for achievements | Outputs or callbacks are not settled |
@@ -86,11 +86,11 @@ Edit only your own files. Ask the owner for a contract change. As before, the fi
 
 No new crate and no new third-party dependency. The crate borders stay. The host needs more `windows-sys` features for shutdown reasons.
 
-**Phase 6 touches the same host, ipc and window files.** This phase therefore takes fixed numbers: `PROTO = 5`, the message kinds of section 11, `Risk` 6, `QUERY_PLAY` 5. Phase 6 takes the next free ones. `settings.bin` is not changed here.
+**Phase 6 touches the same host, ipc and window files.** This phase therefore takes fixed numbers: the message kinds of section 11, `Risk` 6, `QUERY_PLAY` 5. Phase 6 took the next free ones and landed first with `PROTO = 6`, so this phase is `PROTO = 7`. `settings.bin` is not changed here.
 
 **What Phase 6 has to take over from here** (its spec is changed by the lead, not by an owner):
 - The files that its uninstall deletes, and `check-repo.ps1`, gain `play.bin`, `play.tmp` and `play.bad`. Before it deletes them it says: "The list of saves that are only on this PC is deleted too."
-- An update is refused not only while a game runs, but also while bit 0 or 1 of `QUERY_PLAY` is set. `--quit-for-setup` is denied then in any case (8.2).
+- An update is refused not only while a game runs, but also while a run is open or bit 1 of `QUERY_PLAY` is set (`update_hurdle` in `downloads.rs`). It only looks: it cancels no start. `--quit-for-setup` is denied then in any case (8.2).
 - Its line "Launching: Phase 2's rule stays" ends with this phase. Its risk text stays until `PROVEN_PLAY` opens.
 - The setup can go back to an older version. An older one does not know `play.bin` and leaves it alone; a version byte that a program does not know means no start, and the file is **not** touched (8.5).
 
@@ -349,7 +349,7 @@ In `Cloud` and `Saving` the host asks Windows not to sleep by itself (`SetThread
 Idle -> Preparing -> Cloud -> Starting -> Running -> Saving -> Ended | Unsaved
              \-> cancelled    \-> closing the run, then Unsaved or Idle
 ```
-Tick 250 ms in `Preparing`, `Cloud`, `Starting` and `Saving`, 1100 ms in all others. No new timer and no new thread. Everything runs on `fs-core`; command bit `PLAY = 2048`; `Shared` gains a FIFO of 4 orders and one slot for output.
+Tick 250 ms in `Preparing`, `Cloud`, `Starting` and `Saving`, 1100 ms in all others. No new timer and no new thread. Everything runs on `fs-core`; command bits `PLAY = 4096` and `QUIT_FOR_SETUP = 8192`. The orders are a FIFO of 4 on the desk of the window, so they go with it.
 
 While a run is open: no content job, no `Say` is delayed, the friends list goes on. fasteam closes no window of its own. The game keeps running if the window of fasteam is closed; the host must stay.
 
@@ -429,7 +429,7 @@ For every installed game, whatever section 5 says. It needs no `PlayReach`, and 
 2. Refused while a run is open or saving, for a game that is unsaved with `Folder` while its folder is still missing (`Folder`), during an uninstall, and while a payment page is open (`Denied`, as for a Quit).
 3. The core ends as in a Quit: chat, downloads, log-off, `Shutdown`, repair of the registry entry.
 4. Only then `CreateProcessW` for `<Steam folder>\steam.exe` with `-- "steam://rungameid/<app>"`, by absolute path, without inherited handles, with the Steam folder as the current one. The folder is the one of the core; the signature of the file is checked as that of the core is.
-5. The host goes on as after a takeover: parked.
+5. The host goes on as after a takeover: parked. The detail of `StockSteam` is then the Windows code, 0 if Steam was started, 1460 if our core did not end in time.
 
 - The link is built from a u32 in code. No text from a page, a file or the window gets into it. The link handler of Windows is not used, and fasteam never registers one.
 - If `steam.exe` cannot be started: parked, with "Steam could not be started. (code N)". Resume works.
@@ -466,7 +466,8 @@ For every installed game, whatever section 5 says. It needs no `PlayReach`, and 
 - The id must be 1 to 64 letters, digits or `_`. Otherwise, or if a part cannot be read: unknown, which is "not accepted", and accepting is left to Steam.
 - Phase 3 then refuses an install only for a licence that is **not accepted**. Licences of DLC are refused as before: where their answers are stored is not known.
 - **Reading it:** button **Read the licence**. The web window opens `https://store.steampowered.com/eula/<id>`, only if the `url` in the app data is that address, with `https:`, `http:` or without a scheme. Any other address: "Accept it in Steam." The pipe carries the id, not an address.
-- **Accepting:** the button **I accept** can be used once the web window has reported this page as open. Text above it: "This accepts version N of the licence for your Steam account. Steam will not ask again." The order names app, id and version. The host reads all three from the core again and compares, then `SetInt`, then `GetInt`. Another value than expected: `Failed`.
+- A 0 counts only if the key `...\Apps\<app>\fasteam-never-set`, which is read and never written, gives -1: the core also says 0 if the call fails.
+- **Accepting:** the button **I accept** can be used once the web window has reported this page as open (`Licence` below). Text above it: "This accepts version N of the licence for your Steam account. Steam will not ask again." The order names app, id and version. The host reads all three from the core again and compares, then `SetInt`, then `GetInt`. Another value than expected: `Failed`.
 - One licence per click. Never in advance, never "all", never by fasteam itself.
 
 ### 10.2 Launch options text
@@ -479,6 +480,8 @@ Store 3, `...\Apps\<app>\LaunchOptions`. Shown on the game page as it is. Edit f
 Id, name and installed yes/no, at most 512. Nothing can be changed: "Switch DLC on or off in Steam."
 
 ### 10.5 Favorites, collections, hidden games
+**Moved to the next phase** by the lead. The message `Groups` exists already.
+
 - One request `CloudConfigStore.Download#1` through the closed list of Phase 4, 5.4, which grows by this one name: field 1 { 1 = 1, 2 = 0 }. Read: field 1 { 1 namespace, 3 entries { 1 key, 2 deleted, 3 value } } [B-js]. **`Upload` is not in the list.**
 - When a window has got its library, and at most once per 10 minutes. The host sends the result on and keeps nothing.
 - Only keys that begin with `user-collections.` and are not deleted. The value is JSON: `id`, `name`, `added`, `filterSpec`. `favorite` and `hidden` are the ids of the two fixed ones. With `filterSpec`: shown as "dynamic" with a note that only Steam can work out its games.
@@ -496,7 +499,7 @@ Id, name and installed yes/no, at most 512. Nothing can be changed: "Switch DLC 
 
 ## 11. `fasteam-ipc` (owner 1)
 
-`PROTO = 5`. Header, body limit and "close on any error" stay. Nothing here derives `Debug` with an id or a text.
+`PROTO = 7`. Header, body limit and "close on any error" stay. Nothing here derives `Debug` with an id or a text.
 
 ```rust
 #[repr(u8)] pub enum PlayReach { None = 0, Full = 1 }
@@ -515,7 +518,7 @@ pub const CAN_EDIT: u8 = 16;
 | Kind | Message | Body |
 |---|---|---|
 | 0x17 | `Play` | app u32, can u8, why u8, cloud u8, always u8, count u8 (max 16), then per option: number u32, text str8 (max 64) |
-| 0x18 | `Run` | app u32, step u8, why u8, code u8, flags u8 (1 foreign) |
+| 0x18 | `Run` | app u32, step u8, why u8, code u8, flags u8 (1 foreign, 2 stays: nothing of its saves comes from the cloud or goes there in this step) |
 | 0x19 | `Unsaved` | count u8 (max 33), then per app: app u32, why u8, again u8 (1 = **Try again** is possible). App 0 with `Disk`: there is a `play.bad`. A complete picture |
 | 0x1A S | `LaunchText` | app u32, state u8 (0 unknown, 1 known, 2 too long to edit), length u16 (max 1,024), text |
 | 0x1B | `Licences` | app u32, count u8 (max 10), then: id str8 (max 64), version i32, state u8 (0 open, 1 accepted, 2 only in Steam, 3 its page is open) |
@@ -534,7 +537,9 @@ pub const CAN_EDIT: u8 = 16;
 - S: writer and reader wipe their buffers. `Clash` follows directly after a `Run` or `Unsaved` that names a `Conflict`; without plausible times it is left out, and the text then has no times.
 - `Watch::App` also brings `Play`, `LaunchText` and `Licences`. After each greeting: `Run` and `Unsaved`.
 - `Why` gains `Saving = 18`, `Denial` gains `Saving = 4`, `Risk` in `fasteam-auth` gains `Play = 6` with its own arm. `control` gains `QUERY_PLAY = 5`: bit 0 a run is open (from `Cloud` to the end of `Saving`), 1 a sync of ours runs, 2 the unsaved list is not empty.
-- To the web program: 0x05 `Licence`, app u32, id str8. Its page is made in `pages.rs`.
+- To the web program: 0x05 `Licence`, app u32, id str8. Its page is made in `pages.rs`. From it: 0x84 `Licence`, app u32, once that page is open. Until then the licence cannot be accepted.
+- In `wire.rs` the messages of this table are one variant each: `HostMsg::Play` and `UiMsg::Play`.
+- `Show` gains 4 = Downloads and 5 = Games, `Page` gains `Inventory = 12`.
 
 **Golden vectors (computed)**
 - `Play{10, 3, None, Same, false, [(0, "Hi")]}` = `10 00 17 00 0A 00 00 00 03 00 03 00 01 00 00 00 00 02 48 69`
@@ -563,7 +568,7 @@ pub const CAN_EDIT: u8 = 16;
 - A click acts only on what stood there when the user aimed (500 ms, Phase 3, 9.4). After a click on Play the button is off until `Answer`; a double click starts one game.
 
 ### 12.2 The run
-A strip on every tab: "Preparing <name>", "Loading saves from the cloud" with **Cancel**, "Starting <name>", "<name> is running" with **Stop**, "Stopping" and "Saving to the cloud. Keep the PC on." with no button, then it goes away.
+A strip on every tab: "Preparing <name>", "Loading saves from the cloud" with **Cancel**, "Starting <name>", "<name> is running" with **Stop**, "Stopping" and "Saving to the cloud. Keep the PC on." with no button, then it goes away. With the flag "stays" of `Run` the steps `Cloud` and `Saving` say "Saves stay on this PC" instead: for a game whose cloud is off, and for an exit step without an upload.
 
 **Unsaved** is a strip that stays until the list is empty: "1 save is not in the cloud", with the games, the reason, and **Try again**, **Start in Steam** or **Done in Steam**, as the reason allows. Without a window: one balloon, "A save is not in the cloud yet.", without a name, whatever `Notify` says except Off. The tooltip of the tray adds "a game is running" or "saving".
 
@@ -694,8 +699,8 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 
 - **The budget of the tray stays, also while a game runs:** 100 MB private, 150 MB commit, 0.5% of a core and 1 own wakeup per second, signed in, with the real core. The limits of `extras-open` are an assumption that may be corrected once, with the numbers in the report.
 - An idle run ends with exit 2 if a bit of `QUERY_PLAY` is set; `play-tray` if bit 0 is not. Must-fail: `sync_ms=600000` in an idle run.
-- **`pe`:** the host may hold the names of 4.1 and 10, so `LaunchApp` too; window and web program none. None may hold a never-resolved name.
-- **`check-repo.ps1`:** the label `Play` is allowed only in `ui/src/ui/play.slint` and `ui/src/play.rs`; "Launch", "Start game", "Join game" and "Invite" stay forbidden. `rungameid` only in `hand_over.rs`, its test and the rules of the web program. `play.bin` and `play.bad` are private names. `PROVEN_PLAY` is `false` unless the report has a line for each of G-1 to G-8.
+- **`pe`:** the host may hold the names of 4.1 and 10, so `LaunchApp`, `RunInstallScript` and `ShutdownApp` move from the forbidden names to what only the host may hold; window, web program and setup none. None may hold a never-resolved name.
+- **`check-repo.ps1`:** the label `Play` is allowed only in `ui/src/ui/play.slint` and `ui/src/play.rs`; "Launch", "Start game", "Join game" and "Invite" stay forbidden. `rungameid` only in `hand_over.rs`, its test and the rules of the web program. `play.bin`, `play.tmp` and `play.bad` are private names. `PROVEN_PLAY` is `false` unless the report has a line for each of G-1 to G-8.
 - **README:** which games fasteam starts and which it hands on, what happens to saves, the unsaved list, `play.bin`, that launch options and accepted licences are shared with Steam.
 
 ## 15. Gates
@@ -706,7 +711,7 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 |---|---|---|
 | `PROVEN_HANDOVER`, `host/src/hand_over.rs` | R-3 | no **Start in Steam** |
 | `PROVEN_READ`, `core/src/lib.rs` | R-1 | no cloud line, achievements, DLC list, launch text; a licence counts as not accepted, as in Phase 3 |
-| `PROVEN_GROUPS`, `core/src/groups.rs` | S-2 of Phase 4, R-2 | no collections |
+| `PROVEN_GROUPS`, `core/src/groups.rs` | S-2 of Phase 4, R-2 | no collections. Comes with 10.5 in the next phase |
 | **`PROVEN_PLAY`**, `core/src/play.rs` | **R-1 and G-1 to G-8, all of them** | no Play. No order of 7.2, no `LaunchApp` |
 | `PROVEN_ACCEPT`, `core/src/licence.rs` | R-1, G-9 | "Accept it in Steam" |
 | `PROVEN_TEXT`, `core/src/config.rs` | R-1, G-10 | the text can be read, not changed |
@@ -726,11 +731,11 @@ No test may contact a Steam host, open the real core, read a `Software\Valve` ke
 | # | Test | Record | Stop if |
 |---|---|---|---|
 | **R-1** | `read`: signed in, the reading calls of 4.1 and 10 over the installed games, twice, 10 s apart. **Not** `SynchronizeApp`, `LaunchApp`, `ShutdownApp`, `RunInstallScript`, `RequestCustomBinaries`, `BUpdateAppOwnershipTicket` or a setter | every form plausible yes/no; which output of `GetQuota` is the total; share of games where the three sources of 7.1 agree; states outside 0 to 8 yes/no; keys for categories, launch options, `ufs` and `eulas` answer yes/no; a save root that we do not know, or `rootoverrides`, yes/no; exactly one account folder and it is ours yes/no; share of the games with cloud whose last known state passes rule 12; size or time of `local.vdf` changed by our sign-in yes/no, never opened (for a later phase); an accepted licence found yes/no; achievements have name and text yes/no; both rounds equal yes/no; longest check of section 5 in ms | crash, `overrun`, a value that changes the file of an app |
-| **R-2** | `groups`: one `Download` request | result code; read completely yes/no; JSON accepted yes/no; `favorite` or `hidden` found yes/no; size below 4 MiB yes/no | a result other than 1 |
+| **R-2** | Next phase, with 10.5. `groups`: one `Download` request | result code; read completely yes/no; JSON accepted yes/no; `favorite` or `hidden` found yes/no; size below 4 MiB yes/no | a result other than 1 |
 | **R-3** | `handover`: section 9 with `steam://open/games` in place of the game link. Nothing is started but Steam | ms of the log-off; ms until our core is gone; Steam starts after that yes/no; Steam signed in by itself yes/no; fasteam parked yes/no; one Steam only yes/no | two cores at once, Steam signed out, any game starts |
 | **R-4** | `bench run --core real --signed-in` with the gates that R-1 to R-3 have opened | bench JSON | a budget is missed: report it, do not raise it |
 
-Order: R-1, R-3, R-2, R-4. R-2 needs a passed S-2.
+Order: R-1, R-3, R-4. R-2 needs a passed S-2 and comes with 10.5.
 
 ### 16.2 With the owner. **Starting a game always needs his yes, for that game and that run**
 He sits at the PC. The lead says before each one what will be started, what is written, and what can go wrong. Two test apps: **A** = 480 (Spacewar, Valve's sample; he agreed to installing it for Phase 3, starting it is a new question). **B** = a free single-player game with Steam Cloud by files, which passes section 5, which he **has never played**, and which he picks. For A the rules 2 and 3 of section 5 do not apply, because it is a sample for programmers with all kinds of features; nobody joins a server with it. For B every rule applies. **Only made-up files.** Before that its save folder is empty or missing; if not, B is the wrong game. Because of rule 12 he then starts and closes B once **in Steam**. Before each test the save folder is copied aside. No test may use a game with real saves.
@@ -808,12 +813,12 @@ Order: G-1, G-2, G-3, G-6, G-4, G-5, G-7, G-8, then the rest. After G-1 to G-8 h
 |---|---|
 | **5a** | sections 9 and 10 without 10.5, with R-1, R-3, R-4 |
 | **5b** | Part A with the gate shut: mock, tests, reviews. Then the G tests |
-| **5c** | 10.5, collections. If it is not ready when 5b is merged, it moves to the next phase |
+| **5c** | 10.5, collections. Moved to the next phase |
 
-`PROTO = 5` with all messages comes with 5a, so the numbers do not change again. Until 5b, `Play` carries `Gate` and `Start` is answered with it.
+`PROTO = 7` with all messages comes with 5a, so the numbers do not change again. Until 5b, `Play` carries `Gate` and `Start` is answered with it.
 
 1. The parts above, each on a branch of its own. About three owners compile at the same time.
-2. Phase 4 merged. Owner 1 lands `PROTO = 5` and `Risk::Play`; owner 2 the trait and a mock that compiles, in one day's first commits.
+2. Phase 4 merged. Owner 1 lands `PROTO = 7` and `Risk::Play`; owner 2 the trait and a mock that compiles, in one day's first commits.
 3. **Owner 4 lands `hand_over.rs` first**, then Part B, then the run. *Why:* Start in Steam and Part B are useful with every gate of Part A shut.
 4. Integration, CI green.
 5. Review: one reviewer only for 7 and 8 with the question "how do I lose a save", one for section 5 and the handover, one for everything that writes a shared setting and for privacy, one for this spec against the code.

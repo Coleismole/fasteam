@@ -24,6 +24,8 @@ mod mock_play;
 mod mock_social;
 mod pe;
 mod play;
+#[cfg(feature = "attended")]
+mod play_probe;
 mod play_rules;
 #[cfg(feature = "attended")]
 mod probe;
@@ -67,6 +69,8 @@ pub use play::{
     Again, Closed, CloudKind, Down, Launch, OpenRun, PlayCore, PlayEvent, PlayFacts, Prepare,
     Ready, Saved,
 };
+#[cfg(feature = "attended")]
+pub use play_probe::PlayProbe;
 pub use play_rules::LaunchOption;
 #[cfg(feature = "attended")]
 pub use probe::{Changes, ContentShares, Installed, Probe, Shares};
@@ -331,6 +335,20 @@ pub trait Core {
     /// was not taken.
     fn play_events(&mut self) -> Vec<PlayEvent> {
         Vec::new()
+    }
+    /// Opens the gate for reading for the rest of this run, and no other one. Only for
+    /// `--play-test`, before anything else is asked.
+    #[cfg(feature = "attended")]
+    fn play_test(&mut self) {}
+    /// Counts for `play_probe` what the core says about this installed game. Changes nothing.
+    #[cfg(feature = "attended")]
+    fn read_play(&mut self, _app: u32) -> Result<(), CoreError> {
+        Ok(())
+    }
+    /// Everything since the last call.
+    #[cfg(feature = "attended")]
+    fn play_probe(&mut self) -> PlayProbe {
+        PlayProbe::default()
     }
     /// Opens gates for the rest of this run. Only for `--social-test`.
     #[cfg(feature = "attended")]

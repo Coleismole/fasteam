@@ -304,6 +304,8 @@ unsafe fn start(
     let trust = builds::trust(image.build());
     let social = Social::new(image, trust, &interface);
     // Of any other build we do not even know whether the slots still are what they were.
+    #[cfg(feature = "attended")]
+    let mut reader = None;
     let (calls, extras) = if trust == Trust::Tested {
         let apps_methods = image.methods_of(apps, APPS_CLASS);
         let of_apps = (apps, &apps_methods);
@@ -322,6 +324,15 @@ unsafe fn start(
             }
         });
         let of_user = (user, &methods);
+        #[cfg(feature = "attended")]
+        {
+            let gates = extras::Gates {
+                read: true,
+                accept: false,
+                text: false,
+            };
+            reader = Extras::new(image, trust, of_apps, of_manager, rest, gates);
+        }
         (
             Calls::new(image, trust, of_apps, of_manager, of_user, storage, utils),
             Extras::new(
@@ -337,7 +348,10 @@ unsafe fn start(
         (None, None)
     };
     #[cfg(feature = "attended")]
-    let attended = Attended::new(&methods, manager, &manager_methods);
+    let attended = Attended {
+        reader,
+        ..Attended::new(&methods, manager, &manager_methods)
+    };
     Ok(SteamCore {
         run_frame: session.engine.method(RUN_FRAME),
         user,
@@ -481,6 +495,9 @@ struct Attended {
     tally: probe::Tally,
     content: probe::ContentTally,
     callbacks: Vec<(i32, i32)>,
+    /// `extras` with the gate for reading open.
+    reader: Option<Extras>,
+    play: crate::PlayProbe,
 }
 
 #[cfg(feature = "attended")]
@@ -501,6 +518,8 @@ impl Attended {
             tally: probe::Tally::default(),
             content: probe::ContentTally::default(),
             callbacks: Vec::new(),
+            reader: None,
+            play: Default::default(),
         }
     }
 }
@@ -896,6 +915,27 @@ impl Core for SteamCore {
     fn social_probe(&mut self) -> SocialProbe {
         // SAFETY: as in `step`.
         unsafe { self.social.probe() }
+    }
+
+    #[cfg(feature = "attended")]
+    fn play_test(&mut self) {
+        self.play = Play::with(crate::play::Gates {
+            play: false,
+            read: true,
+        });
+        if let Some(reader) = self.attended.reader.take() {
+            self.extras = Some(reader);
+        }
+    }
+
+    #[cfg(feature = "attended")]
+    fn read_play(&mut self, app: u32) -> Result<(), CoreError> {
+        self.read_for_probe(app)
+    }
+
+    #[cfg(feature = "attended")]
+    fn play_probe(&mut self) -> crate::PlayProbe {
+        std::mem::take(&mut self.attended.play)
     }
 
     #[cfg(feature = "attended")]

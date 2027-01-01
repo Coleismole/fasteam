@@ -904,6 +904,11 @@ impl Machine {
         }
     }
 
+    /// Also between two ticks: a Quit must not be denied for a game that has just ended.
+    pub fn take_others(&mut self, games: Option<u32>) {
+        self.others = self.run.is_none() && games.is_some_and(|games| games > 0);
+    }
+
     fn lose_core(&mut self, cloud: bool) {
         self.dead = true;
         self.cloud_dead |= cloud;
@@ -1491,7 +1496,7 @@ impl Machine {
         core: &dyn PlayCore,
         keep: &mut dyn Keep,
     ) {
-        self.others = self.run.is_none() && seen.games.is_some_and(|games| games > 0);
+        self.take_others(seen.games);
         self.zeros = if seen.games == Some(0) && !self.foreign.is_empty() {
             self.zeros + 1
         } else {

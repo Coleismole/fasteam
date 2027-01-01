@@ -15,6 +15,10 @@ use crate::spawn::{self, Environment};
 /// Opens after R-3 of the live tests. The mock does not care: it starts nothing.
 const PROVEN_HANDOVER: bool = false;
 
+/// For R-3 of the live tests.
+#[cfg(feature = "attended")]
+pub const NO_GAME: u32 = 0;
+
 /// What a mock writes in place of a start.
 const MOCK_FILE: &str = "steam-start";
 
@@ -27,6 +31,11 @@ pub fn is_open(mode: &Mode) -> bool {
 
 /// Only a number gets into the link.
 fn arguments(app: u32) -> String {
+    // The live test starts no game, only Steam.
+    #[cfg(feature = "attended")]
+    if app == NO_GAME {
+        return "-- \"steam://open/games\"".to_owned();
+    }
     format!("-- \"steam://rungameid/{app}\"")
 }
 

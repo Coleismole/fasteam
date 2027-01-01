@@ -117,11 +117,14 @@ fn main() -> ExitCode {
     let mutex = match become_host(&args, instance.as_deref()) {
         Ok(mutex) => mutex,
         #[cfg(feature = "attended")]
-        Err(_) if (args.content_test.is_some() || args.social_test.is_some()) && !quits => {
+        Err(_) if (args.has_script() || args.social_test.is_some()) && !quits => {
             let why = fasteam_log::Code("already-running");
-            match args.content_test {
-                Some(_) => log!(Warn, "probe.content.stopped", why = why),
-                None => log!(Warn, "probe.social.stopped", why = why),
+            if args.content_test.is_some() {
+                log!(Warn, "probe.content.stopped", why = why);
+            } else if args.play_test.is_some() {
+                log!(Warn, "probe.play.stopped", why = why);
+            } else {
+                log!(Warn, "probe.social.stopped", why = why);
             }
             return EXIT_NOT_TESTED.into();
         }

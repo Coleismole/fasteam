@@ -232,6 +232,7 @@ pub fn run(
         content_test: args.content_test,
         no_announce: args.no_announce,
         social_test: args.social_test,
+        play_test: args.play_test,
         data,
         environment,
     };
@@ -923,6 +924,7 @@ impl App {
     fn may_start(&self) -> bool {
         // A live test uses the saved sign-in only.
         self.args.social_test.is_none()
+            && self.args.play_test.is_none()
             && self.shared.snapshot().state == CoreState::Ready
             && self.shared.auth().may_start()
     }

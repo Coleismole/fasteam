@@ -292,6 +292,66 @@ mod tests {
     }
 
     #[test]
+    fn orders_go_with_their_window() {
+        let act = |what| PlayOrder::Act {
+            request: 1,
+            app: 7,
+            what,
+        };
+        let (mut desk, window) = open_desk();
+        for _ in 0..4 {
+            assert_eq!(desk.put_order(act(RunAct::Stop)), Ok(()));
+        }
+        assert_eq!(desk.put_order(act(RunAct::Stop)), Err(PlayWhy::Busy));
+        assert!(desk.next_order().is_some_and(|(from, _)| from == window));
+        // No game may start long after its window was closed.
+        desk.close();
+        assert!(!desk.has_orders());
+        assert_eq!(
+            desk.put_order(act(RunAct::InSteam)),
+            Err(PlayWhy::SignedOut)
+        );
+        desk.open();
+        // Without a core, only stock Steam can start something.
+        desk.set_working(false);
+        assert_eq!(desk.put_order(act(RunAct::Stop)), Err(PlayWhy::SignedOut));
+        assert_eq!(desk.put_order(act(RunAct::InSteam)), Ok(()));
+    }
+
+    /// Times of a conflict must never stand beside another message than their own.
+    #[test]
+    fn a_run_replaces_all_of_the_last_one() {
+        let clash = |here| PlayMsg::Clash {
+            app: 7,
+            here,
+            cloud: 9,
+        };
+        let (mut desk, window) = open_desk();
+        desk.post_run(vec![PlayMsg::Unsaved(Vec::new()), clash(1)]);
+        desk.post(row(7, 1));
+        desk.post_run(vec![PlayMsg::Unsaved(Vec::new()), clash(2)]);
+        let want = [
+            row(7, 1),
+            HostMsg::Play(PlayMsg::Unsaved(Vec::new())),
+            HostMsg::Play(clash(2)),
+        ];
+        assert!(desk.fetch(window) == want);
+
+        // The same for a list that begins again. Later parts stay together.
+        let part = |flags| {
+            HostMsg::Play(PlayMsg::Extras {
+                app: 7,
+                flags,
+                dlc: Vec::new(),
+            })
+        };
+        for flags in [PART_FIRST, 0, PART_FIRST, 2] {
+            desk.post(part(flags));
+        }
+        assert!(desk.fetch(window) == [part(PART_FIRST), part(2)]);
+    }
+
+    #[test]
     fn nothing_reaches_another_window() {
         let (mut desk, old) = open_desk();
         desk.put(change(1)).unwrap();

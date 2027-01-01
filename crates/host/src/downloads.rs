@@ -275,7 +275,7 @@ impl CoreThread {
         if self.content.queue.uninstalling() {
             return Some(Denial::Busy);
         }
-        if let Some(why) = self.run_denies(setup) {
+        if let Some(why) = self.run_denies(core, setup) {
             return Some(why);
         }
         (!no_games(core)).then_some(Denial::GamesRunning)

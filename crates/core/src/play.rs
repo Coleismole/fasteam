@@ -1216,6 +1216,66 @@ impl Play {
     }
 }
 
+#[cfg(feature = "attended")]
+impl Play {
+    /// For the live test R-1. Only calls that read.
+    pub fn probe(
+        &mut self,
+        steam: Steam,
+        app: u32,
+        out: &mut crate::play_probe::PlayProbe,
+    ) -> Result<(), CoreError> {
+        const KINDS: [&str; 7] = [
+            "", "none", "default", "safemode", "option1", "option2", "option3",
+        ];
+        const ROOTS: [&str; 6] = [
+            "gameinstall",
+            "winmydocuments",
+            "winsavedgames",
+            "winappdataroaming",
+            "winappdatalocal",
+            "winappdatalocallow",
+        ];
+        let sources = self.sources(steam, app)?;
+        out.games += 1;
+        out.loaded += u32::from(sources.loaded);
+        out.with_categories += u32::from(!sources.categories.is_empty());
+        let entries = entries(steam, app)?.unwrap_or_default();
+        let is_known = |kind: &str| KINDS.contains(&kind.to_ascii_lowercase().as_str());
+        out.with_options += u32::from(entries.iter().any(|entry| !entry.program.is_empty()));
+        out.strange_option |= entries.iter().any(|entry| !is_known(&entry.kind));
+
+        let quota: u64 = sources.quota.trim().parse().unwrap_or(0);
+        let (first, second) = sources.stored.unwrap_or_default();
+        let says = [
+            quota != 0,
+            first != 0 || second != 0,
+            sources.categories.contains(&crate::play_rules::HAS_CLOUD),
+        ];
+        if says.contains(&true) {
+            out.with_cloud += 1;
+            out.cloud_agrees += u32::from(!says.contains(&false));
+            out.first_is_total += u32::from(quota != 0 && first == quota);
+            out.second_is_total += u32::from(quota != 0 && second == quota);
+            let state = steam.valve.last_state(app);
+            out.strange_state |= !(0..=8).contains(&state);
+            out.synced_here += u32::from(matches!(state, 2 | 4..=7));
+        }
+        let root = |root: &str| ROOTS.contains(&root.to_ascii_lowercase().as_str());
+        out.strange_root |= sources.saves.iter().any(|(name, _)| !root(name));
+        for n in 0..MAX_SAVES {
+            let key = CString::new(format!("ufs/rootoverrides/{n}/root")).unwrap_or_default();
+            out.root_overrides |= !steam.known.text(app, &key)?.is_empty();
+        }
+
+        let begun = Instant::now();
+        let mut scan = None;
+        while look(steam, app, &mut scan)? == Scanned::NotYet {}
+        out.longest = out.longest.max(begun.elapsed());
+        Ok(())
+    }
+}
+
 /// Goes on with the look at the files of `app`, or begins it.
 fn look(steam: Steam, app: u32, scan: &mut Option<(u32, Scan)>) -> Result<Scanned, CoreError> {
     if scan.as_ref().is_none_or(|(of, _)| *of != app) {

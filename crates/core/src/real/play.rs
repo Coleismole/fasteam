@@ -225,3 +225,24 @@ impl ExtraCore for SteamCore {
         }
     }
 }
+
+#[cfg(feature = "attended")]
+impl SteamCore {
+    /// The part of R-1 for one game.
+    pub(super) fn read_for_probe(&mut self, app: u32) -> Result<(), CoreError> {
+        let licences = match &self.extras {
+            Some(extras) => extras.licences(&self.around(), app)?,
+            None => Vec::new(),
+        };
+        let accepted = |one: &Licence| one.state == crate::LicenceState::Accepted;
+        let text = self.launch_text(app);
+        let probe = &mut self.attended.play;
+        probe.with_licence += u32::from(!licences.is_empty());
+        probe.licence_accepted |= licences.iter().any(accepted);
+        probe.with_launch_text += u32::from(text != LaunchText::Unknown);
+        let mut probe = std::mem::take(probe);
+        let result = play!(self, play, steam => play.probe(steam, app, &mut probe));
+        self.attended.play = probe;
+        result
+    }
+}

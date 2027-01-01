@@ -10,6 +10,7 @@ pub const NO_ANNOUNCE: &str = "--no-announce";
 const SOCIAL_TEST: &str = "--social-test";
 const CONTENT_TEST: &str = "--content-test";
 const REVOKE_ONLY: &str = "--revoke-only";
+const PLAY_TEST: &str = "--play-test";
 
 #[derive(Default)]
 pub struct Args {
@@ -37,6 +38,25 @@ pub struct Args {
     pub no_announce: bool,
     /// One of the live tests of friends and web views, never passed on.
     pub social_test: Option<SocialTest>,
+    /// One of the live tests of games. They only read, or start stock Steam. Never passed on.
+    pub play_test: Option<PlayTest>,
+}
+
+/// The live tests R-1 and R-3 of docs/phase5/SPEC.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayTest {
+    Read,
+    Handover,
+}
+
+impl PlayTest {
+    fn from_name(name: &str) -> Result<Self, ()> {
+        match name {
+            "read" => Ok(Self::Read),
+            "handover" => Ok(Self::Handover),
+            _ => Err(()),
+        }
+    }
 }
 
 /// The live tests of friends, chat and web views.
@@ -125,6 +145,11 @@ impl Args {
                 {
                     out.social_test = Some(SocialTest::from_name(name)?);
                 }
+                Some((PLAY_TEST, name))
+                    if cfg!(feature = "attended") && out.play_test.is_none() =>
+                {
+                    out.play_test = Some(PlayTest::from_name(name)?);
+                }
                 Some(("--parked", value)) if out.parked.is_none() => {
                     out.parked = Some(parse_parked(value)?);
                 }
@@ -136,7 +161,12 @@ impl Args {
                 _ => return Err(()),
             }
         }
-        if out.content_test.is_some() && out.social_test.is_some() {
+        let tests = [
+            out.content_test.is_some(),
+            out.social_test.is_some(),
+            out.play_test.is_some(),
+        ];
+        if tests.into_iter().filter(|test| *test).count() > 1 {
             return Err(());
         }
         // Nobody may click while a script runs, and nobody may see the owner because of one.
@@ -151,12 +181,14 @@ impl Args {
 
     /// Any live test. None of them may show the first page or go past it.
     pub fn is_live_test(&self) -> bool {
-        self.no_announce || self.content_test.is_some() || self.social_test.is_some()
+        self.no_announce || self.has_script() || self.social_test.is_some()
     }
 
     /// A live test that runs by itself, without a window.
     pub fn has_script(&self) -> bool {
-        self.content_test.is_some() || self.social_test.is_some_and(SocialTest::is_script)
+        self.content_test.is_some()
+            || self.play_test.is_some()
+            || self.social_test.is_some_and(SocialTest::is_script)
     }
 
     pub fn mode(&self) -> Mode {
@@ -265,6 +297,18 @@ mod tests {
             });
             assert_eq!(args, attended);
         }
+        for (name, test) in [("read", PlayTest::Read), ("handover", PlayTest::Handover)] {
+            let args = parse(&[&format!("{PLAY_TEST}={name}")]);
+            let args =
+                args.map(|args| args.play_test == Some(test) && args.tray && args.no_announce);
+            assert_eq!(args, attended);
+            let both = [
+                format!("{PLAY_TEST}={name}"),
+                format!("{CONTENT_TEST}=read"),
+            ];
+            assert!(parse(&[&both[0], &both[1]]).is_err());
+        }
+        assert!(parse(&[&format!("{PLAY_TEST}=groups")]).is_err());
         assert!(parse(&[&format!("{SOCIAL_TEST}=all")]).is_err());
         let both = [
             format!("{SOCIAL_TEST}=link"),
