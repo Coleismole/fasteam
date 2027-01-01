@@ -68,6 +68,10 @@ pub fn mock_app(id: u32, with: &mut dyn FnMut(&Row)) -> AppRead {
             flags |= UPDATE_NEEDED;
         }
     }
+    // The games with something special about their saves, see mock_play.rs.
+    if (21..30).contains(&n) {
+        flags = INSTALL_KNOWN | INSTALLED;
+    }
     let played = n % 4 != 0;
     let mut minutes = 0;
     if n % 13 != 12 {

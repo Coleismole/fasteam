@@ -429,7 +429,9 @@ impl Content {
         Ok((len, path))
     }
 
-    unsafe fn install_dir(&self, app: u32) -> Result<Option<String>, CoreError> {
+    /// # Safety
+    /// As for `hold`.
+    pub unsafe fn install_dir(&self, app: u32) -> Result<Option<String>, CoreError> {
         let Some(calls) = &self.calls else {
             return Ok(None);
         };
@@ -508,12 +510,32 @@ impl Content {
 
     /// # Safety
     /// As for `hold`.
-    pub unsafe fn facts(&self, app: u32, now: Now, library: &Library) -> Result<Facts, CoreError> {
+    pub unsafe fn facts(
+        &self,
+        app: u32,
+        now: Now,
+        library: &Library,
+        accepted: Accepted,
+    ) -> Result<Facts, CoreError> {
         let ask = Live {
             content: self,
             library,
+            accepted,
         };
         guard::facts(app, now, &ask, &|act, state| self.is_open(app, act, state))
+    }
+
+    /// The checks for an uninstall, without the search for damage.
+    ///
+    /// # Safety
+    /// As for `hold`.
+    pub unsafe fn may_remove(&self, app: u32, library: &Library) -> Result<bool, CoreError> {
+        let ask = Live {
+            content: self,
+            library,
+            accepted: &|_| Ok(false),
+        };
+        guard::may_uninstall(app, &ask)
     }
 
     /// Makes all checks and then the one call.
@@ -525,6 +547,7 @@ impl Content {
         order: &Order,
         now: Now,
         library: &Library,
+        accepted: Accepted,
     ) -> Result<Answer, CoreError> {
         let Some(calls) = &self.calls else {
             return Ok(Answer::No(Why::Unsupported, 0));
@@ -532,6 +555,7 @@ impl Content {
         let ask = Live {
             content: self,
             library,
+            accepted,
         };
         let (app, act) = order.target();
         // Without a state the strictest gate counts.
@@ -698,14 +722,23 @@ fn space(path: &str) -> Option<(u64, u64)> {
 pub(crate) struct Live<'a> {
     content: &'a Content,
     library: &'a Library,
+    accepted: Accepted<'a>,
 }
+
+/// Whether all licences of an app are accepted. Only asked if it has one.
+pub(crate) type Accepted<'a> = &'a dyn Fn(u32) -> Result<bool, CoreError>;
 
 impl<'a> Live<'a> {
     /// # Safety
     /// As for `Content::hold`, as long as the result is used.
     #[cfg(feature = "attended")]
     pub unsafe fn new(content: &'a Content, library: &'a Library) -> Self {
-        Self { content, library }
+        // A live test takes no app with a licence, accepted or not.
+        Self {
+            content,
+            library,
+            accepted: &|_| Ok(false),
+        }
     }
 
     #[cfg(feature = "attended")]
@@ -767,7 +800,10 @@ impl Ask for Live<'_> {
 
     fn has_licence(&self, app: u32) -> Result<bool, CoreError> {
         // SAFETY: see the type.
-        unsafe { Ok(self.library.has_licence(app)? || self.library.dlc_has_licence(app)?) }
+        unsafe {
+            Ok(self.library.has_licence(app)? && !(self.accepted)(app)?
+                || self.library.dlc_has_licence(app)?)
+        }
     }
 
     fn replaces(&self, app: u32) -> Result<bool, CoreError> {

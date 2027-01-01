@@ -5,15 +5,20 @@ use crate::active_process::{ActiveProcess, Saved, Witness};
 use crate::guard::{Ask, Now};
 use crate::mock_apps::{mock_app, mock_app_id, MAX_APPS};
 use crate::mock_content::{MockContent, MockFail};
+use crate::mock_extra::{MockExtra, Pages, MAX_DLC, MAX_GOALS};
+use crate::mock_play::{Journal, MockPlay, PlaySpec};
 use crate::mock_social::{
     MockChat, MockLink, MockSocial, MockSocialReach, MAX_FRIENDS, MAX_UNREAD,
 };
+use crate::play::{PlayCore, PlayEvent, PlayWhy};
 use crate::stock::Stock;
 use crate::{
-    social, Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Facts, InstallLock, Login,
-    OpenError, Order, Progress, Refusal, Site,
+    social, Answer, AppRead, CloseReport, Core, CoreError, CoreEvent, Dlc, ExtraCore, Facts, Goals,
+    InstallLock, LaunchText, Licence, Login, Look, OpenError, Order, Progress, Refusal, Site,
 };
-use fasteam_ipc::{Act, Folder, FriendRow, Logon, Presence, Reach, Row, Shown, SocialReach, Trust};
+use fasteam_ipc::{
+    Act, Folder, FriendRow, Logon, Presence, Reach, Row, Secret, Shown, SocialReach, Trust,
+};
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +50,11 @@ pub enum MockHang {
     Link,
     /// Sending a text. It counts as sent.
     Say,
+    /// An order for the saves of a game, and the one that starts a game. Both are in the journal.
+    Cloud,
+    Launch,
+    /// A change of a setting that is shared with stock Steam.
+    Config,
 }
 
 /// Values of `signin`. `MockService::new` of `fasteam-auth` knows the same names; this crate must
@@ -144,6 +154,11 @@ pub struct MockSpec {
     pub request_ms: u32,
     /// The stored choice of the user, instead of the one in the file.
     pub presence: Option<Presence>,
+    /// Starting games.
+    pub play: Box<PlaySpec>,
+    /// Achievements and DLC of every game.
+    pub goals: u32,
+    pub dlc: u32,
 }
 
 impl MockSpec {
@@ -194,6 +209,9 @@ impl MockSpec {
             read_ms: 0,
             request_ms: 0,
             presence: None,
+            play: Box::default(),
+            goals: 20,
+            dlc: 3,
         };
         for pair in s.split(',') {
             let (key, value) = pair.split_once('=').ok_or(())?;
@@ -231,6 +249,9 @@ impl MockSpec {
                         "friends" => MockHang::Friends,
                         "link" => MockHang::Link,
                         "say" => MockHang::Say,
+                        "cloud" => MockHang::Cloud,
+                        "launch" => MockHang::Launch,
+                        "config" => MockHang::Config,
                         _ => return Err(()),
                     }
                 }
@@ -322,6 +343,9 @@ impl MockSpec {
                         _ => return Err(()),
                     })
                 }
+                "goals" => spec.goals = number(0, MAX_GOALS)?,
+                "dlc" => spec.dlc = number(0, MAX_DLC)?,
+                _ if spec.play.set(key, value)? => {}
                 _ => return Err(()),
             }
         }
@@ -420,6 +444,7 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
             code: ERROR_REGISTRY_IO_FAILED,
         }));
     }
+    let content = MockContent::new(spec);
     Ok(Box::new(MockCore {
         spec: spec.clone(),
         site: site.clone(),
@@ -430,8 +455,23 @@ pub(crate) fn open(site: &Site, spec: &MockSpec) -> Result<Box<dyn Core>, OpenEr
         goodbye: None,
         logon: Logon::Out,
         logging_off: false,
-        content: MockContent::new(spec),
         social: MockSocial::new(spec),
+        extra: MockExtra::new(
+            spec.goals,
+            spec.dlc,
+            spec.hang == MockHang::Config,
+            Journal::new(spec.folder()),
+        ),
+        play: {
+            let journal = Journal::new(spec.folder());
+            let mut play = MockPlay::of_core((*spec.play).clone(), spec.hang, journal);
+            // For this one alone the rest of the mock does not say what the row says.
+            play.set_install(content.licensed(), content.state_of(content.licensed()));
+            play
+        },
+        play_events: Vec::new(),
+        played_at: Instant::now(),
+        content,
         // Not zero, so that every page is really written.
         _ballast: std::hint::black_box(vec![1; spec.ballast_mb as usize * 1024 * 1024]),
         _spinner: (spec.spin_pct > 0).then(|| Spinner::start(spec.spin_pct)),
@@ -478,6 +518,11 @@ struct MockCore {
     logging_off: bool,
     content: MockContent,
     social: MockSocial,
+    play: MockPlay,
+    /// Of the last step.
+    play_events: Vec<PlayEvent>,
+    played_at: Instant,
+    extra: MockExtra,
     _ballast: Vec<u8>,
     _spinner: Option<Spinner>,
     _lock: InstallLock,
@@ -486,7 +531,13 @@ struct MockCore {
 }
 
 impl MockCore {
+    /// Those of the file or the key, and those that we have started.
     fn games(&self) -> u32 {
+        self.play.set_outside(self.outside_games());
+        self.play.games_running()
+    }
+
+    fn outside_games(&self) -> u32 {
         self.spec
             .folder()
             .and_then(|folder| std::fs::read_to_string(folder.join("games")).ok())
@@ -578,7 +629,18 @@ impl Core for MockCore {
             self.logon = logon;
             on(CoreEvent::Logon(logon));
         }
-        self.content.step(logon, on);
+        self.content.step(logon, &mut |event| {
+            if let CoreEvent::AppState { app, state, .. } = event {
+                self.play.set_install(app, state);
+            }
+            on(event);
+        });
+        self.play.set_online(logon == Logon::In);
+        let now = Instant::now();
+        let time = now - std::mem::replace(&mut self.played_at, now);
+        self.play_events = self
+            .play
+            .step(time.as_millis().try_into().unwrap_or(u32::MAX));
         self.social.step(logon == Logon::In, on);
         Ok(())
     }
@@ -746,6 +808,20 @@ impl Core for MockCore {
         self.social.pushes(on)
     }
 
+    fn play(&mut self) -> Option<&mut dyn PlayCore> {
+        self.play.set_outside(self.outside_games());
+        Some(&mut self.play)
+    }
+
+    fn extras(&mut self) -> Option<&mut dyn ExtraCore> {
+        self.play.set_outside(self.outside_games());
+        Some(self)
+    }
+
+    fn play_events(&mut self) -> Vec<PlayEvent> {
+        std::mem::take(&mut self.play_events)
+    }
+
     #[cfg(feature = "attended")]
     fn social_probe(&mut self) -> crate::SocialProbe {
         self.social.probe()
@@ -785,6 +861,7 @@ impl Core for MockCore {
         if self.spec.close_hang {
             hang();
         }
+        self.play.close();
         self.witness.look(&self.site.key);
         // The real core does this even when another Steam owns the key by now.
         self.site.key.write_user(0);
@@ -798,13 +875,58 @@ impl Core for MockCore {
     }
 }
 
+impl MockCore {
+    fn pages(&mut self) -> Pages<'_> {
+        self.extra.with(self.play.known())
+    }
+}
+
+/// The downloads and the start of games have to know what was accepted here.
+impl ExtraCore for MockCore {
+    fn licence_pages(&mut self, pages: &'static str) {
+        self.pages().licence_pages(pages);
+        self.play.set_licence(self.extra.pages(), false);
+    }
+    fn licences(&mut self, app: u32) -> Result<Vec<Licence>, CoreError> {
+        self.pages().licences(app)
+    }
+    fn accept(
+        &mut self,
+        app: u32,
+        id: &str,
+        version: i32,
+    ) -> Result<Result<(), PlayWhy>, CoreError> {
+        let result = self.pages().accept(app, id, version)?;
+        if result.is_ok() {
+            self.play.set_licence(self.extra.pages(), true);
+            self.content.accept_licence();
+        }
+        Ok(result)
+    }
+    fn launch_text(&mut self, app: u32) -> LaunchText {
+        self.pages().launch_text(app)
+    }
+    fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy> {
+        self.pages().set_launch_text(app, text, run_open)
+    }
+    fn goals(&mut self, app: u32, now: Instant) -> Option<Goals> {
+        self.pages().goals(app, now)
+    }
+    fn look(&mut self, goals: &mut Goals, now: Instant) -> Result<Look, CoreError> {
+        self.pages().look(goals, now)
+    }
+    fn dlc(&mut self, app: u32) -> Result<Option<Vec<Dlc>>, CoreError> {
+        self.pages().dlc(app)
+    }
+}
+
 fn hang_if(yes: bool) {
     if yes {
         hang();
     }
 }
 
-fn hang() -> ! {
+pub(crate) fn hang() -> ! {
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
@@ -850,6 +972,7 @@ impl Drop for Spinner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::play::{Closed, Down, OpenRun, Prepare, Ready};
     use crate::testing::{unique_id, FakeProcess, KeyCleanup};
     use crate::{KeyWatch, Mode};
 
@@ -877,6 +1000,8 @@ mod tests {
         assert!(!s.web_selftest && s.presence.is_none());
         assert_eq!((s.quiet, s.news_ms), (false, 0));
         assert_eq!((s.read_ms, s.request_ms), (0, 0));
+        assert_eq!((s.goals, s.dlc), (20, 3));
+        assert_eq!((s.play.play_ms, s.play.accounts), (3000, 1));
         assert_eq!(Mode::Mock(s).instance().as_deref(), Some("mock-a1"));
         assert_eq!(Mode::Real.instance(), None);
     }
@@ -912,6 +1037,9 @@ mod tests {
         assert_eq!((s.chat_every_ms, s.offline_msgs), (5000, 999));
         assert!(s.web_selftest && s.presence == Some(Presence::Online));
         assert_eq!((s.quiet, s.news_ms, s.read_ms), (true, 1, 2));
+        let s = MockSpec::parse("id=a,down=conflict,play_ms=5,goals=1000,dlc=512").unwrap();
+        assert_eq!((s.play.down, s.play.play_ms), ("conflict", 5));
+        assert_eq!((s.goals, s.dlc), (1000, 512));
         let s = MockSpec::parse("id=a,friends=2499,request_ms=3").unwrap();
         assert_eq!(s.request_ms, 3);
         for (name, chat) in [
@@ -971,6 +1099,9 @@ mod tests {
             ("friends", MockHang::Friends),
             ("link", MockHang::Link),
             ("say", MockHang::Say),
+            ("cloud", MockHang::Cloud),
+            ("launch", MockHang::Launch),
+            ("config", MockHang::Config),
         ] {
             let s = MockSpec::parse(&format!("id=a,hang=log-on,hang={name}")).unwrap();
             assert_eq!(s.hang, hang, "the last one counts");
@@ -1033,6 +1164,10 @@ mod tests {
             "id=a,offline_msgs=1000",
             "id=a,link=no",
             "id=a,presence=away",
+            "id=a,down=",
+            "id=a,processes=3",
+            "id=a,goals=1001",
+            "id=a,dlc=513",
             "id=a,log_off_ms=x",
             "id=a,hang=1",
             "id=a,close_hang=2",
@@ -1651,6 +1786,209 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read, [Ok(0), Ok(3), Ok(1)]);
         assert_eq!(sent, Ok(Answer::Sent));
+    }
+
+    type Try<'a, T> = dyn FnMut(&mut dyn PlayCore, &[PlayEvent]) -> Option<T> + 'a;
+
+    /// Steps the core until `ready` gives something.
+    fn step_for<T>(core: &mut dyn Core, ready: &mut Try<T>) -> T {
+        let start = Instant::now();
+        loop {
+            core.step(&mut |_| {}).unwrap();
+            let events = core.play_events();
+            if let Some(found) = ready(core.play().unwrap(), &events) {
+                return found;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "stuck");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Everything up to the order before the start.
+    fn open_run(core: &mut dyn Core, n: u32) -> OpenRun {
+        let app = mock_app_id(n);
+        step_for(core, &mut |play, _| {
+            let ready = play.prepare(app, Prepare::Rules).unwrap();
+            assert!(!matches!(ready, Ready::No(_)), "{ready:?}");
+            (ready == Ready::Done).then_some(())
+        });
+        let run = core.play().unwrap().run_open(app, 0).unwrap();
+        run.ok().unwrap()
+    }
+
+    fn until_good(core: &mut dyn Core, run: &mut OpenRun) {
+        let mut seen = None;
+        step_for(core, &mut |play, events| {
+            for event in events {
+                if let PlayEvent::Synced { result, .. } = event {
+                    seen = Some(*result);
+                }
+            }
+            let down = play.run_down(run, seen).unwrap();
+            assert!(!matches!(down, Down::Bad(_)), "{down:?}");
+            (down == Down::Good).then_some(())
+        });
+    }
+
+    #[test]
+    fn a_whole_run_with_its_journal() {
+        use fasteam_ipc::Why;
+        let (mut core, site, _cleanup) = content_core(",play_ms=100,sync_ms=20,start_ms=10");
+        let id = site.lock.rsplit('-').next().unwrap();
+        let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let dir = base.join("fasteam").join(format!("mock-{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = mock_app_id(6);
+        let core = core.as_mut();
+        assert!(core.play().unwrap().watches_saves());
+        let mut run = open_run(core, 6);
+        until_good(core, &mut run);
+        core.play().unwrap().run_start(&mut run).unwrap();
+        let game = |ended| {
+            move |_: &mut dyn PlayCore, events: &[PlayEvent]| {
+                events
+                    .contains(&PlayEvent::Game { app, ended })
+                    .then_some(())
+            }
+        };
+        step_for(core, &mut game(false));
+        // It counts for everything else, too.
+        assert_eq!(core.games_running(), Ok(1));
+        let go = core.order(&Order::Go(mock_app_id(9)));
+        assert_eq!(go, Ok(Answer::No(Why::GameRuns, 0)));
+        step_for(core, &mut game(true));
+        assert_eq!(core.games_running(), Ok(0));
+        let closed = core.play().unwrap().run_close(run, true).unwrap();
+        assert!(matches!(closed, Closed::Upload));
+        step_for(core, &mut |play, _| {
+            let saved = play.saved(app).unwrap();
+            (!saved.busy && saved.state == 2).then_some(())
+        });
+        let journal = std::fs::read_to_string(dir.join("journal")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let lines: Vec<_> = journal.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "SynchronizeApp n=6 mode=1 flags=2 state=2",
+                "LaunchApp n=6 option=0 state=2",
+                "SynchronizeApp n=6 mode=2 flags=4 state=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_game_from_outside_and_an_uninstall_count_for_a_start() {
+        let (mut core, _site, _cleanup) = content_core(",games=1,uninstall_ms=1");
+        let app = mock_app_id(6);
+        let core = core.as_mut();
+        step_for(core, &mut |play, _| {
+            (play.prepare(app, Prepare::Rules).unwrap() == Ready::Done).then_some(())
+        });
+        let open = core.play().unwrap().run_open(app, 0).unwrap();
+        assert_eq!(open.err(), Some(PlayWhy::GameRuns));
+
+        let (mut core, _site, _cleanup) = content_core(",uninstall_ms=1");
+        let core = core.as_mut();
+        assert_eq!(core.order(&Order::Uninstall(app)), Ok(Answer::Sent));
+        step_for(core, &mut |play, _| {
+            (play.play_facts(app).unwrap().why == PlayWhy::NotInstalled).then_some(())
+        });
+    }
+
+    #[test]
+    fn the_page_of_a_game() {
+        use crate::LicenceState::{Accepted, InSteam, Open};
+        use fasteam_ipc::Why;
+        let (mut core, _site, _cleanup) = content_core(",goals=120,dlc=2");
+        let core = core.as_mut();
+        let app = mock_app_id(7);
+        let id = format!("{app}_eula_0");
+        let install = Order::Install { app, folder: 0 };
+        assert_eq!(core.order(&install), Ok(Answer::No(Why::Eula, 0)));
+        assert!(core.play().unwrap().play_facts(app).unwrap().why == PlayWhy::Licence);
+        let page = core.extras().unwrap();
+        let state = |page: &mut dyn ExtraCore| page.licences(app).unwrap()[0].state;
+        assert_eq!(state(page), InSteam, "nobody has said where its page is");
+        page.licence_pages("pages.example/");
+        assert_eq!(state(page), Open);
+        assert_eq!(page.accept(app, &id, 2).unwrap(), Err(PlayWhy::Failed));
+        assert_eq!(page.accept(app, &id, 1).unwrap(), Ok(()));
+        assert_eq!(state(page), Accepted);
+        assert!(page.licences(mock_app_id(6)).unwrap().is_empty());
+
+        let text = |text: &str| Secret::from_vec(text.as_bytes().to_vec());
+        assert!(page.launch_text(app) == LaunchText::Known(text("")));
+        let long = "a".repeat(1025);
+        for (new, open, want) in [
+            ("-w", true, Err(PlayWhy::Busy)),
+            (long.as_str(), false, Err(PlayWhy::Failed)),
+            (&long[1..], false, Ok(())),
+            ("-w", false, Ok(())),
+        ] {
+            assert_eq!(page.set_launch_text(app, &text(new), open), want);
+        }
+        assert!(page.launch_text(app) == LaunchText::Known(text("-w")));
+        assert!(page.launch_text(mock_app_id(6)) == LaunchText::Known(text("")));
+
+        let now = Instant::now();
+        let mut goals = page.goals(app, now).unwrap();
+        let mut all = Vec::new();
+        loop {
+            let Look::Some { goals, last } = page.look(&mut goals, now).unwrap() else {
+                panic!("nothing");
+            };
+            all.extend(goals);
+            if last {
+                break;
+            }
+        }
+        assert_eq!(all.len(), 120);
+        assert!(all
+            .iter()
+            .all(|g| g.name.is_empty() == (g.hidden && !g.achieved)));
+        assert!(all.iter().any(|g| g.name.is_empty()));
+        assert_eq!(page.dlc(app).unwrap().unwrap().len(), 2);
+
+        // Now it can be installed, and then it can be started.
+        assert!(core.play().unwrap().play_facts(app).unwrap().why == PlayWhy::NotInstalled);
+        assert_eq!(core.order(&install), Ok(Answer::Sent));
+    }
+
+    #[test]
+    fn hanging_orders_for_a_game() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        for name in ["cloud", "launch", "config"] {
+            let (tx, rx) = channel();
+            // Left hanging on purpose; it ends with the test process.
+            std::thread::spawn(move || {
+                let spec = format!(",sync_ms=5,hang={name}");
+                let (mut core, _site, _cleanup) = content_core(&spec);
+                let core = core.as_mut();
+                match name {
+                    "config" => {
+                        tx.send(()).unwrap();
+                        let text = Secret::from_vec(b"-w".to_vec());
+                        let page = core.extras().unwrap();
+                        let _ = page.set_launch_text(mock_app_id(6), &text, false);
+                    }
+                    "cloud" => {
+                        tx.send(()).unwrap();
+                        open_run(core, 6);
+                    }
+                    _ => {
+                        let mut run = open_run(core, 6);
+                        until_good(core, &mut run);
+                        tx.send(()).unwrap();
+                        core.play().unwrap().run_start(&mut run).unwrap();
+                    }
+                }
+                drop(tx);
+            });
+            rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let next = rx.recv_timeout(Duration::from_millis(500));
+            assert_eq!(next, Err(RecvTimeoutError::Timeout), "{name}");
+        }
     }
 
     #[test]

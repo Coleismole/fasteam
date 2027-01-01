@@ -10,6 +10,26 @@ use std::path::{Path, PathBuf};
 
 const APP: u32 = 2_000_000_060;
 
+/// For the tests of the whole core: every method answers as for a game with everything in order.
+/// The calls so far stay.
+pub fn answer_well() {
+    world(|w| {
+        *w = World {
+            answer: 1,
+            state: 2,
+            count: 1,
+            left: Some(0),
+            calls: std::mem::take(&mut w.calls),
+            ..World::default()
+        }
+    });
+}
+
+/// From now on the methods that only give a number say no.
+pub fn answer_no() {
+    world(|w| w.answer = 0);
+}
+
 /// What the fake methods have seen, and what they answer.
 #[derive(Default)]
 struct World {
@@ -143,7 +163,7 @@ extern "system" fn sync(_: Obj, app: u32, mode: u32, flags: u64) -> u8 {
     note("sync", &[app.into(), mode.into(), flags]) as u8
 }
 
-const TARGETS: [&[fn() -> usize]; 5] = [
+pub const TARGETS: [&[fn() -> usize]; 5] = [
     &[|| options as *const () as usize],
     &[
         || up_to_date as *const () as usize,
@@ -169,7 +189,7 @@ const TARGETS: [&[fn() -> usize]; 5] = [
         || sync as *const () as usize,
     ],
 ];
-const TABLES: [(&str, &[Method]); 5] = [
+pub const TABLES: [(&str, &[Method]); 5] = [
     (APPS_CLASS, &APPS),
     (MANAGER_CLASS, &MANAGER),
     ("IClientUserMap", &USER),
@@ -242,7 +262,7 @@ fn calls() -> (FakeImage, Calls) {
     (fake, calls.unwrap())
 }
 
-fn seen() -> Vec<(&'static str, Vec<u64>)> {
+pub fn seen() -> Vec<(&'static str, Vec<u64>)> {
     world(|w| std::mem::take(&mut w.calls))
 }
 

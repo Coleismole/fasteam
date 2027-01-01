@@ -32,6 +32,10 @@ impl LicenceId {
 
     /// Whether the web window would show the page at `url`. `pages` is as for `Extras::new`.
     fn has_page(&self, url: &str, pages: &str) -> bool {
+        // Nobody has said yet where the pages are.
+        if pages.is_empty() {
+            return false;
+        }
         let rest = url.strip_prefix("https:").or(url.strip_prefix("http:"));
         let rest = match rest {
             Some(rest) => rest.strip_prefix("//"),
@@ -211,6 +215,7 @@ mod tests {
         for start in ["https://", "http://", "//", ""] {
             assert!(id.has_page(&format!("{start}store.example/eula/10_eula_0"), PAGES));
         }
+        assert!(!id.has_page("https://10_eula_0", ""));
         for bad in [
             "",
             "https://store.example/eula/10_eula_1",

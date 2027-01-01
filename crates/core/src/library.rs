@@ -250,7 +250,7 @@ impl Library {
         if minutes.is_some() {
             flags |= MINUTES_KNOWN;
         }
-        let last_played = self.last_played.as_ref().map(|m| (m.call)(m.this, id));
+        let last_played = self.last_played(id);
         if last_played.is_some() {
             flags |= PLAYED_KNOWN;
         }
@@ -294,6 +294,30 @@ impl Library {
         let text = text.checked()?;
         let len = text.iter().position(|&c| c == 0).unwrap_or(text.len());
         Ok(String::from_utf8_lossy(&text[..len]).into_owned())
+    }
+
+    /// One entry of the app data as it is. Empty if the core does not know it, or if this build
+    /// cannot say.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn raw(&self, id: u32, key: &CStr) -> Result<String, CoreError> {
+        let text = match self.data {
+            Some(_) => self.text(id, key)?,
+            None => String::new(),
+        };
+        // The rest may be missing. No rule takes a path like this for a good one.
+        let cut = text.len() >= MAX_TEXT - 1 && key.to_bytes().starts_with(b"ufs/");
+        Ok(if cut { "..".to_owned() } else { text })
+    }
+
+    /// `None` if this build cannot say.
+    ///
+    /// # Safety
+    /// As for `owned`.
+    pub unsafe fn last_played(&self, id: u32) -> Option<u32> {
+        let m = self.last_played.as_ref()?;
+        Some((m.call)(m.this, id))
     }
 
     unsafe fn minutes(&self, id: u32) -> Result<Option<u32>, CoreError> {

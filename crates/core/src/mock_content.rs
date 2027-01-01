@@ -80,6 +80,7 @@ pub(crate) struct MockContent {
     /// When the redistributables are finished, and what comes after them.
     redist: Option<(Instant, u32)>,
     redist_wanted: bool,
+    licence_accepted: bool,
     removing: Option<(u32, Instant)>,
     /// State changes that the next step reports.
     changes: Vec<CoreEvent>,
@@ -116,12 +117,22 @@ impl MockContent {
             stopped_at: None,
             redist: None,
             redist_wanted: true,
+            licence_accepted: false,
             removing: None,
             changes: Vec::new(),
             stepped_at: Instant::now(),
             #[cfg(feature = "attended")]
             only: None,
         }
+    }
+
+    /// The app with a licence.
+    pub fn licensed(&self) -> u32 {
+        mock_app_id(WITH_LICENCE)
+    }
+
+    pub fn accept_licence(&mut self) {
+        self.licence_accepted = true;
     }
 
     pub fn reach(&self) -> Reach {
@@ -429,7 +440,7 @@ impl Ask for MockContent {
     }
 
     fn has_licence(&self, app: u32) -> Result<bool, CoreError> {
-        Ok(index(app) == Some(WITH_LICENCE))
+        Ok(index(app) == Some(WITH_LICENCE) && !self.licence_accepted)
     }
 
     fn replaces(&self, _app: u32) -> Result<bool, CoreError> {

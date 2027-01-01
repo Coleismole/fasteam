@@ -236,8 +236,8 @@ pub(crate) mod fake {
     };
 
     const TEXT: usize = 0x1000;
-    const DATA: usize = 0x18_0000;
-    pub const SIZE: usize = 0x1C_0000;
+    const DATA: usize = 0x28_0000;
+    pub const SIZE: usize = 0x2C_0000;
     pub const STAMP: u32 = 0x1234_5678;
     /// Counts as tested. `STAMP` does not.
     pub const TESTED_STAMP: u32 = 0x1234_5679;

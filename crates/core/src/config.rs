@@ -30,10 +30,11 @@ pub(crate) const METHODS: [Method; 4] = [
     of("SetString", 0xB94B_F8CA, 0xBCC4_75D2),
 ];
 
-type GetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> i32;
-type SetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> u8;
-type GetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> *const c_char;
-type SetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> u8;
+pub(crate) type GetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> i32;
+pub(crate) type SetInt = unsafe extern "system" fn(Obj, i32, *const c_char, i32) -> u8;
+pub(crate) type GetString =
+    unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> *const c_char;
+pub(crate) type SetString = unsafe extern "system" fn(Obj, i32, *const c_char, *const c_char) -> u8;
 
 /// Never written, by nobody. No `LicenceId` has this form.
 const NEVER_SET: &str = "fasteam-never-set";
@@ -74,6 +75,24 @@ impl Config {
             set_int: find(1, gates.accept).map(|a| function(a)),
             get_string: find(2, true).map(|a| function(a)),
             set_string: find(3, gates.text).map(|a| function(a)),
+        }
+    }
+
+    /// The store of the mock, so that it has the same checks in front of it. No gate counts there.
+    ///
+    /// # Safety
+    /// The methods must be those of `this`, which has to stay valid as long as the result is used.
+    pub unsafe fn of_mock(
+        this: Obj,
+        (get_int, set_int): (GetInt, SetInt),
+        (get_string, set_string): (GetString, SetString),
+    ) -> Self {
+        Self {
+            this,
+            get_int: Some(get_int),
+            set_int: Some(set_int),
+            get_string: Some(get_string),
+            set_string: Some(set_string),
         }
     }
 

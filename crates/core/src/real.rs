@@ -4,10 +4,14 @@
 //! from what we know, we refuse before calling it.
 
 use crate::active_process::{read_value, ActiveProcess, Saved, Value, Witness};
+use crate::config::GET_CONFIG_IFACE;
 use crate::content::{self, Answer, Content, Facts, Order, Progress};
+use crate::extras::{self, ExtraCore, Extras};
+use crate::goals::GET_STATS_IFACE;
 use crate::guard::Now;
-use crate::library::{Library, MANAGER_CLASS};
+use crate::library::{Library, APPS_CLASS, MANAGER_CLASS};
 use crate::pe::Image;
+use crate::play::{Calls, Play, PlayCore, PlayEvent, GET_STORAGE_IFACE, GET_UTILS_IFACE};
 #[cfg(feature = "attended")]
 use crate::probe::{self, Probe};
 use crate::signature::{Held, Modules};
@@ -32,6 +36,8 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 use windows_sys::Win32::System::Registry::REG_SZ;
 
+mod play;
+
 const DLL: &str = "steamclient64.dll";
 
 pub(crate) type Obj = *mut c_void;
@@ -49,8 +55,9 @@ type ReleaseUser = unsafe extern "system" fn(Obj, Pipe, User);
 const GET_USER_IFACE: usize = 8;
 const GET_APPS_IFACE: usize = 17;
 const GET_MANAGER_IFACE: usize = 43;
-/// The form of these three and of the ones in social.rs.
+/// The form of these three and of all others but the one for `GET_UTILS_IFACE`.
 type GetIface = unsafe extern "system" fn(Obj, User, Pipe) -> Obj;
+type GetUtilsIface = unsafe extern "system" fn(Obj, Pipe) -> Obj;
 const RUN_FRAME: usize = 19;
 type RunFrame = unsafe extern "system" fn(Obj);
 const SHUTDOWN: usize = 49;
@@ -296,6 +303,30 @@ unsafe fn start(
     let manager_methods = image.methods_of(manager, MANAGER_CLASS);
     let trust = builds::trust(image.build());
     let social = Social::new(image, trust, &interface);
+    // Of any other build we do not even know whether the slots still are what they were.
+    let (calls, extras) = if trust == Trust::Tested {
+        let apps_methods = image.methods_of(apps, APPS_CLASS);
+        let of_apps = (apps, &apps_methods);
+        let of_manager = (manager, &manager_methods);
+        let get_utils: GetUtilsIface = session.engine.method(GET_UTILS_IFACE);
+        let utils = get_utils(engine, session.pipe);
+        let storage = interface(GET_STORAGE_IFACE);
+        let rest = [GET_CONFIG_IFACE, GET_STATS_IFACE].map(interface);
+        let of_user = (user, &methods);
+        (
+            Calls::new(image, trust, of_apps, of_manager, of_user, storage, utils),
+            Extras::new(
+                image,
+                trust,
+                of_apps,
+                of_manager,
+                rest,
+                extras::Gates::PROVEN,
+            ),
+        )
+    } else {
+        (None, None)
+    };
     #[cfg(feature = "attended")]
     let attended = Attended::new(&methods, manager, &manager_methods);
     Ok(SteamCore {
@@ -308,6 +339,10 @@ unsafe fn start(
         library: Library::new(image, user, &methods, apps, manager, &manager_methods),
         content: Content::new(image, manager, &manager_methods, trust, modules.dir()),
         social,
+        play: Play::new(),
+        calls,
+        extras,
+        play_events: Vec::new(),
         modules,
         signature_ms: 0,
         #[cfg(feature = "attended")]
@@ -410,6 +445,12 @@ pub(crate) struct SteamCore {
     library: Library,
     content: Content,
     social: Social,
+    play: Play,
+    /// `None` if this build cannot start games.
+    calls: Option<Calls>,
+    extras: Option<Extras>,
+    /// Of the last step.
+    play_events: Vec<PlayEvent>,
     modules: Modules,
     signature_ms: u32,
     #[cfg(feature = "attended")]
@@ -543,6 +584,18 @@ impl CallbackMsg {
             _ => None,
         }
     }
+
+    /// The same for games and saves. What is read of them is in `play::event`.
+    ///
+    /// # Safety
+    /// As for `event`.
+    unsafe fn play_event(&self) -> Option<PlayEvent> {
+        let data = match usize::try_from(self.len) {
+            Ok(len) if !self.data.is_null() => std::slice::from_raw_parts(self.data, len),
+            _ => &[],
+        };
+        crate::play::event(self.id, data)
+    }
 }
 
 impl SteamCore {
@@ -582,6 +635,7 @@ impl Core for SteamCore {
             // Before the frame, because the core may clear the value inside it.
             self.session.look();
         }
+        self.play_events.clear();
         let pipe = self.session.pipe;
         // SAFETY: pointers checked in `start`, used on the thread that created them.
         let state = unsafe {
@@ -598,6 +652,10 @@ impl Core for SteamCore {
                 }
                 // The payload is gone after the free, so read it first.
                 let event = msg.event();
+                if let Some(event) = msg.play_event() {
+                    self.play.notice(event);
+                    self.play_events.push(event);
+                }
                 #[cfg(feature = "attended")]
                 if !self.attended.callbacks.contains(&(msg.id, msg.len)) {
                     self.attended.callbacks.push((msg.id, msg.len));
@@ -728,12 +786,39 @@ impl Core for SteamCore {
 
     fn facts(&mut self, app: u32) -> Result<Facts, CoreError> {
         // SAFETY: as in `step`.
-        unsafe { self.content.facts(app, self.now(), &self.library) }
+        unsafe {
+            self.content.facts(app, self.now(), &self.library, &|app| {
+                self.licences_accepted(app)
+            })
+        }
     }
 
     fn order(&mut self, order: &Order) -> Result<Answer, CoreError> {
         // SAFETY: as in `step`.
-        unsafe { self.content.order(order, self.now(), &self.library) }
+        unsafe {
+            self.content
+                .order(order, self.now(), &self.library, &|app| {
+                    self.licences_accepted(app)
+                })
+        }
+    }
+
+    fn play(&mut self) -> Option<&mut dyn PlayCore> {
+        match self.calls {
+            Some(_) => Some(self),
+            None => None,
+        }
+    }
+
+    fn extras(&mut self) -> Option<&mut dyn ExtraCore> {
+        match self.extras {
+            Some(_) => Some(self),
+            None => None,
+        }
+    }
+
+    fn play_events(&mut self) -> Vec<PlayEvent> {
+        std::mem::take(&mut self.play_events)
     }
 
     fn social_reach(&self) -> SocialReach {
@@ -916,6 +1001,8 @@ mod tests {
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
 
+    /// Starting games, and the page of a game.
+    mod play_calls;
     /// The calls for friends and chat.
     mod social_calls;
 
@@ -939,6 +1026,8 @@ mod tests {
         manager_iface: Obj,
         /// Friends, shared connection, requests.
         social_ifaces: [Obj; 3],
+        /// In the order of `play_calls::IFACES`.
+        play_ifaces: [Obj; 4],
         login: Vec<(String, String)>,
         /// Ids that the core says are owned.
         owned: Vec<u32>,
@@ -1089,6 +1178,25 @@ mod tests {
             is_engine(this) && (user, pipe) == (USER, PIPE),
         );
         world(|w| w.manager_iface)
+    }
+    fn play_iface(which: usize, this: Obj, ids: (User, Pipe)) -> Obj {
+        note(
+            play_calls::IFACES[which].2,
+            is_engine(this) && ids == (USER, PIPE),
+        );
+        world(|w| w.play_ifaces[which])
+    }
+    extern "system" fn get_utils_iface(this: Obj, pipe: Pipe) -> Obj {
+        play_iface(0, this, (USER, pipe))
+    }
+    extern "system" fn get_storage_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        play_iface(1, this, (user, pipe))
+    }
+    extern "system" fn get_config_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        play_iface(2, this, (user, pipe))
+    }
+    extern "system" fn get_stats_iface(this: Obj, user: User, pipe: Pipe) -> Obj {
+        play_iface(3, this, (user, pipe))
     }
     /// Slot of the engine, class, and methods, in the order of `World::social_ifaces`.
     const SOCIAL: [(usize, &str, &[content::Method]); 3] = [
@@ -1414,6 +1522,10 @@ mod tests {
                 (13, get_friends_iface as *const ()),
                 (52, get_requests_iface as *const ()),
                 (69, get_link_iface as *const ()),
+                (14, get_utils_iface as *const ()),
+                (21, get_stats_iface as *const ()),
+                (24, get_storage_iface as *const ()),
+                (44, get_config_iface as *const ()),
                 (49, shutdown as *const ()),
             ] {
                 engine[slot].1 = function as usize;
@@ -1435,8 +1547,10 @@ mod tests {
                 ),
             ];
             user.extend(traps);
+            user.extend(play_calls::methods("IClientUserMap"));
             let mut apps = vec![("GetAppData", get_app_data as *const () as usize)];
             apps.extend(traps);
+            apps.extend(play_calls::methods("IClientAppsMap"));
             let mut manager = vec![
                 (
                     "GetAppInstallState",
@@ -1480,6 +1594,7 @@ mod tests {
                 ("BIsLibraryFolderMounted", is_mounted as *const () as usize),
             ]);
             manager.extend(traps);
+            manager.extend(play_calls::methods("IClientAppManagerMap"));
             let mut marks = Vec::new();
             for m in content::HOLD.iter().chain(&content::CHANGE) {
                 marks.extend(m.marks.map(|mark| (m.name, mark.to_le_bytes().to_vec())));
@@ -1560,6 +1675,17 @@ mod tests {
                 }
                 class.obj
             });
+            for class in [user, apps, manager] {
+                play_calls::mark(&fake, class);
+            }
+            let play_ifaces = play_calls::IFACES.map(|(_, class, _)| {
+                let trap = wrong_method as *const () as usize;
+                let mut methods = play_calls::methods(class);
+                methods.extend(NEVER_RESOLVED.map(|name| (name, trap)));
+                let class = fake.add_class(class, &methods);
+                play_calls::mark(&fake, class);
+                class.obj
+            });
             (self.damage)(&fake, engine, user);
             social_calls::reset();
             WORLD.set(Some(World {
@@ -1575,6 +1701,7 @@ mod tests {
                 apps_iface: apps.obj,
                 manager_iface: manager.obj,
                 social_ifaces,
+                play_ifaces,
                 login: Vec::new(),
                 owned: Vec::new(),
                 owned_count: None,
@@ -1896,8 +2023,7 @@ mod tests {
     }
 
     /// Must not appear in any list of methods of this crate.
-    const NEVER_RESOLVED: [&str; 72] = [
-        "LaunchApp",
+    const NEVER_RESOLVED: [&str; 91] = [
         "MoveApp",
         "VerifyApp",
         "SetAppConfigValue",
@@ -1913,8 +2039,6 @@ mod tests {
         "ForceInstallDirOverride",
         "SetDebugInstallDir",
         "MarkContentCorrupt",
-        "RunInstallScript",
-        "ShutdownApp",
         "BuildBackup",
         "BuildInstaller",
         "RestoreAppFromBackup",
@@ -1969,6 +2093,28 @@ mod tests {
         "RequestWebAuthToken",
         "GetCurrentWebAuthToken",
         "SetClientCommandLine",
+        "CancelCurrentAndPendingOperations",
+        "ResolveSyncConflict",
+        "GetPendingRemoteOperationInfo",
+        "ResetFileRequestState",
+        "SetCloudEnabledForAccount",
+        "SetCloudEnabledForApp",
+        "RunAutoCloudOnAppLaunch",
+        "RunAutoCloudOnAppExit",
+        "LoadLocalFileInfoCache",
+        "EvaluateRemoteStorageSyncState",
+        "BKickOtherPlayingSession",
+        "AcceptAllEULAs",
+        "AcceptEULA",
+        "AddShortcut",
+        "RemoveShortcut",
+        "SetAchievement",
+        "ClearAchievement",
+        "StoreStats",
+        "ResetAllStats",
+        "IndicateAchievementProgress",
+        "UploadLeaderboardScore",
+        "CheckBetaPassword",
     ];
 
     /// The closed list: section 6.2 of the Phase 1 and Phase 2 specs, 4.1 of Phase 3 and
@@ -2600,7 +2746,11 @@ mod tests {
                 ..Setup::good()
             }
             .start();
-            assert_eq!(calls()[5..], *want);
+            let calls = calls();
+            let (friends, play) = calls[5..].split_at(want.len());
+            assert_eq!(friends, want);
+            let ifaces = ["get utils", "get storage", "get config", "get stats"];
+            assert_eq!(play, if tested { &ifaces[..] } else { &[] });
             // Before the image goes.
             assert!(core.is_ok());
             drop(core);

@@ -6,6 +6,7 @@
 
 use crate::cloud::{Disk, FolderId, Item, Listing, Order, Root};
 use crate::content::{STATE_INSTALLED, STATE_UPDATE};
+use crate::mock::{hang, MockHang};
 use crate::mock_apps::{mock_app, mock_app_id};
 use crate::play::{
     Again, Closed, CloudKind, Down, Gates, Known, Launch, OpenRun, Play, PlayCore, PlayEvent,
@@ -17,6 +18,7 @@ use fasteam_ipc::{Kind as AppKind, INSTALLED, UPDATE_NEEDED};
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::CStr;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use windows_sys::Win32::Foundation::ERROR_GEN_FAILURE;
 
@@ -218,6 +220,37 @@ struct Game {
     hidden: bool,
 }
 
+/// The orders, for a test in another process. Without a file they are only kept in memory.
+#[derive(Clone, Default)]
+pub(crate) struct Journal {
+    file: Option<PathBuf>,
+}
+
+impl Journal {
+    /// Only an existing folder gets the file.
+    pub fn new(folder: Option<PathBuf>) -> Self {
+        Self {
+            file: folder.map(|folder| folder.join("journal")),
+        }
+    }
+
+    /// Before the order is carried out. A test that cannot read it fails, so errors are ignored.
+    pub fn order(&self, call: &str, app: u32, rest: &str) {
+        self.line(&format!("{call} n={}{rest}", index(app)));
+    }
+
+    fn line(&self, line: &str) {
+        let Some(path) = &self.file else {
+            return;
+        };
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path);
+        let _ = file.and_then(|mut file| writeln!(file, "{line}"));
+    }
+}
+
 struct State {
     spec: PlaySpec,
     now: u64,
@@ -241,6 +274,17 @@ struct State {
     moved: bool,
     journal: Vec<String>,
     faults: Vec<&'static str>,
+    // Only for a mock that is a whole core.
+    file: Journal,
+    hang: MockHang,
+    /// Games that are not ours, from the file `games`.
+    outside: u32,
+    /// Install states, as far as downloads have changed them.
+    states: HashMap<u32, u32>,
+    pages: &'static str,
+    licence_accepted: bool,
+    /// `foreign_game` counts from the first sign-in.
+    foreign_waits: bool,
 }
 
 struct Model(RefCell<State>);
@@ -254,6 +298,7 @@ impl State {
     }
 
     fn fault(&mut self, what: &'static str) {
+        self.file.line(&format!("fault: {what}"));
         self.faults.push(what);
     }
 
@@ -597,11 +642,36 @@ impl State {
         1
     }
 
+    fn note(&mut self, app: u32, line: String) {
+        let state = self.state_of(app);
+        self.file.line(&format!("{line} state={state}"));
+        self.journal.push(line);
+    }
+
+    /// As `GetRemoteStorageSyncState` says it.
+    fn state_of(&mut self, app: u32) -> i32 {
+        if !has_cloud(index(app)) {
+            return 0;
+        }
+        if self.syncing(app) {
+            return 3;
+        }
+        let saves = self.saves(app);
+        match (saves.conflict, saves.changed.is_empty()) {
+            (true, _) => 7,
+            (false, true) => 2,
+            (false, false) => 5,
+        }
+    }
+
     fn sync(&mut self, app: u32, order: Order) -> bool {
         let (mode, flags) = order.form();
         let n = index(app);
-        self.journal
-            .push(format!("SynchronizeApp n={n} mode={mode} flags={flags}"));
+        self.note(
+            app,
+            format!("SynchronizeApp n={n} mode={mode} flags={flags}"),
+        );
+        hang_if(self.hang == MockHang::Cloud);
         if app == 0 {
             self.fault("an order for app 0");
             return false;
@@ -664,8 +734,8 @@ impl State {
 
     fn launch(&mut self, app: u32, option: u32) -> u64 {
         let n = index(app);
-        self.journal
-            .push(format!("LaunchApp n={n} option={option}"));
+        self.note(app, format!("LaunchApp n={n} option={option}"));
+        hang_if(self.hang == MockHang::Launch);
         if self.games.iter().any(|game| !game.hidden) {
             self.fault("a second game");
         }
@@ -729,6 +799,12 @@ impl State {
             "ufs/quota" => yes(cloud, "1000000"),
             "ufs/savefiles/0/root" => yes(cloud, "WinSavedGames"),
             "ufs/savefiles/0/path" => yes(cloud, &format!("Sample{n}/{{64BitSteamID}}")),
+            "common/eulas/0/id" => yes(n == WITH_LICENCE, &format!("{app}_eula_0")),
+            "common/eulas/0/url" => yes(
+                n == WITH_LICENCE,
+                &format!("https://{}{app}_eula_0", self.pages),
+            ),
+            "common/eulas/0/version" => yes(n == WITH_LICENCE, "1"),
             "config/launch/2/type" => yes(n == THREE_OPTIONS, "vr"),
             _ if key.starts_with("config/launch/") && key.ends_with("/executable") => {
                 "sample.exe".to_owned()
@@ -815,19 +891,7 @@ impl Valve for Model {
         Valve::state(self, app)
     }
     fn state(&self, app: u32) -> i32 {
-        let mut state = self.state();
-        if !has_cloud(index(app)) {
-            return 0;
-        }
-        if state.syncing(app) {
-            return 3;
-        }
-        let saves = state.saves(app);
-        match (saves.conflict, saves.changed.is_empty()) {
-            (true, _) => 7,
-            (false, true) => 2,
-            (false, false) => 5,
-        }
+        self.state().state_of(app)
     }
     fn syncing(&self, app: u32) -> bool {
         self.state().syncing(app)
@@ -846,15 +910,19 @@ impl Known for Model {
     }
     fn games(&self) -> Option<u32> {
         let state = self.state();
-        Some(match state.spec.late_number as usize {
+        let ours = match state.spec.late_number as usize {
             0 => state.count(),
             late => state.before.get(late - 1).copied().unwrap_or(0),
-        })
+        };
+        Some(ours.saturating_add(state.outside))
     }
     fn text(&self, app: u32, key: &CStr) -> Result<String, CoreError> {
         Ok(self.state().text(app, &key.to_string_lossy()))
     }
     fn install_state(&self, app: u32) -> Result<Option<u32>, CoreError> {
+        if let Some(state) = self.state().states.get(&app) {
+            return Ok(Some(*state));
+        }
         let mut state = 0;
         mock_app(app, &mut |row| {
             if row.flags & INSTALLED != 0 {
@@ -870,13 +938,15 @@ impl Known for Model {
         Ok(Some(state))
     }
     fn install_dir(&self, app: u32) -> Result<Option<String>, CoreError> {
-        Ok(Some(format!("{INSTALLS}\\{app}")))
+        let state = self.state().states.get(&app).copied();
+        let there = state.is_none_or(|state| state & STATE_INSTALLED != 0);
+        Ok(there.then(|| format!("{INSTALLS}\\{app}")))
     }
     fn may_remove(&self, app: u32) -> Result<bool, CoreError> {
         Ok(self.state().saves(app).install.is_some())
     }
     fn licences_accepted(&self, app: u32) -> Result<bool, CoreError> {
-        Ok(index(app) != WITH_LICENCE)
+        Ok(index(app) != WITH_LICENCE || self.state().licence_accepted)
     }
     fn last_played(&self, _app: u32) -> Result<Option<u32>, CoreError> {
         Ok(Some(1_700_000_000))
@@ -940,6 +1010,15 @@ pub struct MockPlay {
     model: Model,
 }
 
+const GONE: &str = "a save is gone";
+const FOREIGN_AFTER: u64 = 5000;
+
+fn hang_if(yes: bool) {
+    if yes {
+        hang();
+    }
+}
+
 const OPEN: Gates = Gates {
     play: true,
     read: true,
@@ -947,7 +1026,7 @@ const OPEN: Gates = Gates {
 
 impl MockPlay {
     pub fn new(spec: PlaySpec) -> Self {
-        let foreign_at = spec.foreign_game.then_some(5000);
+        let foreign_at = spec.foreign_game.then_some(FOREIGN_AFTER);
         Self {
             play: Play::with(OPEN),
             model: Model(RefCell::new(State {
@@ -969,7 +1048,55 @@ impl MockPlay {
                 moved: false,
                 journal: Vec::new(),
                 faults: Vec::new(),
+                file: Journal::default(),
+                hang: MockHang::None,
+                outside: 0,
+                states: HashMap::new(),
+                pages: "",
+                licence_accepted: false,
+                foreign_waits: false,
             })),
+        }
+    }
+
+    /// The part of a whole core, which nobody has signed in yet.
+    pub(crate) fn of_core(spec: PlaySpec, hang: MockHang, file: Journal) -> Self {
+        let core = Self::new(spec);
+        let mut state = core.model.state();
+        state.online = false;
+        state.foreign_waits = state.foreign_at.take().is_some();
+        (state.hang, state.file) = (hang, file);
+        drop(state);
+        core
+    }
+
+    pub(crate) fn set_outside(&self, games: u32) {
+        self.model.state().outside = games;
+    }
+
+    /// A download or an uninstall has changed the files of a game.
+    pub(crate) fn set_install(&mut self, app: u32, install: u32) {
+        let mut state = self.model.state();
+        state.states.insert(app, install);
+        let installed = install & STATE_INSTALLED != 0;
+        state.saves(app).install = installed.then_some(1);
+    }
+
+    /// What the page of a game has changed or asks for.
+    pub(crate) fn set_licence(&mut self, pages: &'static str, accepted: bool) {
+        let mut state = self.model.state();
+        state.pages = pages;
+        state.licence_accepted |= accepted;
+    }
+
+    pub(crate) fn known(&self) -> &dyn Known {
+        &self.model
+    }
+
+    /// The last words of the judge.
+    pub(crate) fn close(&self) {
+        if self.faults().contains(&GONE) {
+            self.model.state().file.line(&format!("fault: {GONE}"));
         }
     }
 
@@ -995,7 +1122,11 @@ impl MockPlay {
     }
 
     pub fn set_online(&mut self, online: bool) {
-        self.model.state().online = online;
+        let mut state = self.model.state();
+        state.online = online;
+        if online && std::mem::take(&mut state.foreign_waits) {
+            state.foreign_at = Some(state.now + FOREIGN_AFTER);
+        }
     }
 
     pub fn is_online(&self) -> bool {
@@ -1083,7 +1214,7 @@ impl MockPlay {
                         .is_some_and(|now| state.follows(*now, *content))
                 };
                 if !there(&saves.here) && !there(&saves.there) {
-                    faults.push("a save is gone");
+                    faults.push(GONE);
                 }
             }
         }

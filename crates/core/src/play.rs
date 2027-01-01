@@ -517,7 +517,7 @@ pub enum Again {
     No(PlayWhy),
 }
 
-/// The calls for the host. They join `Core` once its trait may change.
+/// The calls for the host, see `Core::play`.
 pub trait PlayCore {
     /// False as long as the gates are shut: then no game is started, and nothing is known about
     /// any save.
@@ -1235,4 +1235,4 @@ fn entries(steam: Steam, app: u32) -> Result<Option<Vec<Entry>>, CoreError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -5,33 +5,25 @@
 
 mod active_process;
 mod builds;
-// These four are not joined to `Core` yet: its trait changes only after Phase 4 is merged.
-#[allow(dead_code)]
 mod cloud;
-// This one and the other parts of section 10 wait for the same.
-#[allow(dead_code)]
 mod config;
 mod content;
-#[allow(dead_code)]
 mod extras;
-#[allow(dead_code)]
 mod goals;
 mod guard;
+// For the collections (section 10.5 of docs/phase5/SPEC.md), which are not built yet.
 #[allow(dead_code)]
 mod json;
 mod library;
-#[allow(dead_code)]
 mod licence;
 mod mock;
 mod mock_apps;
 mod mock_content;
-#[allow(dead_code)]
+mod mock_extra;
 mod mock_play;
 mod mock_social;
 mod pe;
-#[allow(dead_code)]
 mod play;
-#[allow(dead_code)]
 mod play_rules;
 #[cfg(feature = "attended")]
 mod probe;
@@ -60,7 +52,11 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
 pub use active_process::KeyWatch;
+pub use config::LaunchText;
 pub use content::{row_flags, Answer, Facts, Order, Progress};
+pub use extras::{Dlc, ExtraCore};
+pub use goals::{Goal, Goals, Look};
+pub use licence::{Licence, LicenceId, LicenceState};
 pub use mock::{MockHang, MockLibrary, MockSpec};
 pub use mock_apps::{mock_app, mock_app_id};
 pub use mock_content::MockFail;
@@ -317,6 +313,20 @@ pub trait Core {
     /// Everything that was pushed since the last call.
     fn pushes(&mut self, _on: &mut dyn FnMut(Push)) -> Result<(), CoreError> {
         Err(social::unsupported())
+    }
+    /// Starting games. `None` if this build cannot do it: then a game can only be started in Steam.
+    /// What the gates allow is asked behind it.
+    fn play(&mut self) -> Option<&mut dyn PlayCore> {
+        None
+    }
+    /// What the page of a game shows besides. `None` if this build cannot do it.
+    fn extras(&mut self) -> Option<&mut dyn ExtraCore> {
+        None
+    }
+    /// What the last step has heard about games and saves, in that order. The next step drops what
+    /// was not taken.
+    fn play_events(&mut self) -> Vec<PlayEvent> {
+        Vec::new()
     }
     /// Opens gates for the rest of this run. Only for `--social-test`.
     #[cfg(feature = "attended")]

@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::ffi::{c_char, CStr, CString};
 use std::time::Duration;
 
-const APP: u32 = 2_000_000_070;
+pub const APP: u32 = 2_000_000_070;
 const OPEN: Gates = Gates {
     read: true,
     accept: true,
     text: true,
 };
-const PAGES: &str = "store.example/eula/";
-const PAGE: &str = "https://store.example/eula/70_eula_0";
+pub const PAGES: &str = "store.example/eula/";
+pub const PAGE: &str = "https://store.example/eula/70_eula_0";
 
 #[derive(Clone, Default)]
 struct FakeGoal {
@@ -202,7 +202,7 @@ extern "system" fn dlc_installed(_: Obj, app: u32, dlc: u32) -> u8 {
     (dlc % 2).try_into().unwrap()
 }
 
-fn tables() -> [(&'static str, Vec<(Method, usize)>); 4] {
+pub fn tables() -> [(&'static str, Vec<(Method, usize)>); 4] {
     let [request_, number_, name_, got_, attribute_] = goals::METHODS;
     let [get_int_, set_int_, get_string_, set_string_] = config::METHODS;
     let [count_, data_] = APPS;
@@ -281,7 +281,7 @@ fn build(damage: Damage, trust: Trust, gates: Gates) -> (FakeImage, Option<Extra
     }
     let image = fake.image().ok().unwrap();
     // SAFETY: the image was made above and is returned with the result.
-    let extras = unsafe {
+    let mut extras = unsafe {
         let apps = image.methods_of(classes[0], APPS_CLASS);
         let manager = image.methods_of(classes[1], MANAGER_CLASS);
         Extras::new(
@@ -290,10 +290,12 @@ fn build(damage: Damage, trust: Trust, gates: Gates) -> (FakeImage, Option<Extra
             (classes[0], &apps),
             (classes[1], &manager),
             [classes[2], classes[3]],
-            PAGES,
             gates,
         )
     };
+    if let Some(extras) = &mut extras {
+        extras.set_pages(PAGES);
+    }
     (fake, extras)
 }
 
@@ -360,6 +362,16 @@ fn key(name: &str) -> String {
     format!("Software\\Valve\\Steam\\Apps\\{APP}\\{name}")
 }
 
+/// For the tests of the whole core.
+pub fn reset() {
+    world(|w| *w = World::default());
+}
+
+pub fn store_of(app: u32, name: &str, value: i32) {
+    let key = format!("Software\\Valve\\Steam\\Apps\\{app}\\{name}");
+    world(|w| w.numbers.insert(key, value));
+}
+
 fn store(name: &str, value: i32) {
     world(|w| w.numbers.insert(key(name), value));
 }
@@ -371,7 +383,7 @@ fn store_text(text: &[u8]) {
     });
 }
 
-fn written() -> Vec<(i32, String, String)> {
+pub fn written() -> Vec<(i32, String, String)> {
     world(|w| std::mem::take(&mut w.written))
 }
 

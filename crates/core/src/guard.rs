@@ -73,8 +73,8 @@ pub(crate) trait Ask {
     /// `None` if this build cannot say.
     fn state(&self, app: u32) -> Result<Option<u32>, CoreError>;
     fn type_known(&self, app: u32) -> Result<bool, CoreError>;
-    /// Whether the app, or a DLC that would come with it, has a licence agreement. Also true if it
-    /// cannot be found out.
+    /// Whether the app has a licence agreement that is not accepted, or a DLC that would come with
+    /// it has any. Also true if it cannot be found out.
     fn has_licence(&self, app: u32) -> Result<bool, CoreError>;
     /// Whether the core uninstalls another app when an install or update of this one is finished.
     /// Also true if it cannot be found out.
@@ -167,6 +167,15 @@ fn uninstall(app: u32, thorough: bool, ask: &dyn Ask) -> Check {
     ask.removable(app, thorough)?;
     // The look at the disk can have taken a while.
     installed_and_none_of(NO_UNINSTALL, app, ask)
+}
+
+/// The checks for an uninstall, without the search for damage.
+pub(crate) fn may_uninstall(app: u32, ask: &dyn Ask) -> Result<bool, CoreError> {
+    match uninstall(app, false, ask) {
+        Ok(()) => Ok(true),
+        Err(No::Why(_)) => Ok(false),
+        Err(No::Core(error)) => Err(error),
+    }
 }
 
 /// `open` tells whether this build may do that with an app in this state.

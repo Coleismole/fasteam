@@ -36,7 +36,7 @@ const REQUEST: u32 = 3;
 const PATIENCE: Duration = Duration::from_secs(10);
 const MAX_GOALS: i32 = 1000;
 /// For one look. Each needs up to five calls.
-const AT_ONCE: i32 = 50;
+pub(crate) const AT_ONCE: i32 = 50;
 /// Longer than any name that is known. One that does not fit is not used.
 const MAX_ID: usize = 256;
 const MAX_NAME: usize = 128;
@@ -70,10 +70,19 @@ pub struct Goals {
     app: u32,
     since: Instant,
     number: Option<i32>,
-    next: i32,
+    pub(crate) next: i32,
 }
 
 impl Goals {
+    pub(crate) fn new(app: u32, now: Instant) -> Self {
+        Self {
+            app,
+            since: now,
+            number: None,
+            next: 0,
+        }
+    }
+
     fn wait(&self, now: Instant) -> Look {
         let late = now.saturating_duration_since(self.since) >= PATIENCE;
         if late {
@@ -117,12 +126,7 @@ impl Stats {
         // What it returns is no proof.
         // SAFETY: see `Extras::new`. The same holds for all calls below.
         unsafe { (self.request)(self.this, app, REQUEST) };
-        Some(Goals {
-            app,
-            since: now,
-            number: None,
-            next: 0,
-        })
+        Some(Goals::new(app, now))
     }
 
     /// Once in each step, until there is no `Wait` and no more to come.

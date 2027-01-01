@@ -44,6 +44,32 @@ impl Gates {
     };
 }
 
+/// The calls for the host, see `Core::extras`.
+pub trait ExtraCore {
+    /// Where the store shows licences, without the scheme and up to the id. This crate names no
+    /// address of Steam. Before this call no licence can be accepted here.
+    fn licence_pages(&mut self, pages: &'static str);
+    fn licences(&mut self, app: u32) -> Result<Vec<Licence>, CoreError>;
+    /// Changes what stock Steam knows, too. Only after the click of the user on this licence, and
+    /// only if its page was open.
+    fn accept(
+        &mut self,
+        app: u32,
+        id: &str,
+        version: i32,
+    ) -> Result<Result<(), PlayWhy>, CoreError>;
+    fn launch_text(&mut self, app: u32) -> LaunchText;
+    /// Changes what stock Steam uses, too. Only after the click of the user. `run_open`: a run of a
+    /// game is not yet over. Takes any app: the caller checks that it is the one on the open page.
+    fn set_launch_text(&mut self, app: u32, text: &Secret, run_open: bool) -> Result<(), PlayWhy>;
+    /// Begins to read the achievements. `None` if this build cannot say.
+    fn goals(&mut self, app: u32, now: Instant) -> Option<Goals>;
+    /// Once in each step, until there is no `Wait` and no more to come.
+    fn look(&mut self, goals: &mut Goals, now: Instant) -> Result<Look, CoreError>;
+    /// `None` if this build cannot say.
+    fn dlc(&mut self, app: u32) -> Result<Option<Vec<Dlc>>, CoreError>;
+}
+
 /// No `Debug`: the name belongs to a game of the user.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Dlc {
@@ -70,8 +96,7 @@ pub(crate) struct Extras {
 
 impl Extras {
     /// `None` if this build is not one that we have run. `config` and `stats` are what the engine
-    /// returned for their slots. `pages` is where the store shows licences, without the scheme and
-    /// up to the id. This crate names no address of Steam.
+    /// returned for their slots.
     ///
     /// # Safety
     /// The objects must be null or readable and stay valid as long as the result is used. All of
@@ -82,7 +107,6 @@ impl Extras {
         apps: Object,
         manager: Object,
         [config, stats]: [Obj; 2],
-        pages: &'static str,
         gates: Gates,
     ) -> Option<Self> {
         if trust != Trust::Tested {
@@ -98,11 +122,21 @@ impl Extras {
             })
         };
         Some(Self {
-            pages,
+            pages: "",
             config: Config::new(image, config, gates),
             stats: gates.read.then(|| Stats::new(image, stats)).flatten(),
             dlc: gates.read.then(dlc).flatten(),
         })
+    }
+
+    /// See `ExtraCore::licence_pages`.
+    pub fn set_pages(&mut self, pages: &'static str) {
+        self.pages = pages;
+    }
+
+    /// Whether the licence agreement of the app itself is no reason against an install or a start.
+    pub fn licences_accepted(&self, known: &dyn Known, app: u32) -> Result<bool, CoreError> {
+        Ok(licence::all_accepted(&self.licences(known, app)?))
     }
 
     pub fn licences(&self, known: &dyn Known, app: u32) -> Result<Vec<Licence>, CoreError> {
@@ -196,4 +230,4 @@ impl DlcCalls {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
