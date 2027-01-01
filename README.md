@@ -326,3 +326,9 @@ with exit code 2 if you have not agreed on the first page of fasteam yet:
   chosen a state.
 - `window-effect` compares the core with a window open, minimised, closed, of another program, and with a slower timer.
   It takes about 12 minutes.
+
+## Licence
+
+The code of fasteam is under the [MIT licence](LICENSE). That covers neither the name Steam nor anything of Valve. The parts
+that others have written keep their own licences. `THIRD-PARTY.txt` in every package lists them, among them
+[Slint](https://slint.dev), which fasteam uses under its royalty-free licence.
