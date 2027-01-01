@@ -337,8 +337,10 @@ pub fn social_reach(reach: SocialReach) -> &'static str {
     }
 }
 
-pub fn mood(mood: Mood) -> &'static str {
+/// `blind`: Steam tells us the states of friends only while we announce one (live test S-1).
+pub fn mood(mood: Mood, blind: bool) -> &'static str {
     match mood {
+        Mood::Offline if blind => "State not known",
         Mood::Offline => "Offline",
         Mood::Online => "Online",
         Mood::Busy => "Busy",

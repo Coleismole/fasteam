@@ -2259,6 +2259,37 @@ fn ends_with(stage: Stage) {
     assert_eq!(test.lines().len(), 0);
 }
 
+/// Live test S-1: without a state of ours the core calls everybody offline.
+#[test]
+fn nobody_is_called_offline_while_nothing_is_announced() {
+    const UNKNOWN: &str = "Ada, state not known";
+    let test = start("friends-blind");
+    test.control("2");
+    let with = |shown| {
+        test.social(Social { shown, ..ONLINE });
+        test.people(&[FriendRow {
+            mood: Mood::Offline,
+            ..friend(1, "Ada")
+        }]);
+    };
+    for (shown, known) in [
+        (Shown::Nothing, false),
+        (Shown::Online, true),
+        (Shown::Offline, false),
+        (Shown::Invisible, true),
+    ] {
+        with(shown);
+        let row = if known { "Ada, offline" } else { UNKNOWN };
+        assert!(test.has_label(AccessibleRole::ListItem, row), "{row}");
+    }
+    // The rows follow without a new list.
+    test.social(Social {
+        shown: Shown::Nothing,
+        ..ONLINE
+    });
+    assert!(test.has_label(AccessibleRole::ListItem, UNKNOWN));
+}
+
 // ---- the web window ----
 
 #[test]
