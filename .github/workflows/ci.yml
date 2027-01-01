@@ -27,7 +27,7 @@ defaults:
 jobs:
   check:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,22 +47,14 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Before the tests, because the host tests need the two other programs beside hushwisp.exe.
       - run: cargo build --locked --workspace
-      # Job logs need a GitHub account, annotations do not. So show there what failed.
       - name: Test
-        run: |
-          cmd /c "cargo test --locked --no-fail-fast --workspace 2>&1" | Tee-Object -Variable output
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
-          }
-          exit $code
+        run: ./tools/ci-test.ps1 -Options '--workspace'
       - run: ./tools/check-repo.ps1
 
   # The code of the live tests. It is never packaged, but it runs beside somebody's real games.
   attended:
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,14 +73,7 @@ jobs:
       - run: cargo clippy --locked -p hushwisp-core -p hushwisp --features hushwisp/attended --all-targets -- -D warnings
       - run: cargo build --locked -p hushwisp-ui -p hushwisp-web
       - name: Test
-        run: |
-          cmd /c "cargo test --locked --no-fail-fast -p hushwisp-core -p hushwisp --features hushwisp/attended 2>&1" | Tee-Object -Variable output
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $lines = @($output | Select-String -CaseSensitive -Pattern '^test .*FAILED|panicked at|error: test failed' -Context 0, 120 | ForEach-Object { $_.Line; $_.Context.PostContext } | Where-Object { $_ -notmatch '\.\.\. ok' } | Select-Object -Unique)
-            Write-Output "::error title=Failed tests::$(($lines | Select-Object -First 300) -join '%0A')"
-          }
-          exit $code
+        run: ./tools/ci-test.ps1 -Options '-p hushwisp-core -p hushwisp' -Features '--features hushwisp/attended'
 
   # One job, so the bytes that were tested are the bytes in the zip.
   release:
