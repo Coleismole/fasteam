@@ -8,9 +8,20 @@ mod builds;
 // These four are not joined to `Core` yet: its trait changes only after Phase 4 is merged.
 #[allow(dead_code)]
 mod cloud;
+// This one and the other parts of section 10 wait for the same.
+#[allow(dead_code)]
+mod config;
 mod content;
+#[allow(dead_code)]
+mod extras;
+#[allow(dead_code)]
+mod goals;
 mod guard;
+#[allow(dead_code)]
+mod json;
 mod library;
+#[allow(dead_code)]
+mod licence;
 mod mock;
 mod mock_apps;
 mod mock_content;
@@ -68,6 +79,10 @@ pub use social::{Ask, Push, Reply, Session, Ticket};
 #[cfg(feature = "attended")]
 pub use social::{SocialProbe, SocialTest};
 pub use stock::ProcessWatch;
+
+/// Opens after R-1 of the live tests. Until then the page of a game says nothing about its cloud and
+/// shows nothing of section 10 of docs/phase5/SPEC.md, and every licence counts as not accepted.
+const PROVEN_READ: bool = false;
 
 pub enum Mode {
     Real,
