@@ -25,9 +25,10 @@ pub fn var(name: &str) -> Option<String> {
     None
 }
 
-/// A time limit of the spec. A test that waits for its end may shorten it.
-pub fn limit(normal: Duration) -> Duration {
-    match var("LIMIT_MS").and_then(|ms| ms.parse().ok()) {
+/// A time limit of the spec. A test that waits for its end may shorten it: `LOCK_MS` is for files that
+/// are in use, `LIMIT_MS` for programs. They are apart because a slow PC needs seconds to start one.
+pub fn limit(name: &str, normal: Duration) -> Duration {
+    match var(name).and_then(|ms| ms.parse().ok()) {
         Some(ms) => normal.min(Duration::from_millis(ms)),
         None => normal,
     }

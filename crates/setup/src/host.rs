@@ -100,7 +100,7 @@ impl Process {
 pub fn runs(program: &Path) -> bool {
     match Process::start(program, &["--version".into()]) {
         Ok(process) => {
-            let code = process.wait(hook::limit(VERSION_LIMIT));
+            let code = process.wait(hook::limit("LIMIT_MS", VERSION_LIMIT));
             if code.is_none() {
                 process.end();
             }
@@ -222,7 +222,7 @@ pub fn quit(place: &Place, programs: &[&Path], repair: bool) -> Result<(Option<W
         let args = with_mock(place, &["--quit-for-setup"]);
         let process = Process::start(program, &args).map_err(|_| End::Failed)?;
         // It must not be ended: a game may be running.
-        let code = process.wait(hook::limit(QUIT_LIMIT));
+        let code = process.wait(hook::limit("LIMIT_MS", QUIT_LIMIT));
         if code != Some(0) {
             log!(Warn, "setup.quit_denied", code = Os(code.unwrap_or(0)));
             return Err(End::NotClosed);
@@ -272,7 +272,7 @@ pub fn start_and_wait(place: &Place, args: &[String]) -> bool {
     };
     let start = Instant::now();
     let mut good = false;
-    while !good && start.elapsed() < hook::limit(ANSWER_LIMIT) {
+    while !good && start.elapsed() < hook::limit("LIMIT_MS", ANSWER_LIMIT) {
         // The answer counts, not the process: it may have given way to Steam and left a successor.
         good = ask(place).is_some();
         if !good && process.wait(Duration::from_millis(50)).is_some() {

@@ -126,7 +126,7 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 
 /// When waiting for a locked file ends that is met from now on.
 pub fn time_limit() -> Instant {
-    Instant::now() + hook::limit(LOCKED_LIMIT)
+    Instant::now() + hook::limit("LOCK_MS", LOCKED_LIMIT)
 }
 
 fn patiently<T>(work: impl FnMut() -> io::Result<T>) -> io::Result<T> {

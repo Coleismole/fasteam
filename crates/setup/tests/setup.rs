@@ -480,7 +480,7 @@ fn locked_file() {
             .unwrap()
     };
     let held = lock();
-    assert_eq!(pc.install(NEW, &["LIMIT_MS=1500"]), 1);
+    assert_eq!(pc.install(NEW, &["LOCK_MS=1500"]), 1);
     drop(held);
     assert_eq!(pc.whole(), OLD);
     pc.tidy();
@@ -906,7 +906,7 @@ fn settling_meets_a_locked_file() {
     assert_eq!(pc.install(NEW, &[&stop_at("entry")]), 99);
     pc.wait_for_host();
     let held = hold(&pc.file("hushwisp-web.exe"), 1).unwrap();
-    assert_eq!(pc.install(NEW, &["LIMIT_MS=3000"]), 1);
+    assert_eq!(pc.install(NEW, &["LOCK_MS=3000"]), 1);
     // The hushwisp that it started again waits for the file as long once more.
     drop(held);
     wait("a repaired hushwisp", || {
@@ -966,7 +966,7 @@ fn read_only_file() {
     let mut rights = fs::metadata(pc.file("README.txt")).unwrap().permissions();
     rights.set_readonly(true);
     fs::set_permissions(pc.file("README.txt"), rights).unwrap();
-    assert_eq!(pc.install(NEW, &["LIMIT_MS=1000"]), 0);
+    assert_eq!(pc.install(NEW, &["LOCK_MS=1000"]), 0);
     assert_eq!(pc.whole(), NEW);
 }
 
@@ -1009,13 +1009,13 @@ fn uninstall_locked() {
     assert_eq!(run(pc.setup(OLD, "--quiet --autostart", &[])), 0);
     // As if it ran in another session of the user.
     let held = hold(&pc.file("hushwisp.exe"), 1).unwrap();
-    assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
+    assert_eq!(pc.uninstall("", &["LOCK_MS=1000"]), 1);
     drop(held);
     assert_eq!(pc.whole(), OLD);
     assert!(pc.link().exists() && pc.autostart().is_some());
 
     let held = hold(&pc.file("hushwisp-web.exe"), 1).unwrap();
-    assert_eq!(pc.uninstall("", &["LIMIT_MS=1000"]), 1);
+    assert_eq!(pc.uninstall("", &["LOCK_MS=1000"]), 1);
     drop(held);
     assert!(pc.entry("QuietUninstallString").is_some());
     assert_eq!(pc.uninstall("", &[]), 0);
@@ -1079,7 +1079,7 @@ fn locked_data() {
         assert_eq!(pc.install(OLD, &[]), 0);
         make(&pc.data(), &DATA);
         let held = hold(path, 3).unwrap();
-        assert_eq!(pc.uninstall("--delete-data", &["LIMIT_MS=1000"]), 1);
+        assert_eq!(pc.uninstall("--delete-data", &["LOCK_MS=1000"]), 1);
         drop(held);
         for name in DATA.iter().filter(|name| !name.starts_with("logs")) {
             let file = pc.data().join(name);
